@@ -1,6 +1,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import SimToolCore
 import VideoToolbox
 
 public final class H264Encoder: @unchecked Sendable {
@@ -35,6 +36,88 @@ public final class H264Encoder: @unchecked Sendable {
     private let stateQueue = DispatchQueue(label: "simtool.h264.state")
     private var emittedDescription = false
     private var frameCount: Int64 = 0
+    /// The kind of the current session, `nil` before there is one. Under `lock`.
+    private var kind: EncoderKind?
+    /// Guards `failedFrames` and `needsRebuild`. The encoder's callback takes only this lock:
+    /// `stop()` and `rebuildSession()` invalidate a session while they hold `lock`, and the
+    /// invalidation delivers the frames still in flight to the callback.
+    private let failureLock = NSLock()
+    /// Frames the session failed one after another; a good frame resets it.
+    private var failedFrames = 0
+    /// The next `encode` builds a new session, of the next kind.
+    private var needsRebuild = false
+
+    /// The encoders to try, best first. A macOS VM guest can list a paravirtual hardware
+    /// encoder that creates a session but fails every frame (-12908) when the host does not
+    /// back it: a kind that fails `failuresBeforeFallback` frames in a row is not used again
+    /// in this process, and the next kind takes over.
+    enum EncoderKind: Int, Comparable, CustomStringConvertible {
+        /// Hardware only: the lowest delay and almost no CPU.
+        case lowLatency
+        /// What the system picks: hardware on most Macs.
+        case standard
+        /// Software only: always there, costs CPU.
+        case software
+
+        var next: EncoderKind? {
+            EncoderKind(rawValue: rawValue + 1)
+        }
+
+        /// Whether frames must be flushed one by one. The callers send the next frame only
+        /// after the previous one comes out, and only the low-latency encoder never holds a
+        /// frame back. Without the flush the stream stops after its first frame.
+        var flushesEachFrame: Bool {
+            self != .lowLatency
+        }
+
+        var specification: CFDictionary? {
+            switch self {
+            case .lowLatency:
+                return [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue!] as CFDictionary
+            case .standard:
+                return nil
+            case .software:
+                return [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: kCFBooleanFalse!] as CFDictionary
+            }
+        }
+
+        var description: String {
+            switch self {
+            case .lowLatency:
+                return "low-latency"
+            case .standard:
+                return "default"
+            case .software:
+                return "software"
+            }
+        }
+
+        static func < (lhs: EncoderKind, rhs: EncoderKind) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    static let failuresBeforeFallback = 3
+    private static let firstKindLock = NSLock()
+    private nonisolated(unsafe) static var firstKindValue = EncoderKind.lowLatency
+
+    /// The best kind not yet failed in this process; every new session starts from it.
+    static var firstKind: EncoderKind {
+        get {
+            firstKindLock.withLock { firstKindValue }
+        }
+        set {
+            firstKindLock.withLock { firstKindValue = newValue }
+        }
+    }
+
+    /// Moves the process past `failed`, unless another encoder already did.
+    private static func skip(_ failed: EncoderKind) {
+        guard let next = failed.next else {
+            return
+        }
+        firstKindLock.withLock { firstKindValue = max(firstKindValue, next) }
+    }
 
     public init(fps: Int = 60, bitrate: Int = 6_000_000, maxDimension: Int = 1280) {
         self.fps = Int32(fps)
@@ -106,7 +189,12 @@ public final class H264Encoder: @unchecked Sendable {
         lock.lock()
         let sw = Int(CVPixelBufferGetWidth(source))
         let sh = Int(CVPixelBufferGetHeight(source))
-        if session == nil || sw != sourceWidth || sh != sourceHeight {
+        let rebuildRequested = failureLock.withLock {
+            let requested = needsRebuild
+            needsRebuild = false
+            return requested
+        }
+        if session == nil || rebuildRequested || sw != sourceWidth || sh != sourceHeight {
             sourceWidth = sw
             sourceHeight = sh
             let target = Self.encodeSize(sourceWidth: sw, sourceHeight: sh, maxDimension: maxDimension)
@@ -114,7 +202,7 @@ public final class H264Encoder: @unchecked Sendable {
             height = Int32(target.height)
             rebuildSession()
         }
-        guard let session, let scaled = scaleBuffer(source) else {
+        guard let session, let kind, let scaled = scaleBuffer(source) else {
             lock.unlock()
             completion?()
             return
@@ -136,10 +224,54 @@ public final class H264Encoder: @unchecked Sendable {
             infoFlagsOut: nil
         ) { [weak self] status, _, sampleBuffer in
             defer { completion?() }
-            guard let self, status == noErr, let sampleBuffer else { return }
+            guard let self else {
+                return
+            }
+            guard status == noErr else {
+                self.noteFailedFrame(status, kind: kind)
+                return
+            }
+            self.noteEncodedFrame()
+            guard let sampleBuffer else {
+                return
+            }
             if let encoded = self.extract(from: sampleBuffer) { self.onEncoded?(encoded) }
         }
-        if status != noErr { completion?() }
+        if status != noErr {
+            noteFailedFrame(status, kind: kind)
+            completion?()
+            return
+        }
+        if kind.flushesEachFrame {
+            VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: pts)
+        }
+    }
+
+    private func noteEncodedFrame() {
+        failureLock.withLock { failedFrames = 0 }
+    }
+
+    private func noteFailedFrame(_ status: OSStatus, kind: EncoderKind) {
+        let (failed, giveUp) = failureLock.withLock {
+            failedFrames += 1
+            let giveUp = !needsRebuild && failedFrames == Self.failuresBeforeFallback
+            if giveUp, kind.next != nil {
+                needsRebuild = true
+            }
+            return (failedFrames, giveUp)
+        }
+        if failed == 1 {
+            DebugLog.error("stream", "the \(kind) H.264 encoder failed a frame (status \(status))")
+        }
+        guard giveUp else {
+            return
+        }
+        guard let next = kind.next else {
+            DebugLog.error("stream", "the \(kind) H.264 encoder failed \(failed) frames in a row (status \(status)): no encoder is left")
+            return
+        }
+        Self.skip(kind)
+        DebugLog.error("stream", "the \(kind) H.264 encoder failed \(failed) frames in a row (status \(status)): the \(next) encoder takes over")
     }
 
     public func stop() {
@@ -177,9 +309,6 @@ public final class H264Encoder: @unchecked Sendable {
             self.session = nil
         }
 
-        let lowLatencySpec: NSDictionary = [
-            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue!,
-        ]
         var next: VTCompressionSession?
         func create(spec: CFDictionary?) -> OSStatus {
             VTCompressionSessionCreate(
@@ -195,12 +324,25 @@ public final class H264Encoder: @unchecked Sendable {
                 compressionSessionOut: &next
             )
         }
-        var status = create(spec: lowLatencySpec)
-        if status != noErr || next == nil {
+        // A kind that cannot even create a session is skipped for this session only.
+        var status: OSStatus = noErr
+        var created: EncoderKind?
+        var candidate: EncoderKind? = Self.firstKind
+        while let current = candidate, created == nil {
             next = nil
-            status = create(spec: nil)
+            status = create(spec: current.specification)
+            if status == noErr, next != nil {
+                created = current
+            }
+            candidate = current.next
         }
-        guard status == noErr, let next else { return }
+        kind = created
+        guard let created, let next else {
+            DebugLog.error("stream", "no H.264 encoder (status \(status))")
+            return
+        }
+        failureLock.withLock { failedFrames = 0 }
+        DebugLog.info("stream", "H.264 encoder: \(created), \(width)x\(height)")
 
         let props: [(CFString, Any)] = [
             (kVTCompressionPropertyKey_RealTime, kCFBooleanTrue!),
@@ -212,6 +354,9 @@ public final class H264Encoder: @unchecked Sendable {
         ]
         for (key, value) in props {
             VTSessionSetProperty(next, key: key, value: value as CFTypeRef)
+        }
+        if created.flushesEachFrame {
+            VTSessionSetProperty(next, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
         }
         VTCompressionSessionPrepareToEncodeFrames(next)
         session = next
