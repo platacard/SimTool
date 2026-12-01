@@ -1094,6 +1094,9 @@ select.input { padding-right: 2px; }
 .perf-summary th:first-child, .perf-summary td:first-child, .perf-procs th:first-child, .perf-procs td:first-child { text-align: left; }
 .perf-summary th, .perf-procs th { color: var(--ink3); font-weight: 500; }
 .perf-charts { position: relative; }
+.perf-window-row { display: flex; justify-content: flex-end; margin-top: 6px; }
+.perf-window-row[hidden] { display: none; }
+.perf-window-row .seg { display: inline-flex !important; }
 .perf-mark-pop { position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 6px; min-width: 220px; max-width: 320px; padding: 8px; border: 1px solid var(--line-thick); border-radius: var(--r-3); background: var(--g2); box-shadow: var(--pop-shadow); }
 .perf-mark-pop[hidden] { display: none; }
 .perf-mark-pop-head { color: var(--ink2); font-size: var(--fs-11); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

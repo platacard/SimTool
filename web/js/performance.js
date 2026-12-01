@@ -83,10 +83,12 @@ const perfNote = el("p", { class: "perf-note", hidden: true, text: "Click a char
 // Two rows: what is going on, the view and Record above; what the live view does below — the window,
 // how the device is read, marks — with saving and clearing at its end.
 const perfToolTop = el("div", { class: "perf-tool-row" }, perfStatus);
-const perfLiveControls = el("div", { class: "perf-tool-row perf-live-controls" }, perfSampling, perfWindowControl,
+const perfLiveControls = el("div", { class: "perf-tool-row perf-live-controls" }, perfSampling,
   el("span", { class: "ptool-spacer" }), perfExport, perfClear);
 const perfTool = el("div", { class: "ptool perf-tool" }, perfToolTop, perfLiveControls);
-const perfLiveBody = el("div", { class: "perf-body" }, perfBanners, perfEmpty, perfReadout, perfChartsBox, perfSummaryBox, perfProcessesBox, perfNote);
+// The window the charts span, right under the last of them.
+const perfWindowRow = el("div", { class: "perf-window-row" }, perfWindowControl);
+const perfLiveBody = el("div", { class: "perf-body" }, perfBanners, perfEmpty, perfReadout, perfChartsBox, perfWindowRow, perfSummaryBox, perfProcessesBox, perfNote);
 
 perfPanel.append(perfTool, perfLiveBody);
 
@@ -558,6 +560,7 @@ function renderPerformance() {
   }
   const show = supported && hasSamples;
   perfChartsBox.hidden = !show;
+  perfWindowRow.hidden = !show;
   perfNote.hidden = !show;
   perfReadout.hidden = !show;
   if (!show) { perfSummaryBox.innerHTML = ""; perfProcessesBox.innerHTML = ""; return; }

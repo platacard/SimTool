@@ -8508,10 +8508,12 @@ enum WebViewerAssets {
         // Two rows: what is going on, the view and Record above; what the live view does below — the window,
         // how the device is read, marks — with saving and clearing at its end.
         const perfToolTop = el("div", { class: "perf-tool-row" }, perfStatus);
-        const perfLiveControls = el("div", { class: "perf-tool-row perf-live-controls" }, perfSampling, perfWindowControl,
+        const perfLiveControls = el("div", { class: "perf-tool-row perf-live-controls" }, perfSampling,
           el("span", { class: "ptool-spacer" }), perfExport, perfClear);
         const perfTool = el("div", { class: "ptool perf-tool" }, perfToolTop, perfLiveControls);
-        const perfLiveBody = el("div", { class: "perf-body" }, perfBanners, perfEmpty, perfReadout, perfChartsBox, perfSummaryBox, perfProcessesBox, perfNote);
+        // The window the charts span, right under the last of them.
+        const perfWindowRow = el("div", { class: "perf-window-row" }, perfWindowControl);
+        const perfLiveBody = el("div", { class: "perf-body" }, perfBanners, perfEmpty, perfReadout, perfChartsBox, perfWindowRow, perfSummaryBox, perfProcessesBox, perfNote);
 
         perfPanel.append(perfTool, perfLiveBody);
 
@@ -8983,6 +8985,7 @@ enum WebViewerAssets {
           }
           const show = supported && hasSamples;
           perfChartsBox.hidden = !show;
+          perfWindowRow.hidden = !show;
           perfNote.hidden = !show;
           perfReadout.hidden = !show;
           if (!show) { perfSummaryBox.innerHTML = ""; perfProcessesBox.innerHTML = ""; return; }
@@ -13885,6 +13888,9 @@ enum WebViewerAssets {
         .perf-summary th:first-child, .perf-summary td:first-child, .perf-procs th:first-child, .perf-procs td:first-child { text-align: left; }
         .perf-summary th, .perf-procs th { color: var(--ink3); font-weight: 500; }
         .perf-charts { position: relative; }
+        .perf-window-row { display: flex; justify-content: flex-end; margin-top: 6px; }
+        .perf-window-row[hidden] { display: none; }
+        .perf-window-row .seg { display: inline-flex !important; }
         .perf-mark-pop { position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 6px; min-width: 220px; max-width: 320px; padding: 8px; border: 1px solid var(--line-thick); border-radius: var(--r-3); background: var(--g2); box-shadow: var(--pop-shadow); }
         .perf-mark-pop[hidden] { display: none; }
         .perf-mark-pop-head { color: var(--ink2); font-size: var(--fs-11); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
