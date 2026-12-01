@@ -37,6 +37,10 @@ function applyConfig(config) {
   deviceInfo.name = config.device || "";
   deviceInfo.udid = config.udid || "";
   deviceInfo.runtime = config.runtime || "";
+  // A physical iPhone or iPad, driven through AXe: what only a simulator does is put away.
+  deviceInfo.physical = config.physical === true;
+  deviceInfo.model = config.model || "";
+  if (deviceInfo.physical) app.dataset.physical = "true"; else delete app.dataset.physical;
   attachApp(config.logApp || "");
   inspector.configKnown = true;
   tests.sessionsPath = config.testSessionsPath || "";
@@ -46,8 +50,10 @@ function applyConfig(config) {
   showPace(screenState.pace);
   document.title = (deviceInfo.name ? deviceInfo.name + " — " : "") + "SimTool";
   // The device and the app are named once, in the status bar.
-  $("sbDevice").textContent = [deviceInfo.name, runtimeName(config.runtime)].filter(Boolean).join(" · ");
+  const model = deviceInfo.physical && deviceInfo.model !== deviceInfo.name ? deviceInfo.model : "";
+  $("sbDevice").textContent = [deviceInfo.name, model, runtimeName(config.runtime), deviceInfo.physical ? "physical device" : ""].filter(Boolean).join(" · ");
   $("sbUdid").textContent = deviceInfo.udid ? deviceInfo.udid.slice(0, 4) + "…" + deviceInfo.udid.slice(-4) : "";
+  $("sbUdid").dataset.tip = deviceInfo.physical ? "Copy the device UDID" : "Copy the simulator UDID";
   $("sbServer").textContent = location.host;
   $("sbVersion").textContent = config.version ? "simtool " + config.version : "";
   applyDisplays(config.displays, config.activeDisplay);
@@ -69,6 +75,7 @@ function forgetServer() {
   resetLogs();
   resetState();
   resetActivity();
+  resetPerformance();
   applyRecordingTopic({});
   ax.tree = null;
   networkLastPayload = "";
@@ -122,6 +129,8 @@ poller.add("ax", AX_CHECK_MS, loadAx, () => (activeTab("ax") || annotateActive()
 poller.add("activity", 500, pollActivity, polling);
 // A recording in progress shows in every viewer; without the stream it is asked for.
 poller.add("recording", 2000, loadRecording, polling);
+// Performance: the device is read only while someone looks — the server stops about 20 s after the last request.
+poller.add("performance", 1000, pollPerformance, () => activeTab("performance") && perfIsLive());
 // The process list, while it is open.
 poller.add("processes", 2000, loadProcesses, () => procs.open);
 

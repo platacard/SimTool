@@ -95,6 +95,29 @@ extension AgentSkill {
           drives a simulator — `app launch`, `input`, `ax`, … — boots a shut-down one
           first and says so (see *Simulator lifecycle* below). List devices:
           `simtool devices --json`.
+        - **Physical device**: a paired iPhone or iPad (`"kind": "physical"` in
+          `simtool devices --json`) is driven only when named with `--device`: `serve`,
+          `input` (tap, long-press, swipe, scroll, fling, drag, type, button, rotate)
+          and `ax` go through SimTool's own AXe (by cable or Wi-Fi), each gesture as one command and `type` in US key
+          positions (a non-Latin keyboard in use on the device turns Latin text into
+          its letters). `simtool app install <app> --device` and the server's
+          `POST /api/v1/app/launch` install and launch a build signed for the device;
+          with `serve --network` the app's loggers report over the network (the
+          device must trust SimTool's certificate) and it gets `SIMTOOL_PROXY_URL`, a
+          proxy through the Mac and its VPN, which the app takes with
+          `SimToolProxy.routeConnections()` from the network logger SDK. Logs carry its console with OSLog
+          mirrored onto it (no levels, no subsystems); `GET /api/v1/performance` (the viewer's Performance
+          tab) shows the device's frames, GPU, CPU, the app's energy impact and the busiest processes a
+          second at a time, read from `POST /api/v1/performance/sampling {"on":true}` until `{"on":false}`
+          (a server starts paused) — mark moments with `POST /api/v1/performance/marks`, and
+          pause the device's picture while measuring (`POST /api/v1/performance/picture {"paused":true}`:
+          the device stops encoding its screen, about three quarters of a core); record a run to compare
+          later with `POST /api/v1/performance/recording` … `/recording/stop` — kept in the project's
+          `.simtool/performance/`, listed and read at `GET /api/v1/performance/recordings[/<id>]` with a
+          summary per stretch between marks;
+          everything else — paste, settings, tests — answers that it works on a
+          simulator only. The device must be unlocked; when a
+          command cannot reach it, `simtool axe doctor --udid <udid>` says why.
         - **Build settings**: if the project only builds with extra xcodebuild
           settings (e.g. `MACOSX_DEPLOYMENT_TARGET=15.0` for a macro whose generated
           project misses it), put them under `build.settings` in `.simtool/config.yml`
@@ -432,8 +455,10 @@ extension AgentSkill {
           installed. The POST answers `202` at once (`409` while another install
           runs): poll the GET until `state` is `done` or `failed`. A build asked for
           again is not downloaded again while its host says it is the same. `POST
-          /api/v1/app/launch` (`{"bundleId", "arguments", "environment"}`) launches an
-          installed app with the server's loggers armed.
+          /api/v1/app/launch` (`{"bundleId", "profile", "arguments", "environment"}`) launches an
+          installed app with the server's loggers armed — `profile` is a launch profile of the project
+          config, its `${VAR}` from the server's environment; `GET /api/v1/apps` lists the device's apps,
+          most recently launched first, with the ways each was launched and the project's profiles.
 
         The same changes are `POST /api/v1/device` (`{"action": "appearance", "value":
         "dark"}`, …; `GET /api/v1/device` reads them), `POST /api/v1/input`

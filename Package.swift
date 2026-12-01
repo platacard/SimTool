@@ -8,7 +8,7 @@ import PackageDescription
 // tooling lives in the Tool/ subdirectory package, which depends back on these.
 let package = Package(
     name: "SimTool",
-    platforms: [.macOS(.v14), .iOS(.v15)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "SimToolNetworkLogger", targets: ["SimToolNetworkLogger"]),
         .library(name: "SimToolStateLogger", targets: ["SimToolStateLogger"]),

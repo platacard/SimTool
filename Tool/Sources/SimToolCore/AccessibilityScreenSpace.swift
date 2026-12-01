@@ -191,6 +191,8 @@ public actor AccessibilityScreenSpaceResolver {
     public init() {}
 
     public func onScreen(_ tree: AccessibilityTreePayload, deviceUDID: String) async -> AccessibilityTreePayload {
+        // A physical device's frames are its screen's: AXe reads them in points.
+        if PhysicalDevices.isPhysical(udid: deviceUDID) { return tree }
         guard let layout = await layout(deviceUDID: deviceUDID), layout.isFoldable,
               let state = try? await SimulatorDirectInputClient.shared.displayState(deviceUDID: deviceUDID, layout: layout),
               let display = layout.display(named: state.active) else { return tree }

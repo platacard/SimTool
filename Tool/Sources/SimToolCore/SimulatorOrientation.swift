@@ -109,6 +109,8 @@ public enum SimulatorOrientation: String, CaseIterable, Codable, Sendable {
     /// Turns the device and waits until CoreDevice reports it turned.
     /// A foldable turns its picture with its fold instead, and refuses.
     public static func rotate(to raw: String, deviceUDID: String, layout: SimulatorDisplayLayout?) async throws -> SimulatorOrientation {
+        // A physical device turns through AXe, which waits for it; Orientation Lock must be off.
+        if PhysicalDevices.isPhysical(udid: deviceUDID) { return try await PhysicalDeviceInput.rotate(to: raw, deviceUDID: deviceUDID) }
         if layout?.isFoldable == true {
             throw SimToolError("A foldable turns its picture as it folds; it takes a pose, not a rotation")
         }

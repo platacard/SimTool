@@ -69,6 +69,7 @@ extension SimulatorInputClient {
     /// arrives intact. Throws when nothing visibly changed and no keyboard is
     /// up, because ⌘V without a focused field does nothing and says nothing.
     public static func paste(_ text: String, deviceUDID: String) async throws -> ProcessOutput {
+        try requireSimulator("Paste", deviceUDID: deviceUDID)
         guard !text.isEmpty else { throw SimToolError("Paste requires non-empty text") }
         let outcome = try await pressPaste(deviceUDID: deviceUDID) {
             try await SimulatorPasteboardClient.copy(text, deviceUDID: deviceUDID)
@@ -92,6 +93,7 @@ extension SimulatorInputClient {
     /// text field ignores it. To offer the image in a photo picker instead,
     /// add it with `SimulatorPhotosClient`.
     public static func pasteImage(at file: URL, deviceUDID: String) async throws -> ProcessOutput {
+        try requireSimulator("Pasting an image", deviceUDID: deviceUDID)
         guard let type = UTType(filenameExtension: file.pathExtension), type.conforms(to: .image) else {
             throw SimToolError("\(file.lastPathComponent) is not an image file (PNG, JPEG, HEIC, GIF, …)")
         }

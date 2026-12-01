@@ -28,9 +28,14 @@ Users need:
 - Xcode or Command Line Tools with simulator support.
 - Installed iOS simulator runtimes for simulator commands.
 - `xcode-select` pointing at the selected developer directory.
-- AXe only for accessibility automation commands.
 
-Homebrew does not install simulator runtimes or AXe automatically. Use `simtool doctor` after installation to inspect local dependencies.
+The release archive carries SimTool's own AXe, which drives the accessibility tree, typing and buttons, and physical devices — nothing to install for it. Homebrew does not install simulator runtimes. Use `simtool doctor` after installation to inspect local dependencies: it names the AXe SimTool runs and the physical devices it sees.
+
+## SimTool's AXe
+
+`Scripts/package-release.sh` builds AXe from source with `Scripts/build-axe.sh` and puts it in the archive's `libexec/axe` (the formula installs it into the keg's `libexec`): AXe's release that [`Vendor/AXe/axe.env`](../Vendor/AXe/axe.env) pins, with the patches in [`Vendor/AXe/patches`](../Vendor/AXe/README.md), for the release's architecture, signed ad hoc. A first build takes several minutes — AXe's IDB frameworks are built with `xcodebuild` — and needs the network: AXe's source from GitHub, XcodeGen (checked against its pinned SHA-256) and AXe's Swift packages. It is kept in `.build/axe` and reused while the pin, the patches, the architecture and Xcode stay the same.
+
+AXe is free software under the GNU GPL v3, distributed beside SimTool as a program of its own (an aggregate: SimTool stays under Apache 2.0). Its `LICENSE`, `THIRD_PARTY_LICENSES` and `source/` — where its source is, the patches and the build script — go into `libexec/axe` with it; keep them there. To move to a new AXe release, bump `AXE_TAG`/`AXE_COMMIT`, check that each patch still applies (or drop the ones upstream took), and reset `AXE_SIMTOOL_REVISION`.
 
 ## First-Time GitHub Setup
 

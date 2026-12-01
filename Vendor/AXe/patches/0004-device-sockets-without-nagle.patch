@@ -1,0 +1,16 @@
+diff --git a/Sources/AXe/Device/RemoteXPCConnection.swift b/Sources/AXe/Device/RemoteXPCConnection.swift
+index 00fa97a..819ba2a 100644
+--- a/Sources/AXe/Device/RemoteXPCConnection.swift
++++ b/Sources/AXe/Device/RemoteXPCConnection.swift
+@@ -284,6 +284,11 @@ final class DeviceTCPSocket {
+     init(address: sockaddr_in6, timeout: TimeInterval) throws {
+         let socket = Darwin.socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)
+         guard socket >= 0 else { throw Self.socketError(errno) }
++        // Each HID event is a small frame of its own. With Nagle's algorithm a frame waits for the
++        // acknowledgement of the one before, which a device on Wi-Fi delays: a relayed finger's moves reached
++        // the device in bursts, a third of a second late, and a finger that stopped before lifting flung on.
++        var noDelay: Int32 = 1
++        _ = setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &noDelay, socklen_t(MemoryLayout<Int32>.size))
+ 
+         let deadline = DispatchTime.now() + timeout
+         do {

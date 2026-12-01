@@ -9,16 +9,23 @@ swift run simtool devices --json
 swift run simtool serve --device <udid-or-name> --port 3200
 ```
 
+`--device` names a simulator — or a physical iPhone or iPad paired in Xcode,
+which SimTool streams and drives through AXe 2: see
+[physical devices](physical-devices.md) for what it does there and what stays a
+simulator's.
+
 Open `http://127.0.0.1:3200` after starting `serve` (the URL is printed on start),
 or pass `--web` to open the browser viewer automatically.
 
 The viewer is one window: the device on the left, the inspector on the right
-(**Network**, **Logs**, **State**, **Accessibility**, **Device**, **Tests**, **Activity**), with a splitter
+(**Network**, **Logs**, **State**, **Accessibility**, **Device**, **Performance**, **Tests**, **Activity**), with a splitter
 between them that remembers where you leave it; in a narrow pane the inspector
 moves under the device instead of covering it. When the inspector is too narrow
 for every tab, its tab strip scrolls sideways — with the wheel or the trackpad —
 the tab you switch to comes into view, and a fade marks the side with more. Under the device are the rotate
-and keyboard buttons, then its size in points, the frame rate (frames that
+and keyboard buttons — for a physical device also the picture's pause, which
+gives its camera and microphone back to its apps ([A physical
+device](physical-devices.md#performance-heat-and-frames)) — then its size in points, the frame rate (frames that
 changed the screen in the last second; *idle* while it is still) and the
 pointer's position in points; the status bar at the bottom holds the session's facts —
 connection, device and runtime, UDID (click to copy), server, attached app, the
@@ -30,7 +37,7 @@ in the toolbar pins the other theme for this browser.
 ⇧⌘P opens a command palette with every action and test; the shortcuts follow
 Simulator.app and Xcode — ⇧⌘H Home (a double-click on the Home button or ⌃⇧⌘H opens the
 app switcher), ⌘S screenshot, ⌘R record video, ⌃⌘Z shake, ⌥⌘0 show or hide
-the inspector — and ⌥1–7 switch inspector tabs, `/` filters the current list,
+the inspector — and ⌥1–8 switch inspector tabs, `/` filters the current list,
 ↑/↓ move through it and Shift-F10 opens a row's menu. When the server goes away
 the viewer greys the last frame, says so, stops sending touches and reconnects
 by itself; a restarted server is noticed and its lists are reloaded.
@@ -82,6 +89,20 @@ the device — while the page is framed — asks first whether to take the devic
 over; **Take over** lets the person act until the agent or the test acts again,
 and then the next input asks again. A touch by hand during a run is itself in
 the feed.
+
+The play button after the screenshot button starts an app with arguments: a menu of
+the device's apps — the ones launched through SimTool most recently on top,
+those running marked — and, on an app, its ways to launch: as it is, with one
+of the project's launch profiles (the served app's), again the way it was
+launched recently, or with arguments and environment variables of your own.
+The launch terminates the app first if it runs; the activity feed names the
+profile rather than its values.
+
+**Performance** (⌥8) charts what a physical iPhone or iPad spends while you use
+it — frames on the screen, GPU, CPU, the app's energy impact and memory, the
+busiest processes — read from the device's own Instruments hub once a second
+from **Start** to **Pause** ([A physical device](physical-devices.md#performance-heat-and-frames)).
+A simulator's tab says it reads a device.
 
 On the viewer's screen the mouse is a finger: it goes down on press, follows the
 pointer and lifts on release, so holding is a long press, holding and moving

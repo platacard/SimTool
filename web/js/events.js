@@ -51,6 +51,8 @@ function applyDeviceTopic(payload) {
   if (payload.displays) applyDisplays(payload.displays, payload.activeDisplay);
   // The topic is the whole state: no fold is a device that does not fold.
   applyFold(payload.fold);
+  // A physical device's picture paused while it is measured (the Performance tab).
+  applyPicturePaused(payload.picturePaused === true);
 }
 
 // Everything the server holds, in place of what the page had: the stream's

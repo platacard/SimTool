@@ -2,7 +2,7 @@
 
 `SimToolNetworkLogger` is the library an app embeds — in its Debug build, or
 behind whatever keeps it out of a release — to show its traffic in the
-**Network** tab. It reports any network, in two shapes:
+**Network** tab. It needs iOS 17 (macOS 14), as `SimToolStateLogger` does. It reports any network, in two shapes:
 
 - a **call**: one request, one answer — an HTTP request, a unary gRPC call, a
   GraphQL operation, a request over the app's own socket protocol;
@@ -89,6 +89,33 @@ TestFlight, and App Store builds never auto-enable, and an explicit
 `SIMTOOL_NETWORK_LOGGER=0` opts a run out. To arm it by hand, launch the app with
 `--env SIMTOOL_NETWORK_LOGGER=1 --env SIMTOOL_SERVER_URL=…` (see
 [Building and launching apps](app-build.md)).
+
+## On a physical device
+
+On an iPhone or iPad SimTool launches from `serve --device <device> --network`,
+the logger is armed with the server's address on the network, not the
+device's own loopback; the device has to trust SimTool's certificate
+([physical devices](physical-devices.md#your-app-on-the-device)).
+
+The same launch carries `SIMTOOL_PROXY_URL`: a proxy through the Mac, so the
+app reaches backends the Mac reaches — over its VPN — without one on the
+device. `SimToolProxy` routes the app's Network.framework connections through
+it — URLSession, and SwiftNIO on Network.framework (gRPC, Connect) — once,
+before the first connection:
+
+```swift
+import SimToolNetworkLogger
+
+// At startup, in debug builds. Without SIMTOOL_PROXY_URL it does nothing.
+SimToolProxy.routeConnections(
+    excluding: ["cdn.example.com"],   // hosts the app reaches directly, if any
+    log: { logger.info("\($0)") }     // where the app logs
+)
+```
+
+`only:` routes just the hosts it names instead. SimTool's own server is always
+reached directly. The route is the process's: it holds for every connection
+opened after the call.
 
 ## One release for the CLI and the app
 

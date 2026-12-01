@@ -184,7 +184,7 @@ final class WebViewerPageTests: XCTestCase {
         for action in ["appearance", "content-size", "increase-contrast", "debug", "memory-warning", "biometrics", "status-bar", "location", "push"] {
             XCTAssertTrue(page.contains(#"action: "\#(action)""#), "missing \(action)")
         }
-        XCTAssertTrue(page.contains("/^Digit[1-7]$/"), "⌥7 opens the Device tab")
+        XCTAssertTrue(page.contains("/^Digit[1-8]$/"), "⌥7 opens the Device tab, ⌥8 Performance")
         for route in ["\"api/v1/app?bundleId=", "\"api/v1/app/reveal", "\"api/v1/app/install"] {
             XCTAssertTrue(page.contains(route), "missing \(route)")
         }
@@ -256,8 +256,8 @@ final class WebViewerPageTests: XCTestCase {
         let device = try XCTUnwrap(page.range(of: #"id="tab-device""#))
         let tests = try XCTUnwrap(page.range(of: #"id="tab-tests""#))
         XCTAssertTrue(ax.lowerBound < device.lowerBound && device.lowerBound < tests.lowerBound)
-        XCTAssertTrue(page.contains(#"const TABS = ["network", "logs", "state", "ax", "device", "tests", "activity"];"#))
-        XCTAssertTrue(page.contains(#"const TAB_KEYS = ["network", "logs", "state", "ax", "tests", "activity", "device"];"#))
+        XCTAssertTrue(page.contains(#"const TABS = ["network", "logs", "state", "ax", "device", "performance", "tests", "activity"];"#))
+        XCTAssertTrue(page.contains(#"const TAB_KEYS = ["network", "logs", "state", "ax", "tests", "activity", "device", "performance"];"#))
         XCTAssertTrue(page.contains("openTab(TAB_KEYS[Number(event.code.slice(5)) - 1])"))
     }
 

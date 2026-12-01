@@ -1040,4 +1040,301 @@ final class WebViewerReviewLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "folded.changes.map(c => c.diffs.map(d => d.path + ' ' + d.before + '→' + d.after).join()).join('|')"), "items 0→1")
         XCTAssertEqual(value(context, "JSON.stringify(folded.lastChange)"), #"{"Cart#1":["items"]}"#)
     }
+
+    // MARK: - Performance
+
+    private let perfSamples = """
+    var s = (seq, time, extra) => Object.assign({ seq: seq, time: time }, extra || {});
+    var full = (seq, time) => s(seq, time, { cpu: { load: 120, cores: 6 }, gpu: { device: 40, renderer: 30 }, fps: 60,
+      app: { cpu: 60, memory: 104857600, energy: { total: 10, cpu: 6, gpu: 2, display: 1, networking: 0.5 } } });
+    """
+
+    func testPolledSamplesAreMergedBySeqAndAServerThatBeganAgainReplacesThem() throws {
+        let context = try makeContext()
+        context.evaluateScript(perfSamples)
+        context.evaluateScript("""
+        var held = { samples: [], marks: [], seq: 0 };
+        var a = perfMerge(held, { seq: 2, samples: [s(1, 100), s(2, 101)], marks: [{ id: 1, time: 100.5, label: 'A' }] });
+        var b = perfMerge(a, { seq: 4, samples: [s(2, 101), s(3, 102), s(4, 103)], marks: [{ id: 2, time: 102.5, label: 'B' }, { id: 1, time: 100.5, label: 'A' }] });
+        var c = perfMerge(b, { seq: 4, samples: [], marks: [{ id: 2, time: 102.5, label: 'B' }] });
+        var kept = perfMerge(b, { seq: 4, samples: [] });
+        var d = perfMerge(b, { seq: 1, samples: [s(1, 500)], marks: [] });
+        var capped = perfMerge(held, { seq: 5, capacity: 3, samples: [s(1, 1), s(2, 2), s(3, 3), s(4, 4), s(5, 5)] });
+        """)
+        XCTAssertEqual(value(context, "a.samples.map(x => x.seq).join()"), "1,2")
+        XCTAssertEqual(value(context, "b.samples.map(x => x.seq).join()"), "1,2,3,4", "a sample seen twice is kept once")
+        XCTAssertEqual(value(context, "b.marks.map(x => x.label).join()"), "A,B")
+        XCTAssertEqual(value(context, "c.samples.length + ',' + c.seq + ',' + c.reset"), "4,4,false")
+        XCTAssertEqual(value(context, "c.marks.map(x => x.label).join()"), "B", "the server's list is whole: a deleted mark goes")
+        XCTAssertEqual(value(context, "kept.marks.length"), "2", "an answer without marks keeps those held")
+        XCTAssertEqual(value(context, "d.reset + ',' + d.samples.map(x => x.seq).join() + ',' + d.marks.length"), "true,1,0", "a lower seq drops what is held")
+        XCTAssertEqual(value(context, "capped.samples.map(x => x.seq).join()"), "3,4,5")
+    }
+
+    func testTheWindowEndsNowInTheServersClock() throws {
+        let context = try makeContext()
+        context.evaluateScript(perfSamples)
+        context.evaluateScript("""
+        var domain = perfDomain(1000000, 5, 300);
+        var inside = perfInWindow([s(1, 1005 - 301), s(2, 1005 - 299), s(3, 1005 - 1)], domain);
+        """)
+        XCTAssertEqual(value(context, "domain.end + ',' + domain.start"), "1005,705")
+        XCTAssertEqual(value(context, "inside.map(x => x.seq).join()"), "2,3")
+    }
+
+    func testMissingValuesAndLongPausesLeaveGapsInASeries() throws {
+        let context = try makeContext()
+        context.evaluateScript(perfSamples)
+        context.evaluateScript("""
+        var run = [s(1, 0, { fps: 60 }), s(2, 1, { fps: 59 }), s(3, 2, {}), s(4, 3, { fps: 30 }), s(5, 4, { fps: 31 }), s(6, 20, { fps: 32 })];
+        var runs = perfSegments(run, PERF_PICK.fps, perfMaxGap(1));
+        """)
+        XCTAssertEqual(value(context, "runs.map(r => r.map(p => p.v).join('/')).join(' | ')"), "60/59 | 30/31 | 32", "a missing fps and a 16 s pause each break the line")
+        XCTAssertEqual(value(context, "perfMaxGap(1) + ',' + perfMaxGap(2)"), "3,6")
+    }
+
+    func testSeriesAreTakenFromASampleWhateverItReports() throws {
+        let context = try makeContext()
+        context.evaluateScript(perfSamples)
+        context.evaluateScript("var f = full(1, 10); var bare = s(2, 11, { fps: 0 }); var spike = s(3, 12, { cpu: { load: 10, cores: 5 }, app: { energy: { total: 5, cpu: 4, gpu: 3 } } });")
+        XCTAssertEqual(value(context, "PERF_PICK.cpuDevice(f) + ',' + PERF_PICK.cpuApp(f) + ',' + PERF_PICK.memory(f) + ',' + PERF_PICK.gpu(f) + ',' + PERF_PICK.gpuRenderer(f)"), "20,10,100,40,30")
+        XCTAssertEqual(value(context, "perfEnergy(f).other"), "0.5", "the rest is the total less what is named")
+        XCTAssertEqual(value(context, "perfEnergy(spike).other"), "0", "never below zero")
+        XCTAssertEqual(value(context, "String(PERF_PICK.fps(bare)) + ',' + PERF_PICK.cpuDevice(bare) + ',' + PERF_PICK.energy(bare) + ',' + perfEnergy(bare).cpu"), "0,null,null,null")
+    }
+
+    func testOneEnergySpikeDoesNotFlattenTheScale() throws {
+        let context = try makeContext()
+        context.evaluateScript("""
+        var calm = []; for (var i = 0; i < 99; i++) calm.push(20);
+        var withSpike = calm.concat([1000]);
+        """)
+        XCTAssertEqual(value(context, "perfRobustMax(withSpike, 1.5, 10)"), "30")
+        XCTAssertEqual(value(context, "perfRobustMax([3], 1.5, 10)"), "10", "the floor holds for a quiet app")
+        XCTAssertEqual(value(context, "perfRobustMax([], 1.5, 10)"), "10")
+        XCTAssertEqual(value(context, "[perfNiceMax(30), perfNiceMax(31), perfNiceMax(0.7), perfNiceMax(180), perfNiceMax(0)].join()"), "50,50,1,200,1")
+        XCTAssertEqual(value(context, "perfPercentile([1, 2, 3, 4, 5], 0.5) + ',' + perfPercentile([], 0.5)"), "3,null")
+    }
+
+    func testTheSummaryOfAWindowGivesAverageP95AndMax() throws {
+        let context = try makeContext()
+        context.evaluateScript(perfSamples)
+        context.evaluateScript("""
+        var many = []; for (var i = 1; i <= 20; i++) many.push(s(i, i, { fps: i }));
+        var summary = perfSummary(many);
+        var none = perfSummary([s(1, 1)]);
+        """)
+        XCTAssertEqual(value(context, "summary.fps.avg + ',' + summary.fps.max + ',' + summary.fps.p95 + ',' + summary.fps.count"), "10.5,20,19.05,20")
+        XCTAssertEqual(value(context, "String(summary.gpu)"), "null")
+        XCTAssertEqual(value(context, "String(none.fps)"), "null")
+    }
+
+    // MARK: - Performance recordings
+
+    func testRecordingNamesElapsedTimeAndPicksFollowTheirRules() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "perfRecordingName([]) + '|' + perfRecordingName([{ name: 'Recording 2' }, { name: 'Effect on' }, { name: 'Recording 7' }]) + '|' + perfRecordingName(null)"), "Recording 1|Recording 8|Recording 1")
+        XCTAssertEqual(value(context, "[perfElapsed(0), perfElapsed(65.4), perfElapsed(3600), perfElapsed(3725)].join()"), "0:00,1:05,1:00:00,1:02:05")
+        XCTAssertEqual(value(context, "perfElapsed(null) + perfElapsed(-3)"), "–0:00")
+        XCTAssertEqual(value(context, "perfRecordingStatus({ name: 'Effect on' }, 'Sampling every second') + '|' + perfRecordingStatus(null, 'Sampling')"), "Recording “Effect on” · Sampling every second|Sampling")
+        context.evaluateScript("var p = perfPickTwo([], 'a'); p = perfPickTwo(p, 'b'); var third = perfPickTwo(p, 'c'); var off = perfPickTwo(p, 'a');")
+        XCTAssertEqual(value(context, "p.join() + '|' + third.join() + '|' + off.join()"), "a,b|b,c|b", "a third pick drops the oldest; a picked one toggles off")
+        XCTAssertEqual(value(context, "perfCompareOrder({ id: 'n', startedAt: 20 }, { id: 'o', startedAt: 10 }).map(r => r.id).join()"), "o,n")
+        XCTAssertEqual(value(context, "perfRecordingFileName({ id: '20261201-k3f9', name: 'Effect ON / v2!' })"), "simtool-performance-effect-on-v2-20261201-k3f9.json")
+        XCTAssertEqual(value(context, "perfRecordingFileName({ id: 'x', name: '!!!' })"), "simtool-performance-x.json")
+        XCTAssertEqual(value(context, "perfRecordingSeconds({ summary: { seconds: 12 } }) + ',' + perfRecordingSeconds({ startedAt: 10, endedAt: 25 }) + ',' + perfRecordingSeconds({})"), "12,15,0")
+    }
+
+    func testARecordingIsDrawnOnItsOwnClockAndTheAxisTicksFitTheSpan() throws {
+        let context = try makeContext()
+        context.evaluateScript(perfSamples)
+        context.evaluateScript("""
+        var rel = perfRelativeSamples([s(1, 1000, { fps: 60 }), s(2, 1001, { fps: 30 })], 1000);
+        var relMarks = perfRelativeMarks([{ id: 1, time: 1090, label: 'M' }], 1000);
+        var ticks300 = perfRelativeTicks(300), ticks5400 = perfRelativeTicks(5400);
+        """)
+        XCTAssertEqual(value(context, "rel.map(r => r.time + ':' + PERF_PICK.fps(r) + ':' + r.seq).join()"), "0:60:1,1:30:2")
+        XCTAssertEqual(value(context, "relMarks[0].time + relMarks[0].label"), "90M")
+        XCTAssertEqual(value(context, "ticks300.step + ':' + ticks300.ticks.join()"), "60:0,60,120,180,240,300")
+        XCTAssertEqual(value(context, "ticks5400.step + ':' + ticks5400.ticks.length"), "900:7")
+        XCTAssertEqual(value(context, "perfRelativeTicks(5).ticks.join()"), "0")
+    }
+
+    func testAChangeIsGoodOrBadByTheMetricsDirectionAndNeutralWithinThreePercent() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "var d = perfDelta(50, 60, true); d.delta + ':' + d.pct + ':' + d.verdict"), "10:20:good", "more fps is good")
+        XCTAssertEqual(value(context, "var e = perfDelta(50, 60, false); e.verdict"), "bad", "more energy is bad")
+        XCTAssertEqual(value(context, "perfDelta(10, 8, false).verdict + ',' + perfDelta(60, 50, true).verdict"), "good,bad")
+        XCTAssertEqual(value(context, "perfDelta(100, 102.9, false).verdict + ',' + perfDelta(100, 97.1, true).verdict + ',' + perfDelta(100, 103, false).verdict"), "neutral,neutral,bad", "3% is the first that counts")
+        XCTAssertEqual(value(context, "var z = perfDelta(0, 5, false); String(z.pct) + z.verdict + ',' + perfDelta(0, 0, false).verdict"), "nullbad,neutral")
+        XCTAssertEqual(value(context, "String(perfDelta(null, 5, false)) + String(perfDelta(5, undefined, false))"), "nullnull")
+        XCTAssertEqual(value(context, "var t = perfDelta(0.02, 0.03, false, 1); t.delta + ':' + t.pct + ':' + t.verdict"), "0:0:neutral", "what the table shows as equal is no change")
+        XCTAssertEqual(value(context, "perfDelta(0.21, 0.24, false, 1).verdict + ',' + perfDelta(8.61, 7.32, false, 1).verdict"), "neutral,good")
+        XCTAssertEqual(value(context, "[perfSigned(2.14, 1), perfSigned(-0.44, 1), perfSigned(-0.01, 1), perfSigned(null, 1), perfSigned(20, 0)].join()"), "+2.1,-0.4,0.0,–,+20")
+    }
+
+    func testTheCompareTableReadsEachStatAndLeavesMissingOnesEmpty() throws {
+        let context = try makeContext()
+        context.evaluateScript("""
+        var stat = (avg, p) => ({ count: 10, avg: avg, min: 0, p5: avg - 5, p50: avg, p95: p == null ? avg + 5 : p, max: 99 });
+        var sumA = { seconds: 300, samples: 298, fps: stat(60), gpu: stat(30), cpu: stat(20), appEnergy: stat(10), appMemoryMB: stat(200) };
+        var sumB = { seconds: 300, samples: 298, fps: stat(45), gpu: stat(30.5), cpu: stat(10), appCPU: stat(5), appEnergy: stat(12), appMemoryMB: stat(200) };
+        var table = perfCompareTable(sumA, sumB);
+        var rowOf = (key, st) => table.filter(r => r.key === key && r.stat === st)[0];
+        var seg = perfCompareTable(sumA, sumB, PERF_SEGMENT_ROWS);
+        """)
+        XCTAssertEqual(value(context, "table.length"), "11")
+        XCTAssertEqual(value(context, "var r = rowOf('fps', 'avg'); r.a + ',' + r.b + ',' + r.change.verdict"), "60,45,bad")
+        XCTAssertEqual(value(context, "rowOf('fps', 'p5').a + ',' + rowOf('fps', 'p5').b"), "55,40")
+        XCTAssertEqual(value(context, "rowOf('gpu', 'avg').change.verdict"), "neutral")
+        XCTAssertEqual(value(context, "rowOf('cpu', 'avg').change.verdict + ',' + rowOf('appEnergy', 'avg').change.verdict"), "good,bad")
+        XCTAssertEqual(value(context, "var m = rowOf('appCPU', 'avg'); String(m.a) + ',' + m.b + ',' + String(m.change)"), "null,5,null", "a stat one side lacks has no change")
+        XCTAssertEqual(value(context, "seg.map(r => r.key + '.' + r.stat).join()"), "fps.avg,gpu.avg,cpu.avg,appCPU.avg,appEnergy.avg,appMemoryMB.max")
+        XCTAssertEqual(value(context, "perfCompareTable(null, null)[0].a"), "null")
+    }
+
+    func testSegmentsArePairedByLabelAndTheRestIsListedApart() throws {
+        let context = try makeContext()
+        context.evaluateScript("""
+        var seg = (label) => ({ label: label });
+        var m = perfMatchSegments([seg('Start'), seg('Effect open'), seg('Scroll'), seg('Start')], [seg('Start'), seg('Effect open'), seg('Done'), seg('Start')]);
+        var none = perfMatchSegments(undefined, [seg('Start')]);
+        """)
+        XCTAssertEqual(value(context, "m.matched.map(p => p.label).join()"), "Start,Effect open,Start", "each label matches once, in A's order")
+        XCTAssertEqual(value(context, "m.onlyA.map(s => s.label).join() + '|' + m.onlyB.map(s => s.label).join()"), "Scroll|Done")
+        XCTAssertEqual(value(context, "none.matched.length + ',' + none.onlyB.length"), "0,1")
+    }
+
+    func testComparisonNotesNameWhatSkewsIt() throws {
+        let context = try makeContext()
+        context.evaluateScript("""
+        var rec = (extra) => Object.assign({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'localNetwork' }, app: 'com.example.app', picturePaused: true }, extra || {});
+        """)
+        XCTAssertEqual(value(context, "perfCompareNotes(rec(), rec()).length"), "0")
+        XCTAssertEqual(value(context, "perfCompareNotes(rec(), rec({ device: { name: 'iPhone 15', osVersion: 'iOS 26.0' } }))[0]"), "Different devices: A is iPhone Air iOS 27.2.1, B is iPhone 15 iOS 26.0.")
+        XCTAssertEqual(value(context, "perfCompareNotes(rec(), rec({ app: null }))[0]"), "Different apps: A is com.example.app, B is none.")
+        XCTAssertTrue(value(context, "perfCompareNotes(rec({ picturePaused: false }), rec())[0]").hasPrefix("The picture was paused for B but not for A"))
+        XCTAssertTrue(value(context, "perfCompareNotes(rec(), rec({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'wired' } }))[0]").hasPrefix("B was recorded over cable"))
+        XCTAssertTrue(value(context, "perfCompareNotes(rec({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'wired' } }), rec({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'wired' } }))[0]").hasPrefix("Both were recorded over cable"))
+        XCTAssertEqual(value(context, "perfCompareNotes(rec({ device: null }), rec({ device: null })).length"), "0")
+    }
+
+    func testTheNearestSampleIsFoundWithinReach() throws {
+        let context = try makeContext()
+        context.evaluateScript(perfSamples)
+        context.evaluateScript("var two = [s(1, 10), s(2, 20)];")
+        XCTAssertEqual(value(context, "perfNearest(two, 18, 3).seq"), "2")
+        XCTAssertEqual(value(context, "String(perfNearest(two, 15, 3))"), "null")
+        XCTAssertEqual(value(context, "String(perfNearest([], 15, 3))"), "null")
+    }
+
+    func testTheCSVHasARowPerSampleAndPerMarkAndQuotesLabels() throws {
+        let context = try makeContext()
+        context.evaluateScript(perfSamples)
+        context.evaluateScript("""
+        var csv = perfCSV([full(1, 1796155952), s(2, 1796155953, { fps: 0 })], [{ id: 1, time: 1796155952.5, label: 'Open, "assistant"' }]);
+        var lines = csv.split('\\n');
+        """)
+        XCTAssertEqual(value(context, "lines[0]"), "time,cpu_device_pct,app_cpu_pct,gpu_device_pct,fps,energy_total,energy_cpu,energy_gpu,energy_display,energy_networking,app_memory_mb,mark")
+        XCTAssertEqual(value(context, "lines[1]"), "2026-12-01T20:12:32.000Z,20,10,40,60,10,6,2,1,0.5,100,")
+        XCTAssertEqual(value(context, "lines[2]"), "2026-12-01T20:12:32.500Z,,,,,,,,,,,\"Open, \"\"assistant\"\"\"")
+        XCTAssertEqual(value(context, "lines[3]"), "2026-12-01T20:12:33.000Z,,,,0,,,,,,,")
+        XCTAssertEqual(value(context, "lines.length"), "5", "a trailing newline")
+    }
+
+    func testTheStatusLineSaysWhatTheDeviceIsDoing() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "perfStatusText(null)"), "Connecting to the device…")
+        XCTAssertEqual(value(context, "perfStatusText({ supported: true, state: 'running', intervalSeconds: 1, sampling: true, app: null })"), "Sampling every second")
+        XCTAssertEqual(value(context, "perfStatusText({ supported: true, state: 'idle', sampling: false, app: { bundleId: 'com.example.app', pid: 37 } })"), "Paused · com.example.app · pid 37")
+        XCTAssertEqual(value(context, "perfStatusText({ supported: true, state: 'running', intervalSeconds: 1, app: { bundleId: 'com.example.app', pid: 37 } })"), "Sampling every second · com.example.app · pid 37")
+        XCTAssertEqual(value(context, "perfStatusText({ supported: true, state: 'retrying', message: 'Lost the device', app: { bundleId: 'com.example.app', pid: null } })"), "Lost the device · com.example.app · not running")
+        XCTAssertEqual(value(context, "perfStatusText({ supported: false, state: 'unavailable', message: 'Reads a physical device.' })"), "Reads a physical device.")
+        XCTAssertEqual(value(context, "perfDefaultMarkLabel([{}, {}])"), "Mark 3")
+    }
+
+    // MARK: - Start an app with launch arguments
+
+    private func json(_ context: JSContext, _ expression: String) -> String {
+        context.evaluateScript("JSON.stringify(\(expression))")?.toString() ?? ""
+    }
+
+    func testLaunchArgumentsSplitLikeAShellWithoutTheShell() throws {
+        let context = try makeContext()
+        XCTAssertEqual(json(context, "splitLaunchArguments('-Verbose YES  -Name   x')"), #"["-Verbose","YES","-Name","x"]"#)
+        XCTAssertEqual(json(context, #"splitLaunchArguments("-Name 'a b' \"c d\" e\\ f")"#), #"["-Name","a b","c d","e f"]"#)
+        XCTAssertEqual(json(context, #"splitLaunchArguments('"say \\"hi\\" \\\\ x"')"#), #"["say \"hi\" \\ x"]"#)
+        XCTAssertEqual(json(context, #"splitLaunchArguments("a '' \"\" b")"#), #"["a","","","b"]"#)
+        XCTAssertEqual(json(context, #"splitLaunchArguments("a'b c'd")"#), #"["ab cd"]"#)
+        XCTAssertEqual(json(context, #"splitLaunchArguments("'open end")"#), #"["open end"]"#)
+        XCTAssertEqual(json(context, "splitLaunchArguments('   ')"), "[]")
+        XCTAssertEqual(json(context, "splitLaunchArguments(null)"), "[]")
+    }
+
+    func testLaunchArgumentsRoundTripThroughTheField() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "formatLaunchArguments(['-Name', 'a b', '', 'q\"x'])"), #"-Name "a b" "" "q\"x""#)
+        XCTAssertEqual(value(context, "JSON.stringify(splitLaunchArguments(formatLaunchArguments(['-Name', 'a b', '', 'q\"x', 'back\\\\slash', \"it's\"])))"),
+                       value(context, "JSON.stringify(['-Name', 'a b', '', 'q\"x', 'back\\\\slash', \"it's\"])"))
+    }
+
+    func testALaunchPreviewIsCutWithAnEllipsisAndKeepsVariablesAsWritten() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "launchArgumentsPreview(['-Account', '${ACCOUNT}'])"), "-Account ${ACCOUNT}")
+        XCTAssertEqual(value(context, "launchArgumentsPreview([])"), "")
+        let cut = value(context, "launchArgumentsPreview(['-aaaaaaaaaa', '-bbbbbbbbbb', '-cccccccccc'], 20)")
+        XCTAssertEqual(cut.count, 20)
+        XCTAssertTrue(cut.hasSuffix("…"))
+        XCTAssertEqual(value(context, "launchArgumentsPreview(['-short'], 20)"), "-short")
+    }
+
+    func testLaunchEnvironmentIsKeyValuePerLine() throws {
+        let context = try makeContext()
+        XCTAssertEqual(json(context, "parseLaunchEnvironment('A=1\\n\\n# note\\n B = x=y \\r\\nEMPTY=')"), #"{"environment":{"A":"1","B":" x=y","EMPTY":""},"invalid":[]}"#)
+        XCTAssertEqual(json(context, "parseLaunchEnvironment('novalue\\n=x\\n1BAD=2\\nOK=1').invalid"), #"["novalue","=x","1BAD=2"]"#)
+        XCTAssertEqual(value(context, "formatLaunchEnvironment({ A: '1', B: '2' })"), "A=1\nB=2")
+        XCTAssertEqual(value(context, "formatLaunchEnvironment(null)"), "")
+    }
+
+    func testARecentLaunchIsOneLine() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "launchEntryLabel({ profile: 'staging', arguments: ['-Verbose', 'YES'], environment: {} })"), "staging + -Verbose YES")
+        XCTAssertEqual(value(context, "launchEntryLabel({ profile: 'staging', arguments: [], environment: {} })"), "staging")
+        XCTAssertEqual(value(context, "launchEntryLabel({ profile: null, arguments: ['-UseProxy', 'YES'], environment: { LOG_LEVEL: 'debug', B: '1' } })"), "-UseProxy YES · 2 env")
+        XCTAssertEqual(value(context, "launchEntryLabel({ profile: null, arguments: [], environment: {} })"), "No arguments")
+        XCTAssertEqual(value(context, "launchEntryLabel({ profile: null, arguments: [], environment: { K: 'V' } })"), "No arguments · 1 env")
+    }
+
+    func testTheAppFilterMatchesNameAndBundleIdByWords() throws {
+        let context = try makeContext()
+        context.evaluateScript("var app = { name: 'Example Debug', bundleId: 'com.example.app.debug' };")
+        XCTAssertEqual(value(context, "launchAppMatches(app, '')"), "true")
+        XCTAssertEqual(value(context, "launchAppMatches(app, 'EXAMPLE')"), "true")
+        XCTAssertEqual(value(context, "launchAppMatches(app, 'app.debug')"), "true")
+        XCTAssertEqual(value(context, "launchAppMatches(app, 'debug com')"), "true")
+        XCTAssertEqual(value(context, "launchAppMatches(app, 'release')"), "false")
+    }
+
+    func testProfilesBelongToTheServedAppOrToEveryAppWhenThereIsNone() throws {
+        let context = try makeContext()
+        context.evaluateScript("var profiles = [{ name: 'staging' }];")
+        XCTAssertEqual(json(context, "launchProfilesFor(profiles, 'com.a', 'com.a')"), #"[{"name":"staging"}]"#)
+        XCTAssertEqual(json(context, "launchProfilesFor(profiles, 'com.a', 'com.b')"), "[]")
+        XCTAssertEqual(json(context, "launchProfilesFor(profiles, null, 'com.b')"), #"[{"name":"staging"}]"#)
+        XCTAssertEqual(json(context, "launchProfilesFor([], null, 'com.b')"), "[]")
+    }
+
+    func testTheCustomFormStartsFromTheLastLaunchWithoutAProfile() throws {
+        let context = try makeContext()
+        XCTAssertEqual(json(context, "lastCustomLaunch({ recent: [{ profile: 'p', arguments: ['x'] }, { profile: null, arguments: ['-A'] }, { profile: null, arguments: ['-B'] }] })"), #"{"profile":null,"arguments":["-A"]}"#)
+        XCTAssertEqual(json(context, "lastCustomLaunch({ recent: [{ profile: 'p' }] })"), "null")
+        XCTAssertEqual(json(context, "lastCustomLaunch({})"), "null")
+    }
+
+    func testLaunchTimesAreUnixSeconds() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "launchAgo(1000000 - 300, 1000000 * 1000)"), "5 min ago")
+        XCTAssertEqual(value(context, "launchAgo(1000000, 1000000 * 1000)"), "just now")
+        XCTAssertEqual(value(context, "launchAgo(null, 0)"), "")
+    }
 }

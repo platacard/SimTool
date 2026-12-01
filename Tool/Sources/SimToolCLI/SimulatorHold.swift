@@ -27,6 +27,8 @@ enum SimulatorHold {
     /// Boots `device` when it is not booted, under SimTool's lease unless
     /// `lease` is false, and makes sure the reaper watches it.
     static func boot(_ device: SimulatorDevice, idleTimeout: TimeInterval?, lease: Bool = true) async throws -> SimulatorDevice {
+        // A physical device is not booted, leased or shut down by SimTool.
+        if device.isPhysical { throw PhysicalDevices.unsupported("This command", device: device.name) }
         let booted = try await SimulatorDeviceClient.ensureBooted(device, lease: lease, idleTimeout: idleTimeout)
         LeaseReaper.ensureRunning()
         return booted
@@ -66,9 +68,17 @@ enum SimulatorHold {
 /// does — booted. One that is shut down — SimTool powered it down after it sat
 /// idle, or nobody booted it yet — boots first, under SimTool's lease; a lease
 /// SimTool already holds on it is renewed.
-func resolveDeviceToDrive(_ value: String?) async throws -> SimulatorDevice {
+///
+/// A physical iPhone or iPad is taken as it is, by the commands that drive
+/// one through AXe (`allowsPhysical`); every other command refuses it.
+func resolveDeviceToDrive(_ value: String?, allowsPhysical: Bool = false) async throws -> SimulatorDevice {
     let config = try ProjectConfigLoader.loadIfPresent()
     let device = try await SimulatorDeviceClient.resolve(value, configuredSimulator: config?.simulator)
+    if device.isPhysical {
+        guard allowsPhysical else { throw PhysicalDevices.unsupported("This command", device: device.name) }
+        try await AxeClient.requireSupported(for: "A physical iPhone or iPad")
+        return device
+    }
     guard device.state != "Booted" else {
         if SimulatorLeaseStore.shared.touch(udid: device.udid) != nil { LeaseReaper.ensureRunning() }
         return device

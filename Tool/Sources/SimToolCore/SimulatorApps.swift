@@ -167,7 +167,12 @@ public enum SimulatorAppInstaller {
     }
 
     private static func installBundle(_ bundle: URL, deviceUDID: String) async throws -> Installed {
-        let info = try info(of: bundle)
+        let info = try info(of: bundle, forDevice: PhysicalDevices.isHardwareUDID(deviceUDID))
+        if PhysicalDevices.isHardwareUDID(deviceUDID) {
+            // A physical device: devicectl, and only a build signed for it.
+            try await PhysicalDeviceApps.install(bundle: bundle, deviceUDID: deviceUDID)
+            return Installed(bundleId: info.bundleId, name: info.name)
+        }
         try SimulatorDeviceControl.check(await ProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/xcrun"), arguments: ["simctl", "install", deviceUDID, bundle.path], timeoutSeconds: 300), what: "simctl install")
         return Installed(bundleId: info.bundleId, name: info.name)
     }
@@ -186,13 +191,24 @@ public enum SimulatorAppInstaller {
     }
 
     public static func info(of bundle: URL) throws -> BundleInfo {
+        try info(of: bundle, forDevice: false)
+    }
+
+    /// `forDevice`: the build goes to a physical device, which takes an
+    /// iPhoneOS build and refuses a simulator's.
+    public static func info(of bundle: URL, forDevice: Bool) throws -> BundleInfo {
         guard let data = try? Data(contentsOf: bundle.appendingPathComponent("Info.plist")),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let bundleId = plist["CFBundleIdentifier"] as? String else {
             throw SimToolError("\(bundle.lastPathComponent) has no Info.plist with a bundle identifier")
         }
-        if let platforms = plist["CFBundleSupportedPlatforms"] as? [String], !platforms.contains("iPhoneSimulator") {
-            throw SimToolError("\(bundle.lastPathComponent) is built for \(platforms.joined(separator: ", ")), not the simulator")
+        if let platforms = plist["CFBundleSupportedPlatforms"] as? [String] {
+            if forDevice, platforms.contains("iPhoneSimulator") {
+                throw SimToolError("\(bundle.lastPathComponent) is a simulator build: a physical device takes a build for iphoneos, signed with a profile that names it (-destination 'generic/platform=iOS')")
+            }
+            if !forDevice, !platforms.contains("iPhoneSimulator") {
+                throw SimToolError("\(bundle.lastPathComponent) is built for \(platforms.joined(separator: ", ")), not the simulator")
+            }
         }
         let name = (plist["CFBundleDisplayName"] ?? plist["CFBundleName"]) as? String ?? bundle.deletingPathExtension().lastPathComponent
         return BundleInfo(bundleId: bundleId, name: name, version: plist["CFBundleShortVersionString"] as? String, build: plist["CFBundleVersion"] as? String)
@@ -201,7 +217,10 @@ public enum SimulatorAppInstaller {
     /// Removes an app and its data from the simulator; an app that is not
     /// installed is not an error.
     public static func uninstall(bundleId: String, deviceUDID: String) async throws {
-        let output = try await ProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/xcrun"), arguments: ["simctl", "uninstall", deviceUDID, bundleId], timeoutSeconds: 120)
+        let arguments = PhysicalDevices.isHardwareUDID(deviceUDID)
+            ? ["devicectl", "device", "uninstall", "app", "--device", deviceUDID, bundleId]
+            : ["simctl", "uninstall", deviceUDID, bundleId]
+        let output = try await ProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/xcrun"), arguments: arguments, timeoutSeconds: 120)
         guard output.status == 0 || output.stderrString.localizedCaseInsensitiveContains("not installed") else {
             _ = try SimulatorDeviceControl.check(output, what: "simctl uninstall")
             return

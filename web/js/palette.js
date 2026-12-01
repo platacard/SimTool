@@ -1,5 +1,5 @@
 // The command palette (⇧⌘P) and the page's keyboard shortcuts. Shortcuts
-// follow Simulator.app and Xcode where they exist; tabs use ⌥1–7 because
+// follow Simulator.app and Xcode where they exist; tabs use ⌥1–8 because
 // browsers keep ⌘1–9 for themselves.
 
 function paletteCommands() {
@@ -10,6 +10,7 @@ function paletteCommands() {
     ["Device", "copy", "Copy screenshot", "", copyScreenshot],
     capture.recording ? ["Device", "stop", "Stop recording and save the video", "⌘R", stopRecording] : ["Device", "record", "Record video", "⌘R", startRecording],
     ["Device", "bezel", capture.bezel ? "Screenshots and videos: the screen only" : "Screenshots and videos: with the device bezel", "", () => setCaptureBezel(!capture.bezel)],
+    ["Device", "launch", "Start app with arguments…", "", openLaunchMenu],
     ["Device", "shake", "Shake", "⌃⌘Z", pressShake],
     ...(screenState.foldable ? [] : [["Device", "rotate", "Rotate left", "⌘←", () => rotateDevice("left")], ["Device", "rotate", "Rotate right", "⌘→", () => rotateDevice("right")]]),
     ["Device", "keyboard", "Show or hide the software keyboard", keyboardBridge.enabled ? "⌘K" : "", toggleSoftwareKeyboard],
@@ -38,6 +39,7 @@ function paletteCommands() {
     ["Inspector", "panel", "Device — the simulator's settings and debug switches", "⌥7", () => openTab("device")],
     ["Inspector", "panel", "Tests", "⌥5", () => openTab("tests")],
     ["Inspector", "pick", "Activity — what was done to the device", "⌥6", () => openTab("activity")],
+    ["Inspector", "panel", "Performance — a device's heat, frame rate and energy over time", "⌥8", () => openTab("performance")],
     ["Inspector", "note", "Annotations — notes on the screen for the agent", "", () => { setAxView("notes"); openTab("ax"); }],
     ["Inspector", "search", "Filter the current list", "/", focusFilter],
     ["Network", network.paused ? "play" : "pause", network.paused ? "Resume the request list" : "Pause the request list", "", () => { openTab("network"); networkPause.click(); }],
@@ -170,6 +172,7 @@ function renderPalette() {
 
 function openPalette() {
   closeMenu();
+  closeLaunchMenu();
   closePopover();
   closeProcesses(false);
   paletteOpener = document.activeElement;
@@ -221,7 +224,7 @@ $("paletteButton").addEventListener("click", openPalette);
 
 function showShortcuts() {
   openPopover($("paletteButton"),
-    "<p><b>⇧⌘P</b> commands · <b>⌥1–7</b> inspector tabs · <b>⌥⌘0</b> show or hide the inspector · <b>/</b> filter</p>" +
+    "<p><b>⇧⌘P</b> commands · <b>⌥1–8</b> inspector tabs · <b>⌥⌘0</b> show or hide the inspector · <b>/</b> filter</p>" +
     "<p><b>↑ ↓</b> move in a list · <b>Enter</b> open · <b>Esc</b> close · <b>⇧F10</b> the row's menu</p>" +
     "<p><b>⇧⌘H</b> Home · <b>⌃⇧⌘H</b> or a double-click on Home: the app switcher · <b>⌘S</b> screenshot · <b>⌘R</b> record video, again to save it · <b>⌃⌘Z</b> shake · <b>⌘←</b> <b>⌘→</b> rotate · <b>⇧⌘K</b> connect the Mac keyboard (⇧⌘K again releases it) · <b>⌘K</b> software keyboard while typing</p>" +
     "<p><b>⌥-drag</b> pinch or rotate · <b>⌥⇧-drag</b> two-finger pan · the wheel scrolls · <b>P</b> picks elements in Accessibility · <b>⌘↩</b> runs the selected test</p>" +
@@ -258,7 +261,7 @@ document.addEventListener("keydown", (event) => {
   if (event.metaKey && !event.shiftKey && !event.altKey && !event.ctrlKey && event.code === "KeyR") { event.preventDefault(); if (!event.repeat) toggleRecording(); return; }
   if (event.metaKey && event.ctrlKey && event.code === "KeyZ") { event.preventDefault(); pressShake(); return; }
   if (event.metaKey && event.altKey && event.code === "Digit0") { event.preventDefault(); setInspectorOpen(!inspector.open); return; }
-  if (event.altKey && !meta && /^Digit[1-7]$/.test(event.code)) { event.preventDefault(); openTab(TAB_KEYS[Number(event.code.slice(5)) - 1]); return; }
+  if (event.altKey && !meta && /^Digit[1-8]$/.test(event.code)) { event.preventDefault(); openTab(TAB_KEYS[Number(event.code.slice(5)) - 1]); return; }
   if (meta && event.key === "Enter" && inspector.tab === "tests" && tests.view === "tests" && tests.selectedFile) { event.preventDefault(); runTest(tests.selectedFile); return; }
   // Annotating, the keys are the page's even with the Mac keyboard connected.
   if (!editing && event.code === "KeyA" && !meta && !event.altKey && !event.shiftKey && (!keyboardBridge.enabled || annotateActive())) { event.preventDefault(); setAnnotating(!annotate.on); return; }

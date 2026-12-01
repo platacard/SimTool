@@ -1829,3 +1829,449 @@ function orderedSimulators(simulators, servers, ownUDID) {
     .sort((a, b) => rank(a.simulator) - rank(b.simulator) || a.index - b.index)
     .map((entry) => entry.simulator);
 }
+
+// ---- Performance: what the tab keeps, picks and says about the device's samples ----
+
+// What the viewer holds after one response of GET api/v1/performance. `held` is
+// { samples, marks, seq }. A response whose seq is lower than the held one — or
+// whose samples go back in time — is a server that began again: what is held is
+// dropped and the response is taken whole. Otherwise only the samples newer
+// than the held ones are added, and marks are kept by id.
+function perfMerge(held, response) {
+  const incoming = (Array.isArray(response.samples) ? response.samples : []).slice().sort((a, b) => a.seq - b.seq);
+  const seq = response.seq || 0;
+  const heldSeq = held.seq || 0;
+  const heldLast = held.samples.length ? held.samples[held.samples.length - 1] : null;
+  const backwards = !!(heldLast && incoming.length && incoming[0].seq > heldSeq && incoming[0].time < heldLast.time - 1);
+  const reset = seq < heldSeq || (seq === 0 && heldSeq > 0) || backwards;
+  const samples = reset ? [] : held.samples.slice();
+  let last = reset ? 0 : heldSeq;
+  for (const sample of incoming) {
+    if (sample.seq > last) { samples.push(sample); last = sample.seq; }
+  }
+  const capacity = response.capacity > 0 ? response.capacity : 1800;
+  const kept = samples.length > capacity ? samples.slice(samples.length - capacity) : samples;
+  // The server sends its whole list of marks every time: a mark deleted on any viewer goes from all.
+  const listed = Array.isArray(response.marks) ? response.marks : reset ? [] : held.marks;
+  const marks = listed.slice().sort((a, b) => a.time - b.time || a.id - b.id);
+  return { samples: kept, marks, seq: Math.max(seq, last), reset };
+}
+
+// The window a chart shows, in the server's clock: the browser's clock moved by
+// the offset the newest sample told (its time minus the browser's when it came).
+function perfDomain(nowMs, offset, seconds) {
+  const end = nowMs / 1000 + (offset || 0);
+  return { start: end - seconds, end };
+}
+
+function perfInWindow(samples, domain) {
+  return samples.filter((sample) => sample.time >= domain.start && sample.time <= domain.end + 2);
+}
+
+function perfNumber(value) {
+  return typeof value === "number" && isFinite(value) ? value : null;
+}
+
+// Each series, from one sample; null when the source did not report it.
+const PERF_PICK = {
+  fps: (s) => perfNumber(s.fps),
+  gpu: (s) => perfNumber(s.gpu && s.gpu.device),
+  gpuRenderer: (s) => perfNumber(s.gpu && s.gpu.renderer),
+  cpuDevice: (s) => (s.cpu && perfNumber(s.cpu.load) != null && s.cpu.cores > 0 ? s.cpu.load / s.cpu.cores : null),
+  cpuApp: (s) => (s.app && perfNumber(s.app.cpu) != null && s.cpu && s.cpu.cores > 0 ? s.app.cpu / s.cpu.cores : null),
+  memory: (s) => (s.app && perfNumber(s.app.memory) != null ? s.app.memory / 1048576 : null),
+  energy: (s) => perfEnergy(s).total
+};
+
+// The app's energy impact split for the stack: cpu, gpu, display, networking,
+// and the rest (total − those, never below 0). All null without a total.
+function perfEnergy(sample) {
+  const energy = sample && sample.app && sample.app.energy;
+  const total = energy ? perfNumber(energy.total) : null;
+  if (total == null) return { total: null, cpu: null, gpu: null, display: null, networking: null, other: null };
+  const part = (name) => perfNumber(energy[name]) || 0;
+  const cpu = part("cpu"), gpu = part("gpu"), display = part("display"), networking = part("networking");
+  return { total, cpu, gpu, display, networking, other: Math.max(0, total - cpu - gpu - display - networking) };
+}
+
+// A series as runs of points with no hole in them: a missing value, or a pause
+// longer than maxGap seconds, ends a run — so the chart draws a gap there.
+function perfSegments(samples, pick, maxGap) {
+  const runs = [];
+  let run = null;
+  let previous = null;
+  for (const sample of samples) {
+    const value = pick(sample);
+    if (value == null) { run = null; previous = null; continue; }
+    if (previous != null && sample.time - previous > maxGap) run = null;
+    if (!run) { run = []; runs.push(run); }
+    run.push({ t: sample.time, v: value, sample });
+    previous = sample.time;
+  }
+  return runs;
+}
+
+// The gap that breaks a line: three sampling intervals, never below 3 s.
+function perfMaxGap(intervalSeconds) {
+  return Math.max(3, 3 * (intervalSeconds || 1));
+}
+
+function perfPercentile(values, fraction) {
+  const sorted = values.filter((value) => value != null && isFinite(value)).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const at = (sorted.length - 1) * fraction;
+  const low = Math.floor(at), high = Math.ceil(at);
+  return sorted[low] + (sorted[high] - sorted[low]) * (at - low);
+}
+
+// The top of a scale one spike must not flatten: p95 × factor, no more than the
+// real maximum and no less than the floor.
+function perfRobustMax(values, factor, floor) {
+  const real = values.filter((value) => value != null && isFinite(value));
+  if (!real.length) return floor || 1;
+  const top = Math.max.apply(null, real);
+  return Math.max(floor || 0, Math.min(top, perfPercentile(real, 0.95) * (factor || 1.5)));
+}
+
+// The next round number at or above value: 1, 2, 2.5, 5 or 10 times a power of ten.
+function perfNiceMax(value) {
+  if (!(value > 0)) return 1;
+  const power = Math.pow(10, Math.floor(Math.log10(value)));
+  for (const step of [1, 2, 2.5, 5, 10]) if (step * power >= value * 0.9999) return step * power;
+  return 10 * power;
+}
+
+// The sample nearest to time t, within maxDistance seconds; else null.
+function perfNearest(samples, t, maxDistance) {
+  let best = null, bestDistance = Infinity;
+  for (const sample of samples) {
+    const distance = Math.abs(sample.time - t);
+    if (distance < bestDistance) { best = sample; bestDistance = distance; }
+  }
+  return best && bestDistance <= maxDistance ? best : null;
+}
+
+// avg, p95 and max of each series over the samples given.
+function perfSummary(samples) {
+  const result = {};
+  for (const name of ["fps", "gpu", "cpuDevice", "cpuApp", "energy"]) {
+    const values = samples.map(PERF_PICK[name]).filter((value) => value != null);
+    result[name] = values.length ? {
+      count: values.length,
+      avg: values.reduce((sum, value) => sum + value, 0) / values.length,
+      p95: perfPercentile(values, 0.95),
+      max: Math.max.apply(null, values)
+    } : null;
+  }
+  return result;
+}
+
+function perfCSVCell(value) {
+  if (value == null) return "";
+  const text = String(value);
+  return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
+// One row per sample, and one per mark (time and label only), by time.
+function perfCSV(samples, marks) {
+  const round = (value, digits) => (value == null ? "" : Number(value.toFixed(digits)));
+  const header = ["time", "cpu_device_pct", "app_cpu_pct", "gpu_device_pct", "fps", "energy_total", "energy_cpu", "energy_gpu", "energy_display", "energy_networking", "app_memory_mb", "mark"];
+  const rows = [];
+  for (const sample of samples) {
+    const energy = perfEnergy(sample);
+    rows.push({ time: sample.time, cells: [
+      new Date(sample.time * 1000).toISOString(),
+      round(PERF_PICK.cpuDevice(sample), 1), round(PERF_PICK.cpuApp(sample), 1), round(PERF_PICK.gpu(sample), 1), round(PERF_PICK.fps(sample), 1),
+      round(energy.total, 2), round(energy.total == null ? null : energy.cpu, 2), round(energy.total == null ? null : energy.gpu, 2),
+      round(energy.total == null ? null : energy.display, 2), round(energy.total == null ? null : energy.networking, 2),
+      round(PERF_PICK.memory(sample), 1), ""
+    ] });
+  }
+  for (const mark of marks) {
+    rows.push({ time: mark.time, cells: [new Date(mark.time * 1000).toISOString(), "", "", "", "", "", "", "", "", "", "", mark.label || ""] });
+  }
+  rows.sort((a, b) => a.time - b.time);
+  return [header].concat(rows.map((row) => row.cells)).map((cells) => cells.map(perfCSVCell).join(",")).join("\n") + "\n";
+}
+
+// The sentence of the tab's status line.
+function perfStatusText(data) {
+  if (!data) return "Connecting to the device…";
+  if (data.supported === false) return data.message || "Performance is read from a physical device.";
+  const app = data.app && data.app.bundleId ? data.app.bundleId + (data.app.pid ? " · pid " + data.app.pid : " · not running") : "";
+  let text;
+  if (data.state === "running") text = "Sampling every " + (data.intervalSeconds > 1 ? data.intervalSeconds + " seconds" : "second");
+  else if (data.state === "idle" && !data.sampling) text = "Paused";
+  else if (data.state === "starting") text = "Connecting to the device…";
+  else text = data.message || (data.state === "retrying" ? "Lost the device, trying again…" : "The device's performance cannot be read.");
+  return app ? text + " · " + app : text;
+}
+
+// The mark a person gets without typing: "Mark N", N one above the marks so far.
+function perfDefaultMarkLabel(marks) {
+  return "Mark " + (marks.length + 1);
+}
+
+// ---- Performance recordings: saved snapshots, and two of them side by side ----
+
+// "m:ss", or "h:mm:ss" from an hour on — elapsed time, in seconds.
+function perfElapsed(seconds) {
+  if (seconds == null || !isFinite(seconds)) return "–";
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  return h > 0 ? h + ":" + pad2(m) + ":" + pad2(s) : m + ":" + pad2(s);
+}
+
+// The status line while the server records: what it says, then what the device is doing.
+function perfRecordingStatus(recording, text) {
+  return recording && recording.name ? "Recording “" + recording.name + "” · " + text : text;
+}
+
+// The name a person gets without typing: one above the highest "Recording N" in the list.
+function perfRecordingName(recordings) {
+  let highest = 0;
+  for (const recording of recordings || []) {
+    const match = /^Recording (\d+)$/.exec(String(recording.name || ""));
+    if (match) highest = Math.max(highest, Number(match[1]));
+  }
+  return "Recording " + (highest + 1);
+}
+
+// The ids picked for comparison, oldest pick first, after the person toggles `id`:
+// at most two — a third pick drops the oldest.
+function perfPickTwo(picked, id) {
+  if (picked.includes(id)) return picked.filter((other) => other !== id);
+  return picked.concat(id).slice(-2);
+}
+
+// [older, newer] by when each began — A and B of a comparison.
+function perfCompareOrder(a, b) {
+  return (a.startedAt || 0) <= (b.startedAt || 0) ? [a, b] : [b, a];
+}
+
+// The file a recording is saved to: its name made safe, and its id.
+function perfRecordingFileName(recording) {
+  const slug = String(recording.name || "recording").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  return "simtool-performance-" + (slug ? slug + "-" : "") + recording.id + ".json";
+}
+
+// A recording's seconds: from its summary, else from its start to its end.
+function perfRecordingSeconds(recording) {
+  const summary = recording.summary && perfNumber(recording.summary.seconds);
+  if (summary != null) return summary;
+  return perfNumber(recording.endedAt) != null && perfNumber(recording.startedAt) != null ? recording.endedAt - recording.startedAt : 0;
+}
+
+// Samples and marks on a time axis that begins at the recording's start (seconds since it).
+function perfRelativeSamples(samples, start) {
+  return (samples || []).map((sample) => Object.assign({}, sample, { time: sample.time - start }));
+}
+
+function perfRelativeMarks(marks, start) {
+  return (marks || []).map((mark) => Object.assign({}, mark, { time: mark.time - start }));
+}
+
+// Grid lines of a relative axis from 0 to `span` seconds: a round step giving up to 8 lines.
+function perfRelativeTicks(span) {
+  const steps = [10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
+  const step = steps.find((candidate) => span / candidate <= 8) || 7200;
+  const ticks = [];
+  for (let t = 0; t <= span; t += step) ticks.push(t);
+  return { ticks, step };
+}
+
+// What the comparison table says about each Summary stat: its label, the stat,
+// how many digits it shows, and whether more is better (only frames per second).
+const PERF_COMPARE_ROWS = [
+  { key: "fps", stat: "avg", label: "Frames per second", unit: "avg", digits: 1, higherIsBetter: true },
+  { key: "fps", stat: "p5", label: "Frames per second", unit: "p5", digits: 1, higherIsBetter: true },
+  { key: "gpu", stat: "avg", label: "GPU %", unit: "avg", digits: 1 },
+  { key: "gpu", stat: "p95", label: "GPU %", unit: "p95", digits: 1 },
+  { key: "cpu", stat: "avg", label: "Device CPU %", unit: "avg", digits: 1 },
+  { key: "cpu", stat: "p95", label: "Device CPU %", unit: "p95", digits: 1 },
+  { key: "appCPU", stat: "avg", label: "App CPU %", unit: "avg", digits: 1 },
+  { key: "appCPU", stat: "p95", label: "App CPU %", unit: "p95", digits: 1 },
+  { key: "appEnergy", stat: "avg", label: "App energy impact", unit: "avg", digits: 1 },
+  { key: "appEnergy", stat: "p95", label: "App energy impact", unit: "p95", digits: 1 },
+  { key: "appMemoryMB", stat: "max", label: "App memory MB", unit: "max", digits: 0 }
+];
+
+// A segment says less: every average, and the memory's peak.
+const PERF_SEGMENT_ROWS = PERF_COMPARE_ROWS.filter((row) => row.stat === "avg" || row.key === "appMemoryMB");
+
+// B against A. delta = B − A; pct is of A's size (null when A is 0 and B is not).
+// Within ±3% it is neutral; beyond, good or bad by the direction of the metric.
+// With `digits`, as the table shows them: 0.02 against 0.03 reads 0.0 against 0.0 — no change, not +50%.
+function perfDelta(a, b, higherIsBetter, digits) {
+  if (perfNumber(a) == null || perfNumber(b) == null) return null;
+  if (digits != null) {
+    const scale = Math.pow(10, digits);
+    a = Math.round(a * scale) / scale;
+    b = Math.round(b * scale) / scale;
+  }
+  const delta = digits != null ? Math.round((b - a) * Math.pow(10, digits)) / Math.pow(10, digits) : b - a;
+  const pct = a !== 0 ? (delta / Math.abs(a)) * 100 : delta === 0 ? 0 : null;
+  let verdict;
+  if (delta === 0 || (pct != null && Math.abs(pct) < 3)) verdict = "neutral";
+  else verdict = (delta > 0) === !!higherIsBetter ? "good" : "bad";
+  return { delta, pct, verdict };
+}
+
+// One row per metric: A's number, B's, and how B differs. Missing stats leave nulls.
+function perfCompareTable(summaryA, summaryB, rows) {
+  return (rows || PERF_COMPARE_ROWS).map((row) => {
+    const read = (summary) => {
+      const stats = summary && summary[row.key];
+      return stats ? perfNumber(stats[row.stat]) : null;
+    };
+    const a = read(summaryA), b = read(summaryB);
+    return Object.assign({}, row, { a, b, change: perfDelta(a, b, row.higherIsBetter, row.digits) });
+  });
+}
+
+// Segments of two recordings paired by label (the first "X" of one with the first "X" of the other),
+// in A's order; what has no partner is listed apart.
+function perfMatchSegments(segmentsA, segmentsB) {
+  const free = (segmentsB || []).slice();
+  const matched = [], onlyA = [];
+  for (const segment of segmentsA || []) {
+    const at = free.findIndex((other) => other.label === segment.label);
+    if (at < 0) { onlyA.push(segment); continue; }
+    matched.push({ label: segment.label, a: segment, b: free[at] });
+    free.splice(at, 1);
+  }
+  return { matched, onlyA, onlyB: free };
+}
+
+// What differs between two recordings in a way that skews the comparison, as sentences.
+function perfCompareNotes(a, b) {
+  const notes = [];
+  const device = (r) => [r.device && (r.device.name || r.device.model), r.device && r.device.osVersion].filter(Boolean).join(" ");
+  if (device(a) !== device(b)) notes.push("Different devices: A is " + (device(a) || "unknown") + ", B is " + (device(b) || "unknown") + ".");
+  if ((a.app || null) !== (b.app || null)) notes.push("Different apps: A is " + (a.app || "none") + ", B is " + (b.app || "none") + ".");
+  if (!!a.picturePaused !== !!b.picturePaused) {
+    notes.push("The picture was paused for " + (a.picturePaused ? "A" : "B") + " but not for " + (a.picturePaused ? "B" : "A") + ": encoding the screen costs the device about three quarters of a core.");
+  }
+  const wired = (r) => !!(r.device && r.device.transport === "wired");
+  if (wired(a) || wired(b)) {
+    const which = wired(a) && wired(b) ? "Both were" : (wired(a) ? "A was" : "B was");
+    notes.push(which + " recorded over cable: the device charges, and charging heats it — measure heat over Wi‑Fi.");
+  }
+  return notes;
+}
+
+// A signed number for a change: "+2.1", "-0.4", "0.0"; "–" without one.
+function perfSigned(value, digits) {
+  if (perfNumber(value) == null) return "–";
+  const text = Math.abs(value).toFixed(digits);
+  if (Number(text) === 0) return text;
+  return (value > 0 ? "+" : "-") + text;
+}
+
+// ---- Start an app with launch arguments ----
+
+// A line of arguments as a shell would split it, without the shell: spaces
+// separate, single quotes keep everything, double quotes keep spaces and take
+// a backslash for \" and \\, and outside quotes a backslash makes the next
+// character plain. "" is an empty argument; a quote left open runs to the end.
+function splitLaunchArguments(text) {
+  const result = [];
+  let current = "";
+  let started = false;
+  let quote = null;
+  const source = String(text == null ? "" : text);
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (quote === "'") {
+      if (c === "'") quote = null; else current += c;
+    } else if (quote === '"') {
+      if (c === '"') quote = null;
+      else if (c === "\\" && i + 1 < source.length && (source[i + 1] === '"' || source[i + 1] === "\\")) current += source[++i];
+      else current += c;
+    } else if (c === "'" || c === '"') {
+      quote = c; started = true;
+    } else if (c === "\\" && i + 1 < source.length) {
+      current += source[++i]; started = true;
+    } else if (/\s/.test(c)) {
+      if (started || current) { result.push(current); current = ""; started = false; }
+    } else {
+      current += c; started = true;
+    }
+  }
+  if (started || current) result.push(current);
+  return result;
+}
+
+// One argument as it is typed back into the field: quoted when it holds a
+// space, a quote or a backslash, or is empty.
+function quoteLaunchArgument(argument) {
+  const text = String(argument);
+  if (text !== "" && !/[\s'"\\]/.test(text)) return text;
+  return '"' + text.replace(/[\\"]/g, "\\$&") + '"';
+}
+
+function formatLaunchArguments(args) {
+  return (args || []).map(quoteLaunchArgument).join(" ");
+}
+
+// "-Verbose YES -Name "a b"", cut at `limit` characters with an ellipsis.
+function launchArgumentsPreview(args, limit) {
+  const text = formatLaunchArguments(args);
+  const max = limit == null ? 60 : limit;
+  return text.length > max ? text.slice(0, Math.max(1, max - 1)).trimEnd() + "…" : text;
+}
+
+// KEY=value per line, to an object. Blank lines and #comments are skipped;
+// a line that is not KEY=value is reported in `invalid`, not guessed at.
+function parseLaunchEnvironment(text) {
+  const environment = {};
+  const invalid = [];
+  for (const raw of String(text == null ? "" : text).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line[0] === "#") continue;
+    const at = line.indexOf("=");
+    const key = at > 0 ? line.slice(0, at).trim() : "";
+    if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key)) { invalid.push(raw); continue; }
+    environment[key] = line.slice(at + 1);
+  }
+  return { environment, invalid };
+}
+
+function formatLaunchEnvironment(environment) {
+  return Object.keys(environment || {}).map((key) => key + "=" + environment[key]).join("\n");
+}
+
+// A recent launch in one line: "staging + -Verbose YES", "-UseProxy YES · 2 env".
+// With a profile, `arguments` are only what was added on top of it.
+function launchEntryLabel(entry, limit) {
+  const args = (entry && entry.arguments) || [];
+  const preview = launchArgumentsPreview(args, limit == null ? 48 : limit);
+  let label = entry && entry.profile ? entry.profile + (preview ? " + " + preview : "") : (preview || "No arguments");
+  const env = Object.keys((entry && entry.environment) || {}).length;
+  if (env) label += " · " + env + " env";
+  return label;
+}
+
+// The filter of the app list: every word must be in the name or the bundle id.
+function launchAppMatches(app, query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const haystack = ((app.name || "") + " " + (app.bundleId || "")).toLowerCase();
+  return words.every((word) => haystack.includes(word));
+}
+
+// The profiles belong to the server's app; with none, they are offered everywhere.
+function launchProfilesFor(profiles, servedApp, bundleId) {
+  if (!profiles || !profiles.length) return [];
+  return !servedApp || servedApp === bundleId ? profiles : [];
+}
+
+// The most recent launch without a profile: what the custom form starts from.
+function lastCustomLaunch(app) {
+  return ((app && app.recent) || []).find((entry) => !entry.profile) || null;
+}
+
+// "5 min ago" for unix seconds, as the server sends them.
+function launchAgo(seconds, now) {
+  return typeof seconds === "number" && isFinite(seconds) ? formatAgo(seconds * 1000, now) : "";
+}

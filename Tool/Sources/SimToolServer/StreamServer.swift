@@ -26,6 +26,18 @@ public struct StreamServerConfig: Sendable {
     public var testSessionsRoot: URL
     /// Where declarative YAML UI tests live: the project’s `.simtool/tests`.
     public var testsRoot: URL
+    /// Where a physical device's performance recordings are kept: the project's `.simtool/performance`,
+    /// beside its test sessions.
+    public var performanceRoot: URL {
+        SimToolDirectory.performanceDirectory(in: testSessionsRoot.deletingLastPathComponent())
+    }
+    /// The apps launched through the server on this device, and how: the project's
+    /// `.simtool/launch-history/<device>.json`.
+    public var launchHistoryFile: URL {
+        let safe = String(device.udid.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" })
+        return testSessionsRoot.deletingLastPathComponent()
+            .appendingPathComponent("launch-history", isDirectory: true).appendingPathComponent(safe + ".json")
+    }
     /// Launch profiles from the project config, so a web-triggered run can
     /// resolve a test's `launch.profile` exactly like the CLI does.
     public var profiles: [LaunchProfile]
@@ -144,6 +156,29 @@ public final class StreamServer: @unchecked Sendable {
     private var testDefinitionsWatcher: TestDefinitionsWatcher?
     private let clientManager = ClientManager()
     private let frameCapture = FrameCapture()
+    /// A physical device's picture, through AXe — `frameCapture` for a simulator.
+    private let deviceVideo = DeviceVideoCapture()
+    /// A physical device's screen: its size in points and how it is turned.
+    private var physicalDisplay: PhysicalDisplayMonitor?
+    /// The viewer's finger on a physical device as it moves, through AXe.
+    private var physicalTouch: PhysicalTouchStream?
+    /// The app launched on a physical device, and its console.
+    private let deviceApp = DeviceAppConsole()
+    /// A physical device's CPU, GPU, frames and the app's energy impact, read through AXe while the
+    /// viewer's Performance tab asks for them; made at the first request.
+    private var performance: DevicePerformanceMonitor?
+    private var performanceEnded = false
+    /// The project's performance recordings, and the activity entry of the one under way.
+    private let performanceRecordings: DevicePerformanceRecordingStore
+    private var recordingActivity: Int?
+    /// What was launched through this server's routes, kept for the apps menu.
+    private let launchHistory: AppLaunchHistory
+    /// The token of the proxy an app on a physical device goes through
+    /// (`DoorTunnelPolicy`): a server open to the network that streams one.
+    private let proxyToken: String?
+    private let tunnelLock = NSLock()
+    private var tunnelledTo: Set<String> = []
+    private var networkNoteSaid = false
     /// The shared stream's encoder, for readers that name no stream of their own.
     private let h264Encoder: H264Encoder
     private let directInput = SimulatorDirectInputClient.shared
@@ -253,6 +288,7 @@ public final class StreamServer: @unchecked Sendable {
     ///   - resources: how the process list measures the Mac's memory and CPU.
     public init(config: StreamServerConfig, processes: SimToolProcessControl = SimToolProcessControl(), resources: ResourceMonitor = ResourceMonitor()) {
         self.config = config
+        self.proxyToken = config.device.isPhysical && config.network != nil ? DoorTunnelPolicy.token() : nil
         self.resources = resources
         let stream = config.streamSettings
         self.h264Encoder = H264Encoder(fps: stream.fps, bitrate: stream.bitrate, maxDimension: stream.maxDimension)
@@ -269,6 +305,8 @@ public final class StreamServer: @unchecked Sendable {
             await SimulatorDeviceControl.read(deviceUDID: device.udid, deviceType: device.deviceTypeIdentifier)
         }
         let displays = displays
+        self.performanceRecordings = DevicePerformanceRecordingStore(root: config.performanceRoot)
+        self.launchHistory = AppLaunchHistory(file: config.launchHistoryFile)
         self.testSessions = TestSessionController(
             store: TestSessionStore(root: config.testSessionsRoot),
             device: config.device,
@@ -326,6 +364,10 @@ public final class StreamServer: @unchecked Sendable {
     private func admit(_ request: HttpRequest) -> HttpResponse? {
         let counted = ServerUsage.counts(method: request.method, path: request.path, headers: request.headers)
         if counted { usage.note() }
+        // A physical device has no simctl: what only a simulator does is turned down at the door.
+        if config.device.isPhysical, let refusal = PhysicalDeviceRoutes.refusal(method: request.method, path: request.path, device: config.device.name) {
+            return errorResponse(refusal, statusCode: 501, reason: "Not Implemented")
+        }
         guard !power.isOn, DevicePower.needsDevice(method: request.method, path: request.path, headers: request.headers) else { return nil }
         guard counted else {
             let current = power.current
@@ -371,7 +413,7 @@ public final class StreamServer: @unchecked Sendable {
         if let asleep { power.set(asleep) }
         // A server starts on the network as it is: a condition left by one
         // that died is not anyone's now.
-        SimulatorNetworkConditioner.off(deviceUDID: config.device.udid)
+        if !config.device.isPhysical { SimulatorNetworkConditioner.off(deviceUDID: config.device.udid) }
         // SimTool's own log reaches this server's viewers while it runs.
         if ownLogSink == nil { ownLogSink = DebugLog.addSink { [weak self] line in self?.recordOwnLine(line) } }
         installRoutes()
@@ -384,9 +426,41 @@ public final class StreamServer: @unchecked Sendable {
             try server.start(config.port, forceIPv4: true, priority: .userInteractive)
         }
         if config.captureEnabled, asleep == nil {
+            try startCapture()
+        }
+    }
+
+    /// Starts the picture and what follows the screens: a simulator's
+    /// framebuffer, or a physical device's stream through AXe.
+    private func startCapture() throws {
+        guard config.device.isPhysical else {
             try frameCapture.start(deviceUDID: config.device.udid, onFrame: frameHandler)
             Task { await self.loadDisplays() }
+            return
         }
+        let udid = config.device.udid
+        let monitor = PhysicalDisplayMonitor(udid: udid) { [weak self] display in self?.physicalDisplayChanged(display) }
+        let touch = PhysicalTouchStream(udid: udid)
+        stateLock.withLock {
+            physicalDisplay = monitor
+            physicalTouch = touch
+        }
+        // Started now, so the first touch does not wait for AXe.
+        Task { _ = await touch.ensureRunning() }
+        DebugLog.info("device", "streaming \(config.device.name), a physical device, through AXe")
+        deviceVideo.start(deviceUDID: udid, preferNative: PhysicalDevices.isHardwareUDID(udid), onFrame: frameHandler)
+        monitor.start()
+    }
+
+    /// A physical device turned, or its screen was read for the first time:
+    /// its native picture is turned upright, and touches map onto the new size.
+    private func physicalDisplayChanged(_ display: PhysicalDisplay) {
+        if PhysicalDevices.isHardwareUDID(config.device.udid) {
+            deviceVideo.setPanel(width: display.nativeWidth, height: display.nativeHeight)
+            deviceVideo.setRotation(display.frameRotation)
+        }
+        let points = display.points
+        DebugLog.write("device", "screen \(Int(points.width.rounded()))×\(Int(points.height.rounded())) pt, the interface turned \(display.interfaceRotation)°")
     }
 
     /// The server for this Mac and the one for the network on loopback ports
@@ -406,6 +480,7 @@ public final class StreamServer: @unchecked Sendable {
                 localPort: UInt16(try server.port()),
                 networkPort: UInt16(try networkServer.port()),
                 identity: network.identity,
+                tunnel: proxyTunnelPolicy(),
                 landing: { host in
                     let url = host.flatMap { policy.isAllowedHost($0) ? "https://\($0)/" : nil } ?? fallback
                     return NetworkPages.landing(secureURL: url, offersAuthority: network.identity.authority != nil)
@@ -480,7 +555,7 @@ public final class StreamServer: @unchecked Sendable {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { [weak self] in
                 guard let self else { return }
                 self.stateLock.withLock { self.foldTopicPending = false }
-                self.inspectorEvents.publish(.device, self.displays.topic)
+                self.inspectorEvents.publish(.device, self.deviceTopic)
             }
         }
         let generation = stateLock.withLock {
@@ -542,12 +617,125 @@ public final class StreamServer: @unchecked Sendable {
         Task { await directInput.setDisplayState(state, deviceUDID: udid) }
         let lit = layout.display(named: state.active)
         frameCapture.setScreens(layout.displays.map { ($0.width, $0.height) }, preferred: lit.map { ($0.width, $0.height) })
-        inspectorEvents.publish(.device, displays.topic)
+        inspectorEvents.publish(.device, deviceTopic)
+    }
+
+    /// The device's performance monitor, made at the first request; nil for a simulator.
+    private func performanceMonitor() -> DevicePerformanceMonitor? {
+        guard config.device.isPhysical else { return nil }
+        return stateLock.withLock {
+            if performance == nil, !performanceEnded {
+                performance = DevicePerformanceMonitor(udid: config.device.udid, deviceName: config.device.name,
+                                                       transport: config.device.transport)
+            }
+            return performance
+        }
+    }
+
+    /// The `device` topic: the screens, and whether a physical device's picture is paused.
+    private var deviceTopic: DeviceTopicPayload {
+        var topic = displays.topic
+        if config.device.isPhysical { topic.picturePaused = deviceVideo.isPaused }
+        return topic
+    }
+
+    /// Pauses a physical device's picture, or turns it on again: paused, the device does not capture and
+    /// encode its screen — a good part of a core — so what the Performance tab charts is the app's, not
+    /// the viewer's. Every viewer keeps the last frame and says so; the charts get a mark.
+    private func handlePerformancePicture(_ request: HttpRequest) -> HttpResponse {
+        guard config.device.isPhysical, let monitor = performanceMonitor() else {
+            return errorResponse(SimToolError(performanceUnsupported), statusCode: 409, reason: "Conflict")
+        }
+        let asked: DevicePerformancePictureRequest
+        do {
+            asked = try decodeJSON(DevicePerformancePictureRequest.self, from: request)
+        } catch {
+            return errorResponse(error, statusCode: 400, reason: "Bad Request")
+        }
+        if deviceVideo.setPaused(asked.paused) {
+            let (actor, via) = activityActor(of: request)
+            let entry = activity.begin(actor: actor, via: via, kind: "picture",
+                                       title: asked.paused ? "Picture off for measuring" : "Picture on")
+            activity.finish(id: entry.id)
+            monitor.addMark(asked.paused ? "Picture off" : "Picture on")
+            inspectorEvents.publish(.device, deviceTopic)
+        }
+        return jsonResponse(["paused": deviceVideo.isPaused])
+    }
+
+    /// Starts recording the device's performance: AXe reads on until Stop, watched or not.
+    private func handleRecordingStart(_ request: HttpRequest) -> HttpResponse {
+        guard let monitor = performanceMonitor() else {
+            return errorResponse(SimToolError(performanceUnsupported), statusCode: 409, reason: "Conflict")
+        }
+        let asked: DevicePerformanceRecordingRequest
+        do {
+            asked = request.body.isEmpty ? DevicePerformanceRecordingRequest() : try decodeJSON(DevicePerformanceRecordingRequest.self, from: request)
+        } catch {
+            return errorResponse(error, statusCode: 400, reason: "Bad Request")
+        }
+        let device = config.device
+        let named = asked.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = named.isEmpty ? "Recording \(performanceRecordings.list().count + 1)" : named
+        let context = DevicePerformanceMonitor.RecordingContext(
+            device: .init(name: device.name, model: device.model, osVersion: device.runtime.isEmpty ? nil : device.runtime,
+                          transport: device.transport),
+            app: deviceApp.running ?? servedApp.current, picturePaused: deviceVideo.isPaused)
+        do {
+            let active = try monitor.startRecording(name: name, context: context)
+            let (actor, via) = activityActor(of: request)
+            let entry = activity.begin(actor: actor, via: via, kind: "performance-recording", title: "Record performance “\(active.name)”")
+            stateLock.withLock { recordingActivity = entry.id }
+            return try jsonEncodedResponse(["recording": active])
+        } catch {
+            return errorResponse(error, statusCode: 409, reason: "Conflict")
+        }
+    }
+
+    /// Stops the recording under way and keeps it in the project.
+    private func handleRecordingStop(_ request: HttpRequest) -> HttpResponse {
+        guard let monitor = performanceMonitor(), monitor.activeRecording != nil else {
+            return errorResponse(SimToolError("No performance recording is under way."), statusCode: 409, reason: "Conflict")
+        }
+        do {
+            guard let recording = try finishRecording(monitor) else {
+                return errorResponse(SimToolError("No performance recording is under way."), statusCode: 409, reason: "Conflict")
+            }
+            return try jsonEncodedResponse(["recording": recording.listing])
+        } catch {
+            return errorResponse(error)
+        }
+    }
+
+    /// Ends the monitor's recording, saves it and closes its activity entry; nil when none ran.
+    @discardableResult
+    private func finishRecording(_ monitor: DevicePerformanceMonitor) throws -> DevicePerformanceRecording? {
+        guard let recording = monitor.stopRecording() else { return nil }
+        let entry = stateLock.withLock { () -> Int? in
+            defer { recordingActivity = nil }
+            return recordingActivity
+        }
+        do {
+            try performanceRecordings.save(recording)
+            if let entry { activity.finish(id: entry) }
+            DebugLog.info("device", "performance recording “\(recording.name)” kept: \(performanceRecordings.root.path)/\(recording.id).json")
+            return recording
+        } catch {
+            if let entry { activity.finish(id: entry, error: error.localizedDescription) }
+            throw error
+        }
+    }
+
+    private var performanceUnsupported: String {
+        config.device.isPhysical
+            ? "The server let \(config.device.name) go: performance is read while it streams the device."
+            : "Performance is read from a physical device's Instruments hub: \(config.device.name) is a simulator."
     }
 
     public func stop() {
+        deviceApp.stop()
         // The emulated network goes with the server that set it.
-        SimulatorNetworkConditioner.off(deviceUDID: config.device.udid)
+        if !config.device.isPhysical { SimulatorNetworkConditioner.off(deviceUDID: config.device.udid) }
         detachDevice()
         inspectorEvents.closeAll()
         testDefinitionsWatcher?.stop()
@@ -570,15 +758,27 @@ public final class StreamServer: @unchecked Sendable {
     /// connections, the screen and fold monitors, the 3D preview, a webcam
     /// feed, the log capture, an agent's test session and the input helpers.
     private func detachDevice() {
-        let (display, fold, orientation, preview) = stateLock.withLock {
+        let (display, fold, orientation, preview, physical, touch) = stateLock.withLock {
             defer {
                 displayMonitor = nil
                 foldMonitor = nil
                 orientationMonitor = nil
                 duo3D = nil
+                physicalDisplay = nil
+                physicalTouch = nil
             }
-            return (displayMonitor, foldMonitor, orientationMonitor, duo3D)
+            return (displayMonitor, foldMonitor, orientationMonitor, duo3D, physicalDisplay, physicalTouch)
         }
+        let performance = stateLock.withLock { () -> DevicePerformanceMonitor? in
+            defer { self.performance = nil; performanceEnded = true }
+            return self.performance
+        }
+        // A recording under way when the server stops is kept with what it has.
+        if let performance { _ = try? finishRecording(performance) }
+        performance?.stop()
+        physical?.stop()
+        touch?.stop()
+        deviceVideo.stop()
         display?.stop()
         fold?.stop()
         orientation?.stop()
@@ -627,8 +827,7 @@ public final class StreamServer: @unchecked Sendable {
             Task { await self.relaunchAfterWake(relaunch) }
         }
         guard config.captureEnabled else { return }
-        try frameCapture.start(deviceUDID: config.device.udid, onFrame: frameHandler)
-        Task { await self.loadDisplays() }
+        try startCapture()
     }
 
     /// Who starts the simulator again: the viewer's Start, a request that
@@ -761,6 +960,7 @@ public final class StreamServer: @unchecked Sendable {
     /// the server's own (the loggers), and the camera and network conditions
     /// as they are now.
     private func launchApp(_ record: AppLaunchRecord) async throws -> ProcessOutput {
+        if config.device.isPhysical { return try await launchOnDevice(record) }
         let udid = config.device.udid
         let environment = SimToolLaunchEnvironment.forApp(deviceUDID: udid, merging: launchEnvironment(of: record.bundleId, merging: record.environment))
         let output = try await ProcessRunner.run(
@@ -773,6 +973,79 @@ public final class StreamServer: @unchecked Sendable {
             throw SimToolError("simctl launch \(record.bundleId) failed: \(output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return output
+    }
+
+    // MARK: - an app on a physical device
+
+    /// Where an app on a physical device reaches this server: its HTTPS
+    /// address on the network. Nil while the server is not open to it — the
+    /// device's loopback is its own.
+    var deviceFacingURL: String? {
+        guard let first = config.network?.urls(port: config.port).first else { return nil }
+        return first.hasSuffix("/") ? String(first.dropLast()) : first
+    }
+
+    /// The proxy an app on the device goes through, with the token in it:
+    /// `https://simtool:<token>@<this Mac>:<port>`.
+    var proxyURL: String? {
+        guard let proxyToken, let base = deviceFacingURL, var components = URLComponents(string: base) else { return nil }
+        components.user = "simtool"
+        components.password = proxyToken
+        return components.string
+    }
+
+    private func proxyTunnelPolicy() -> DoorTunnelPolicy? {
+        guard let proxyToken else { return nil }
+        return DoorTunnelPolicy(token: proxyToken) { [weak self] host, port in self?.noteTunnel(to: host, port: port) }
+    }
+
+    /// Said once per destination: what the app reaches through this Mac.
+    private func noteTunnel(to host: String, port: UInt16) {
+        let first = tunnelLock.withLock { tunnelledTo.insert("\(host):\(port)").inserted }
+        if first { DebugLog.info("proxy", "the app on \(config.device.name) reaches \(host):\(port) through this Mac") }
+    }
+
+    /// The variables an app launched on the device gets: the loggers, armed
+    /// to report to this server over the network, and the proxy — under the
+    /// launch's own.
+    func deviceLaunchEnvironment(merging own: [String: String] = [:]) -> [String: String] {
+        // The unified log mirrored to stderr, as Xcode runs an app: a device's
+        // OSLog reaches the Mac through the console only.
+        var environment = ["OS_ACTIVITY_DT_MODE": "YES"]
+        if let url = deviceFacingURL {
+            environment.merge(config.appLoggers.launchEnvironment(serverURL: url)) { $1 }
+            if let proxyURL { environment[PhysicalDevices.proxyEnvironmentKey] = proxyURL }
+        }
+        return environment.merging(own) { $1 }
+    }
+
+    /// Launches the app on the device through devicectl, its console's lines
+    /// into the Logs.
+    private func launchOnDevice(_ record: AppLaunchRecord) async throws -> ProcessOutput {
+        if config.network == nil {
+            let say = tunnelLock.withLock { () -> Bool in
+                defer { networkNoteSaid = true }
+                return !networkNoteSaid
+            }
+            if say { DebugLog.info("device", "\(record.bundleId) is launched without SimTool's loggers and proxy: an app on a device reaches this server over the network only — start serve with --network") }
+        }
+        let app = record.bundleId
+        try await deviceApp.launch(
+            bundleId: app,
+            deviceUDID: config.device.udid,
+            arguments: record.arguments,
+            environment: deviceLaunchEnvironment(merging: record.environment)
+        ) { [weak self] text in self?.recordConsoleLine(text, app: app) }
+        return ProcessOutput(status: 0, stdout: Data("Launched \(app) on \(config.device.name)".utf8))
+    }
+
+    /// A line the app on the device printed, as a simulator's stdout line.
+    private func recordConsoleLine(_ text: String, app: String) {
+        inspectorEvents.publish { changes in
+            let draft = DeviceConsoleLine.draft(text, app: app)
+            let entry = self.logEntries.append(draft, launchId: self.launches.currentLaunchId())
+            changes.emit(.logs, LogsTopicPayload(entries: [entry], droppedCount: self.logEntries.droppedCount()))
+        }
     }
 
     /// The variables a launch of `bundleId` gets from the server, under the
@@ -930,6 +1203,94 @@ public final class StreamServer: @unchecked Sendable {
             return self.asyncJSONResponse { await resources.annotate(processes.list()) }
         }
         server.POST["/api/v1/processes/:pid/kill"] = { request in self.handleProcessKill(request) }
+        // A physical device's performance, read through its Instruments hub once sampling is started
+        // (`axe device-metrics`): the device's CPU and GPU, the frames on its screen, the busiest
+        // processes and the served app's energy impact. Asking reads nothing by itself. Marks a person
+        // sets among the samples, and clearing both.
+        server.GET["/api/v1/performance"] = { request in
+            do {
+                guard let monitor = self.performanceMonitor() else {
+                    return try self.jsonEncodedResponse(DevicePerformanceSnapshot.unsupported(
+                        deviceName: self.config.device.name, message: self.performanceUnsupported))
+                }
+                let app = self.deviceApp.running ?? self.servedApp.current
+                var snapshot = monitor.snapshot(after: request.queryInt("after"), app: app)
+                snapshot.picturePaused = self.deviceVideo.isPaused
+                return try self.jsonEncodedResponse(snapshot)
+            } catch {
+                return self.errorResponse(error)
+            }
+        }
+        server.POST["/api/v1/performance/marks"] = { request in
+            guard let monitor = self.performanceMonitor() else {
+                return self.errorResponse(SimToolError(self.performanceUnsupported), statusCode: 409, reason: "Conflict")
+            }
+            do {
+                let asked = request.body.isEmpty ? DevicePerformanceMarkRequest() : try self.decodeJSON(DevicePerformanceMarkRequest.self, from: request)
+                if let time = asked.time, !time.isFinite || abs(time - Date().timeIntervalSince1970) > 86_400 {
+                    throw SimToolError("A mark's time is Unix seconds of the last day: \(time) is not.")
+                }
+                return try self.jsonEncodedResponse(["mark": monitor.addMark(asked.label ?? "", at: asked.time)])
+            } catch {
+                return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
+            }
+        }
+        server.POST["/api/v1/performance/picture"] = { request in self.handlePerformancePicture(request) }
+        // Start reading the device, or pause it: nothing reads it until a person starts sampling (or records).
+        server.POST["/api/v1/performance/sampling"] = { request in
+            guard let monitor = self.performanceMonitor() else {
+                return self.errorResponse(SimToolError(self.performanceUnsupported), statusCode: 409, reason: "Conflict")
+            }
+            do {
+                let asked = try self.decodeJSON(DevicePerformanceSamplingRequest.self, from: request)
+                if asked.on != monitor.isSampling {
+                    monitor.setSampling(asked.on)
+                    let (actor, via) = self.activityActor(of: request)
+                    let entry = self.activity.begin(actor: actor, via: via, kind: "performance-sampling",
+                        title: asked.on ? "Start sampling performance" : "Pause sampling performance")
+                    self.activity.finish(id: entry.id)
+                }
+                return self.jsonResponse(["on": monitor.isSampling])
+            } catch {
+                return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
+            }
+        }
+        // Recordings: what was read between Record and Stop, kept in the project to be compared later.
+        server.POST["/api/v1/performance/recording"] = { request in self.handleRecordingStart(request) }
+        server.POST["/api/v1/performance/recording/stop"] = { request in self.handleRecordingStop(request) }
+        server.GET["/api/v1/performance/recordings"] = { _ in
+            do {
+                return try self.jsonEncodedResponse(["recordings": self.performanceRecordings.list()])
+            } catch {
+                return self.errorResponse(error)
+            }
+        }
+        server.GET["/api/v1/performance/recordings/:id"] = { request in
+            do {
+                return try self.jsonEncodedResponse(try self.performanceRecordings.load(request.params[":id"] ?? ""))
+            } catch {
+                return self.errorResponse(error, statusCode: 404, reason: "Not Found")
+            }
+        }
+        server.DELETE["/api/v1/performance/recordings/:id"] = { request in
+            do {
+                try self.performanceRecordings.delete(request.params[":id"] ?? "")
+                return self.jsonResponse(["ok": true])
+            } catch {
+                return self.errorResponse(error, statusCode: 404, reason: "Not Found")
+            }
+        }
+        server.DELETE["/api/v1/performance/marks/:id"] = { request in
+            guard let monitor = self.performanceMonitor(), let id = request.params[":id"].flatMap(Int.init),
+                  monitor.removeMark(id: id) else {
+                return self.errorResponse(SimToolError("No mark is numbered \(request.params[":id"] ?? "")."), statusCode: 404, reason: "Not Found")
+            }
+            return self.jsonResponse(["ok": true])
+        }
+        server.DELETE["/api/v1/performance"] = { _ in
+            self.performanceMonitor()?.clear()
+            return self.jsonResponse(["ok": true])
+        }
         server.POST["/api/v1/processes/kill-orphans"] = { _ in
             let processes = self.processes
             return self.asyncJSONResponse { ProcessKillPayload(outcomes: await processes.killOrphans()) }
@@ -1007,6 +1368,16 @@ public final class StreamServer: @unchecked Sendable {
             }
         }
         server.POST["/api/v1/app/launch"] = { request in self.handleLaunch(request) }
+        // The device's apps for the apps menu, most recently launched through SimTool first, each with
+        // the ways it was launched; and the project's launch profiles.
+        server.GET["/api/v1/apps"] = { _ in
+            let device = self.config.device, history = self.launchHistory
+            let served = self.servedApp.current, profiles = self.config.profiles
+            return self.asyncJSONResponse {
+                InstalledAppsPayload(servedApp: served, apps: try await InstalledApps.list(device: device, history: history),
+                                     profiles: profiles)
+            }
+        }
         // A launch made outside the server — `simtool app launch`, a test run —
         // so the app comes back as it was launched when the simulator does.
         server.POST["/api/v1/app/launched"] = { request in
@@ -1450,8 +1821,9 @@ public final class StreamServer: @unchecked Sendable {
             } catch {
                 return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
             }
-            // `bezel=1`: the device drawn around the screen, as Simulator shows it.
-            let bezel = request.queryFlag("bezel")
+            // `bezel=1`: the device drawn around the screen, as Simulator shows it
+            // (a simulator's: a physical device's picture comes as it is).
+            let bezel = request.queryFlag("bezel") && !self.config.device.isPhysical
             do {
                 let data = try self.waitForAsync {
                     let png = try await SimulatorScreenshotClient.png(deviceUDID: self.config.device.udid, display: display?.id, maxDimension: bezel ? nil : maxDimension, masked: bezel)
@@ -1667,7 +2039,7 @@ public final class StreamServer: @unchecked Sendable {
                 let page = activity.query(since: nil)
                 return ActivityTopicPayload(entries: page.entries, revision: page.revision)
             }(),
-            device: displays.topic,
+            device: deviceTopic,
             recording: screenRecordings.topic,
             app: AppTopicPayload(app: servedApp.current)
         )
@@ -1705,12 +2077,21 @@ public final class StreamServer: @unchecked Sendable {
         let (events, continuation) = AsyncStream<LiveInputEvent>.makeStream()
         // One consumer per viewer keeps its events in order; the helper starts
         // now so the first touch does not wait for it.
-        Task {
-            try? await directInput.prepare(deviceUDID: udid)
-            for await event in events {
-                switch event {
-                case let .touch(touch): await directInput.stream(touch, deviceUDID: udid)
-                case let .key(key): await directInput.stream(key, deviceUDID: udid)
+        if config.device.isPhysical {
+            // A physical device takes the finger through AXe: as it moves with SimTool's own.
+            let (monitor, touch) = stateLock.withLock { (physicalDisplay, physicalTouch) }
+            let device = PhysicalLiveInput(udid: udid, stream: touch) { monitor?.current?.points }
+            Task {
+                for await event in events { await device.handle(event) }
+            }
+        } else {
+            Task {
+                try? await directInput.prepare(deviceUDID: udid)
+                for await event in events {
+                    switch event {
+                    case let .touch(touch): await directInput.stream(touch, deviceUDID: udid)
+                    case let .key(key): await directInput.stream(key, deviceUDID: udid)
+                    }
                 }
             }
         }
@@ -1792,7 +2173,9 @@ public final class StreamServer: @unchecked Sendable {
             fold: displays.fold,
             view3d: displays.isFoldable ? { let view = view3D(); return ServerView3DPayload(available: view.url != nil, reason: view.reason) }() : nil,
             power: power.current,
-            network: networkPayload()
+            network: networkPayload(),
+            physical: config.device.isPhysical ? true : nil,
+            model: config.device.model
         )
     }
 
@@ -2111,12 +2494,12 @@ public final class StreamServer: @unchecked Sendable {
                 step { $0.state = .unpacking }
                 let unpacked = try await SimulatorAppArchive.unpackApp(from: archive, named: job.app, into: scratch.appendingPathComponent("unpacked", isDirectory: true))
                 try? FileManager.default.removeItem(at: archive)
-                // A bundle for the simulator before it is kept.
-                _ = try SimulatorAppInstaller.info(of: unpacked)
+                // A bundle for this device's kind before it is kept.
+                _ = try SimulatorAppInstaller.info(of: unpacked, forDevice: config.device.isPhysical)
                 bundle = try downloadCache.store(unpacked, for: key, validators: fetched)
                 step { $0.state = .installing }
             }
-            let info = try SimulatorAppInstaller.info(of: bundle)
+            let info = try SimulatorAppInstaller.info(of: bundle, forDevice: config.device.isPhysical)
             step { $0.bundleId = info.bundleId; $0.name = info.name; $0.version = info.version; $0.build = info.build }
             let udid = config.device.udid
             if clean {
@@ -2159,18 +2542,70 @@ public final class StreamServer: @unchecked Sendable {
         return launched.pid
     }
 
+    /// A launch profile from the project config with its `${VAR}` filled from the server's environment —
+    /// and `${SIMTOOL_PROXY_URL}` from the server itself: a profile that sets it asks for the proxy through
+    /// the Mac, and is refused by a server that has none rather than launched without.
+    private func resolveProfile(_ name: String) throws -> ResolvedLaunch {
+        guard let profile = config.profiles.first(where: { $0.name == name }) else {
+            let known = config.profiles.map(\.name)
+            throw SimToolError("No launch profile is called \(name)" + (known.isEmpty ? ": the project config has none." : ". The project config has " + known.joined(separator: ", ") + "."))
+        }
+        var variables = ProcessInfo.processInfo.environment
+        let proxyKey = PhysicalDevices.proxyEnvironmentKey
+        variables[proxyKey] = proxyURL
+        let values = profile.arguments + Array(profile.environment.values) + (profile.deeplink.map { [$0] } ?? [])
+        if proxyURL == nil, values.contains(where: { LaunchVariables.names(in: $0).contains(proxyKey) }) {
+            throw SimToolError(config.device.isPhysical
+                ? "Launch profile \(name) goes through SimTool's proxy, and this server has none: start serve with --network."
+                : "Launch profile \(name) goes through SimTool's proxy, which a physical device served with --network has: \(config.device.name) is a simulator.")
+        }
+        let context = "Launch profile \(name)"
+        return ResolvedLaunch(
+            profile: name,
+            arguments: try profile.arguments.map { try LaunchVariables.expand($0, using: variables, context: context) },
+            environment: try profile.environment.mapValues { try LaunchVariables.expand($0, using: variables, context: context) },
+            deeplink: try profile.deeplink.map { try LaunchVariables.expand($0, using: variables, context: context) })
+    }
+
+    /// A profile's link, opened once its app runs.
+    private func openDeeplink(_ url: String) async throws {
+        let udid = config.device.udid
+        let arguments = config.device.isPhysical
+            ? ["devicectl", "device", "process", "openURL", "--device", udid, url, "-q"]
+            : ["simctl", "openurl", udid, url]
+        let output = try await ProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/xcrun"), arguments: arguments, timeoutSeconds: 30)
+        guard output.status == 0 else {
+            throw SimToolError("Could not open \(url): \(output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+    }
+
     private func handleLaunch(_ request: HttpRequest) -> HttpResponse {
         do {
             let body = try decodeJSON(AppLaunchRequest.self, from: request)
             guard !body.bundleId.isEmpty else { throw SimToolError("Name the app: bundleId") }
-            let record = AppLaunchRecord(bundleId: body.bundleId, arguments: body.arguments ?? [], environment: body.environment ?? [:])
-            let detail = record.arguments.isEmpty ? nil : record.arguments.joined(separator: " ")
+            var arguments = body.arguments ?? []
+            var environment = body.environment ?? [:]
+            var deeplink: String?
+            if let name = body.profile, !name.isEmpty {
+                let resolved = try resolveProfile(name)
+                arguments = resolved.arguments + arguments
+                environment = resolved.environment.merging(environment) { _, own in own }
+                deeplink = resolved.deeplink
+            }
+            let record = AppLaunchRecord(bundleId: body.bundleId, arguments: arguments, environment: environment)
+            // The activity names a profile rather than spelling it out: it may carry an account.
+            let added = (body.arguments ?? []).joined(separator: " ")
+            let detail = body.profile.map { "profile " + $0 + (added.isEmpty ? "" : " + " + added) } ?? (added.isEmpty ? nil : added)
             let pid = try recordingActivity(of: request, kind: "launch", title: "Launch " + body.bundleId, detail: detail) {
                 try self.waitForAsync {
                     try await self.wake()
-                    return try await self.launchRecorded(record)
+                    let pid = try await self.launchRecorded(record)
+                    if let deeplink { try await self.openDeeplink(deeplink) }
+                    return pid
                 }
             }
+            launchHistory.record(AppLaunchHistoryEntry(bundleId: body.bundleId, profile: body.profile.flatMap { $0.isEmpty ? nil : $0 },
+                                                       arguments: body.arguments ?? [], environment: body.environment ?? [:]))
             var answer: [String: Any] = ["bundleId": body.bundleId]
             if let pid { answer["pid"] = pid }
             return jsonResponse(answer)
@@ -2546,6 +2981,9 @@ public final class StreamServer: @unchecked Sendable {
             onStroke(stroke, try? await SimulatorInputClient.screenSize(deviceUDID: udid))
             return try await SimulatorInputClient.play(stroke, deviceUDID: udid)
         }
+        if config.device.isPhysical, let output = try await performOnPhysicalDevice(input: input, action: action) {
+            return output
+        }
         switch action {
         case "tap":
             if (input.x == nil) != (input.y == nil) {
@@ -2693,6 +3131,47 @@ public final class StreamServer: @unchecked Sendable {
             return try await SimulatorInputClient.button(name, deviceUDID: config.device.udid)
         default:
             throw SimToolError("Unsupported input action: \(action.isEmpty ? "<missing>" : action)")
+        }
+    }
+
+    /// What a physical device does differently: refuses what only a
+    /// simulator does, presses its own buttons, and turns through AXe. Nil
+    /// leaves the action to the common path, which branches on the device.
+    private func performOnPhysicalDevice(input: SimulatorInputPayload, action: String) async throws -> ProcessOutput? {
+        let udid = config.device.udid, name = config.device.name
+        if let refusal = PhysicalDeviceRoutes.refusal(action: action, device: name) { throw refusal }
+        switch action {
+        case "launch", "relaunch":
+            guard let bundleId = input.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? servedApp.current else {
+                throw SimToolError("Launch requires an app bundle id: start the server with --app or pass name")
+            }
+            // A relaunch as the app was last launched; a launch plain, as on a simulator.
+            let record = action == "relaunch" ? (appRelaunch.launch(of: bundleId) ?? AppLaunchRecord(bundleId: bundleId)) : AppLaunchRecord(bundleId: bundleId)
+            _ = try await launchRecorded(record)
+            return ProcessOutput(status: 0, stdout: Data("Launched \(bundleId) on \(name)".utf8))
+        case "terminate":
+            guard let bundleId = input.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? servedApp.current else {
+                throw SimToolError("Terminate requires an app bundle id: start the server with --app or pass name")
+            }
+            guard deviceApp.running == bundleId else {
+                throw SimToolError("\(bundleId) was not launched by this server on \(name): only an app SimTool launched on a physical device is ended by it")
+            }
+            deviceApp.stop()
+            appRelaunch.terminated(bundleId: bundleId)
+            return ProcessOutput(status: 0)
+        case "button":
+            guard let button = input.name else { throw SimToolError("Button input requires name") }
+            if button.lowercased() == "app-switcher" { throw PhysicalDevices.unsupported("The app switcher button", device: name) }
+            return try await PhysicalDeviceInput.button(button, deviceName: name, deviceUDID: udid)
+        case "rotate", "orientation":
+            guard let target = input.name, !target.isEmpty else {
+                throw SimToolError("Rotate input requires name: portrait, landscape-left, landscape-right, upside-down, left or right")
+            }
+            let reached = try await PhysicalDeviceInput.rotate(to: target, deviceUDID: udid)
+            await stateLock.withLock { physicalDisplay }?.refresh()
+            return ProcessOutput(status: 0, stdout: Data(reached.title.utf8))
+        default:
+            return nil
         }
     }
 

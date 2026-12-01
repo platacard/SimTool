@@ -36,6 +36,9 @@ struct DeviceTopicPayload: Encodable {
     var activeDisplay: String?
     /// A foldable's hinge, posture and primary panel, as SpringBoard reports them.
     var fold: SimulatorFoldState?
+    /// A physical device whose picture is paused (`POST /api/v1/performance/picture`): the viewers keep
+    /// its last frame while it does not send its screen. Nil for a simulator.
+    var picturePaused: Bool?
 }
 
 /// `network`: calls the app reported (a known id replaces its call), the

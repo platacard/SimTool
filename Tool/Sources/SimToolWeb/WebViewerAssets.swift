@@ -13,13 +13,16 @@ enum WebViewerAssets {
         "js/events.js": jsEventsJs,
         "js/inspector.js": jsInspectorJs,
         "js/keyboard.js": jsKeyboardJs,
+        "js/launch.js": jsLaunchJs,
         "js/list.js": jsListJs,
         "js/logic.js": jsLogicJs,
         "js/logs.js": jsLogsJs,
         "js/main.js": jsMainJs,
         "js/network.js": jsNetworkJs,
         "js/palette.js": jsPaletteJs,
+        "js/performance.js": jsPerformanceJs,
         "js/processes.js": jsProcessesJs,
+        "js/recordings.js": jsRecordingsJs,
         "js/remote.js": jsRemoteJs,
         "js/review.js": jsReviewJs,
         "js/settings.js": jsSettingsJs,
@@ -1856,6 +1859,7 @@ enum WebViewerAssets {
         // A menu that does not fit under y opens with its bottom at `above`, when given.
         function openMenu(x, y, items, opener, above) {
           const menu = $("menu");
+          if (typeof closeLaunchMenu === "function") closeLaunchMenu();
           if (!menu.hidden) setMenuExpanded(false);
           menu.innerHTML = "";
           for (const item of items) {
@@ -2210,7 +2214,7 @@ enum WebViewerAssets {
         // Everything that acts on the device: the toolbar, the clipboard and Photos,
         // the live finger on the screen, wheel scrolling, and the Mac keyboard.
 
-        const deviceInfo = { name: "", udid: "", app: "", runtime: "" };
+        const deviceInfo = { name: "", udid: "", app: "", runtime: "", physical: false, model: "" };
 
         // ---- Toolbar actions: each one confirms what it did ----
 
@@ -2804,7 +2808,7 @@ enum WebViewerAssets {
           if (event.button !== 0) return;
           if (event.pointerType === "touch" && touch && touch.pointerId !== event.pointerId) { addSecondFinger(event); return; }
           // A click that dismisses a menu must not also tap the device.
-          if (closeMenu()) { event.preventDefault(); return; }
+          if (closeMenu() || closeLaunchMenu()) { event.preventDefault(); return; }
           // A tap on the screen takes the keys back from a SimTool field — not from
           // the phone's own keyboard, which goes on typing into the next field.
           if (keyboardBridge.enabled && isEditableTarget(document.activeElement) && !document.activeElement.classList.contains("soft-typing")) document.activeElement.blur();
@@ -3009,7 +3013,7 @@ enum WebViewerAssets {
         const isPasteChord = (event) => event.code === "KeyV" && event.metaKey && !event.ctrlKey && !event.altKey;
 
         function modalOpen() {
-          return !$("menu").hidden || !$("paletteScrim").hidden || !$("dialogScrim").hidden || !$("procsScrim").hidden || !$("networkScrim").hidden || !$("notePop").hidden;
+          return !$("menu").hidden || !$("launchMenu").hidden || !$("paletteScrim").hidden || !$("dialogScrim").hidden || !$("procsScrim").hidden || !$("networkScrim").hidden || !$("notePop").hidden;
         }
 
         function popupOpen() {
@@ -3111,7 +3115,7 @@ enum WebViewerAssets {
         // Device actions act on the live device: off while it is unreachable or a recording plays.
         function updateDeviceButtons() {
           const usable = screenState.connection === "live" && app.dataset.mode !== "replay";
-          for (const id of ["homeButton", "screenshotButton", "shakeButton", "rotateButton"]) $(id).disabled = !usable;
+          for (const id of ["homeButton", "screenshotButton", "shakeButton", "rotateButton", "launchMenuButton"]) $(id).disabled = !usable;
           // A recording in progress can always be stopped; one being saved cannot.
           $("recordButton").disabled = capture.recording ? capture.recording.state !== "recording" : !usable;
           renderFold();
@@ -3177,6 +3181,8 @@ enum WebViewerAssets {
           if (payload.displays) applyDisplays(payload.displays, payload.activeDisplay);
           // The topic is the whole state: no fold is a device that does not fold.
           applyFold(payload.fold);
+          // A physical device's picture paused while it is measured (the Performance tab).
+          applyPicturePaused(payload.picturePaused === true);
         }
 
         // Everything the server holds, in place of what the page had: the stream's
@@ -3224,9 +3230,9 @@ enum WebViewerAssets {
         // inspector, the filter field every tab shares, app launches, and the
         // split detail under each list.
 
-        const TABS = ["network", "logs", "state", "ax", "device", "tests", "activity"];
-        // ⌥1–7, each tab's own: a tab added in between does not move the others' keys.
-        const TAB_KEYS = ["network", "logs", "state", "ax", "tests", "activity", "device"];
+        const TABS = ["network", "logs", "state", "ax", "device", "performance", "tests", "activity"];
+        // ⌥1–8, each tab's own: a tab added in between does not move the others' keys.
+        const TAB_KEYS = ["network", "logs", "state", "ax", "tests", "activity", "device", "performance"];
         const inspector = { tab: stored("tab", "network"), open: stored("inspectorOpen", true), attachedApp: "", configKnown: false };
         const tabHandlers = {};   // tab → { show(), hide() }
 
@@ -3251,7 +3257,7 @@ enum WebViewerAssets {
         }
 
         // A narrow inspector does not fit every tab: the strip scrolls sideways — the
-        // wheel and the trackpad scroll it, the tab chosen (by a click, ⌥1–7, the
+        // wheel and the trackpad scroll it, the tab chosen (by a click, ⌥1–8, the
         // arrows) comes into view, and a fade marks each side that has more tabs.
         const tabStrip = $("tabs");
         function syncTabStrip() {
@@ -3627,6 +3633,355 @@ enum WebViewerAssets {
             releaseAll
           };
         }
+        """#
+
+    static let jsLaunchJs = #"""
+        // Start an app with launch arguments: a button in the Device group opens a
+        // list of the device's apps; the one in hand opens a submenu beside it with
+        // Launch, the project's launch profiles, the launches made through SimTool
+        // before, and a form for arguments and environment of one's own.
+
+        const launch = {
+          apps: null,       // the last answer of api/v1/apps, kept to show at once the next time
+          servedApp: null,
+          profiles: [],
+          loading: false,
+          error: "",
+          filter: "",
+          sub: null,        // the bundle id the submenu is open for
+          pinned: false,    // a click or the keyboard opened it: it stays until Esc or a click outside
+          formOpen: false,
+          hoverTimer: null,
+          leaveTimer: null
+        };
+
+        const LAUNCH_HOVER_DELAY = 120;
+        const LAUNCH_LEAVE_GRACE = 300;
+
+        function launchOpen() { return !$("launchMenu").hidden; }
+
+        async function refreshLaunchApps() {
+          launch.loading = true;
+          launch.error = "";
+          try {
+            const answer = await apiJSON("api/v1/apps");
+            launch.apps = Array.isArray(answer.apps) ? answer.apps : [];
+            launch.servedApp = answer.servedApp || null;
+            launch.profiles = Array.isArray(answer.profiles) ? answer.profiles : [];
+          } catch (error) {
+            launch.error = error && error.message ? error.message : String(error);
+          }
+          launch.loading = false;
+          if (launchOpen()) renderLaunchList();
+        }
+
+        function openLaunchMenu() {
+          if ($("launchMenuButton").disabled) return;
+          closeMenu();
+          const menu = $("launchMenu");
+          menu.innerHTML = "";
+          launch.filter = "";
+          launch.sub = null;
+          launch.pinned = false;
+          launch.formOpen = false;
+          const filter = el("input", {
+            class: "input l-filter", id: "launchFilter", type: "text", placeholder: "Filter apps", spellcheck: "false", autocomplete: "off",
+            "aria-label": "Filter apps"
+          });
+          filter.addEventListener("input", () => { launch.filter = filter.value; renderLaunchList(); });
+          menu.append(filter, el("div", { class: "l-list", id: "launchList", role: "menu", "aria-label": "Apps" }));
+          menu.hidden = false;
+          renderLaunchList();
+          const rect = $("launchMenuButton").getBoundingClientRect();
+          placeLaunchMenu(rect.left, rect.bottom + 4);
+          $("launchMenuButton").setAttribute("aria-expanded", "true");
+          filter.focus();
+          refreshLaunchApps();
+        }
+
+        function placeLaunchMenu(x, y) {
+          const menu = $("launchMenu");
+          const rect = menu.getBoundingClientRect();
+          menu.style.left = Math.max(6, Math.min(x, innerWidth - rect.width - 6)) + "px";
+          menu.style.top = Math.max(6, Math.min(y, innerHeight - rect.height - 6)) + "px";
+        }
+
+        function closeLaunchMenu(restoreFocus) {
+          if (!launchOpen()) return false;
+          clearTimeout(launch.hoverTimer);
+          clearTimeout(launch.leaveTimer);
+          closeLaunchSub();
+          $("launchMenu").hidden = true;
+          $("launchMenuButton").setAttribute("aria-expanded", "false");
+          if (restoreFocus) $("launchMenuButton").focus();
+          return true;
+        }
+
+        function launchRows() { return [...$("launchList").querySelectorAll(".l-app")]; }
+        function launchAppById(id) { return (launch.apps || []).find((app) => app.bundleId === id) || null; }
+
+        function renderLaunchList() {
+          const list = $("launchList");
+          const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.bundle : null;
+          list.innerHTML = "";
+          if (launch.apps == null) {
+            list.append(el("div", { class: "l-note", role: "status", text: launch.error ? "Could not load apps: " + launch.error : "Loading apps…" }));
+            return;
+          }
+          const apps = launch.apps.filter((app) => launchAppMatches(app, launch.filter));
+          for (const app of apps) list.append(launchAppRow(app));
+          if (!apps.length) list.append(el("div", { class: "l-note", text: launch.apps.length ? "No app matches" : "No apps installed" }));
+          else if (launch.error) list.append(el("div", { class: "l-note", text: "Could not refresh: " + launch.error }));
+          if (launch.sub && !apps.some((app) => app.bundleId === launch.sub)) closeLaunchSub();
+          else if (launch.sub) markLaunchRow();
+          if (focused) { const row = launchRows().find((r) => r.dataset.bundle === focused); if (row) row.focus(); }
+          placeLaunchMenu(parseFloat($("launchMenu").style.left) || 0, parseFloat($("launchMenu").style.top) || 0);
+        }
+
+        function launchAppRow(app) {
+          const ago = launchAgo(app.lastLaunchedAt);
+          const row = el("button", {
+            type: "button", class: "l-app", role: "menuitem", tabindex: "-1", "aria-haspopup": "menu", "aria-expanded": "false", "data-bundle": app.bundleId
+          },
+            el("span", { class: "l-main" }, el("span", { text: app.name || app.bundleId }), el("span", { class: "l-id", text: app.bundleId + (app.version ? " · " + app.version : "") })),
+            el("span", { class: "l-badges" },
+              app.running ? el("span", { class: "l-badge l-badge-run", text: "running" }) : null,
+              launch.servedApp && app.bundleId === launch.servedApp ? el("span", { class: "l-badge", text: "this server's app" }) : null),
+            ago ? el("span", { class: "l-time", text: ago }) : null,
+            el("span", { html: icon("chev-r") }));
+          row.addEventListener("mouseenter", () => {
+            clearTimeout(launch.leaveTimer);
+            clearTimeout(launch.hoverTimer);
+            if (launch.sub === app.bundleId) return;
+            launch.hoverTimer = setTimeout(() => { launch.pinned = false; openLaunchSub(app, row, false); }, LAUNCH_HOVER_DELAY);
+          });
+          row.addEventListener("click", () => { clearTimeout(launch.hoverTimer); launch.pinned = true; openLaunchSub(app, row, false); });
+          return row;
+        }
+
+        function markLaunchRow() {
+          for (const row of launchRows()) row.setAttribute("aria-expanded", String(row.dataset.bundle === launch.sub && !$("launchSub").hidden));
+        }
+
+        // ---- The submenu ----
+
+        function closeLaunchSub() {
+          launch.sub = null;
+          launch.pinned = false;
+          launch.formOpen = false;
+          $("launchSub").hidden = true;
+          $("launchSub").innerHTML = "";
+          if (launchOpen()) markLaunchRow();
+        }
+
+        function openLaunchSub(app, row, focusFirst) {
+          const sub = $("launchSub");
+          launch.sub = app.bundleId;
+          launch.formOpen = false;
+          renderLaunchSub(app);
+          sub.hidden = false;
+          markLaunchRow();
+          placeLaunchSub(row);
+          if (focusFirst) { const first = sub.querySelector("button:not([disabled])"); if (first) first.focus(); }
+        }
+
+        function placeLaunchSub(row) {
+          const sub = $("launchSub");
+          const list = $("launchMenu").getBoundingClientRect();
+          const at = (row || launchRows().find((r) => r.dataset.bundle === launch.sub));
+          if (!at) return;
+          const rowRect = at.getBoundingClientRect();
+          const rect = sub.getBoundingClientRect();
+          let left = list.right + 2;
+          if (left + rect.width > innerWidth - 6) left = list.left - rect.width - 2;
+          sub.style.left = Math.max(6, Math.min(left, innerWidth - rect.width - 6)) + "px";
+          sub.style.top = Math.max(6, Math.min(rowRect.top - 4, innerHeight - rect.height - 6)) + "px";
+        }
+
+        function launchSubItem(label, args, ago, run) {
+          const item = el("button", { type: "button", class: "l-item", role: "menuitem", tabindex: "-1", title: args || null },
+            el("span", { html: icon("chev-r") }), el("span", { text: label }),
+            args ? el("span", { class: "l-args", text: args }) : null,
+            ago ? el("span", { class: "l-time", text: ago }) : null);
+          item.addEventListener("click", run);
+          return item;
+        }
+
+        function renderLaunchSub(app) {
+          const sub = $("launchSub");
+          sub.innerHTML = "";
+          const name = app.name || app.bundleId;
+          sub.append(launchSubItem("Launch", "", "", () => launchApp(app, {})));
+          const profiles = launchProfilesFor(launch.profiles, launch.servedApp, app.bundleId);
+          if (profiles.length) {
+            sub.append(el("div", { class: "m-caption", role: "presentation", text: "Profiles" }));
+            for (const profile of profiles) sub.append(launchSubItem(profile.name, launchArgumentsPreview(profile.arguments, 48), "", () => launchApp(app, { profile: profile.name })));
+          }
+          const recent = app.recent || [];
+          if (recent.length) {
+            sub.append(el("div", { class: "m-caption", role: "presentation", text: "Recent" }));
+            for (const entry of recent) {
+              sub.append(launchSubItem(launchEntryLabel(entry), "", launchAgo(entry.launchedAt), () => launchApp(app, {
+                profile: entry.profile || undefined, arguments: entry.arguments || [], environment: entry.environment || {}
+              })));
+            }
+          }
+          sub.append(el("hr", { role: "separator" }));
+          const custom = launchSubItem("Custom arguments…", "", "", () => toggleLaunchForm(app, custom));
+          custom.setAttribute("aria-expanded", "false");
+          sub.append(custom);
+          sub.setAttribute("aria-label", "Launch " + name);
+        }
+
+        function toggleLaunchForm(app, item) {
+          const sub = $("launchSub");
+          const existing = sub.querySelector(".l-form");
+          if (existing) { existing.remove(); item.setAttribute("aria-expanded", "false"); launch.formOpen = false; placeLaunchSub(); item.focus(); return; }
+          const last = lastCustomLaunch(app);
+          const args = el("input", { class: "input", id: "launchArgs", type: "text", spellcheck: "false", autocomplete: "off", placeholder: '-Flag value "with spaces"', "aria-label": "Arguments" });
+          const env = el("textarea", { class: "input", id: "launchEnv", rows: "3", spellcheck: "false", placeholder: "KEY=value, one per line", "aria-label": "Environment" });
+          if (last) { args.value = formatLaunchArguments(last.arguments); env.value = formatLaunchEnvironment(last.environment); }
+          const problem = el("div", { class: "l-error", role: "alert", hidden: true });
+          const submit = () => {
+            const parsed = parseLaunchEnvironment(env.value);
+            if (parsed.invalid.length) {
+              problem.hidden = false;
+              problem.textContent = "Not KEY=value: " + parsed.invalid[0].trim();
+              env.focus();
+              return;
+            }
+            launchApp(app, { arguments: splitLaunchArguments(args.value), environment: parsed.environment });
+          };
+          const go = el("button", { type: "button", class: "btn btn-sm btn-primary", text: "Launch" });
+          go.addEventListener("click", submit);
+          args.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); submit(); } });
+          env.addEventListener("keydown", (event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submit(); } });
+          const form = el("div", { class: "l-form" }, el("label", { for: "launchArgs", text: "Arguments" }), args, el("label", { for: "launchEnv", text: "Environment" }), env, problem, go);
+          item.after(form);
+          item.setAttribute("aria-expanded", "true");
+          launch.formOpen = true;
+          placeLaunchSub();
+          args.focus();
+          args.setSelectionRange(args.value.length, args.value.length);
+        }
+
+        // ---- Launching ----
+
+        async function launchApp(app, payload) {
+          const name = app.name || app.bundleId;
+          closeLaunchMenu(true);
+          toast("Launching " + name + "…", { icon: "play", duration: 15000 });
+          try {
+            await apiJSON("api/v1/app/launch", {
+              method: "POST", body: JSON.stringify({ bundleId: app.bundleId, ...payload }), headers: { "X-SimTool-Source": "viewer" }
+            });
+            toast("Launched " + name, { icon: "play" });
+          } catch (error) {
+            fail("Could not launch " + name, error);
+          }
+          refreshLaunchApps();
+        }
+
+        // ---- Keyboard and pointer ----
+
+        $("launchMenu").addEventListener("keydown", (event) => {
+          const filter = $("launchFilter");
+          const rows = launchRows();
+          const target = event.target;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            if (!$("launchSub").hidden) { const row = rows.find((r) => r.dataset.bundle === launch.sub); closeLaunchSub(); if (row) row.focus(); else filter.focus(); }
+            else closeLaunchMenu(true);
+            return;
+          }
+          if (event.key === "Tab") { event.preventDefault(); closeLaunchMenu(true); return; }
+          if (target === filter) {
+            if (event.key === "ArrowDown" && rows[0]) { event.preventDefault(); rows[0].focus(); }
+            else if (event.key === "Enter" && rows[0]) { event.preventDefault(); openLaunchSub(launchAppById(rows[0].dataset.bundle), rows[0], true); launch.pinned = true; }
+            return;
+          }
+          const index = rows.indexOf(target);
+          if (index < 0) return;
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const next = event.key === "ArrowDown" ? rows[index + 1] || rows[0] : index === 0 ? filter : rows[index - 1];
+            next.focus();
+          } else if (event.key === "Home" || event.key === "End") {
+            event.preventDefault();
+            (event.key === "Home" ? rows[0] : rows[rows.length - 1]).focus();
+          } else if (event.key === "ArrowRight" || event.key === "Enter") {
+            event.preventDefault();
+            clearTimeout(launch.hoverTimer);
+            openLaunchSub(launchAppById(target.dataset.bundle), target, true);
+            launch.pinned = true;
+          } else if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey && event.key !== " ") {
+            filter.focus();
+          }
+        });
+
+        $("launchSub").addEventListener("keydown", (event) => {
+          const target = event.target;
+          const typing = target.tagName === "INPUT" || target.tagName === "TEXTAREA";
+          const row = () => launchRows().find((r) => r.dataset.bundle === launch.sub);
+          if (event.key === "Escape" || (event.key === "ArrowLeft" && !typing)) {
+            event.preventDefault();
+            event.stopPropagation();
+            const at = row();
+            closeLaunchSub();
+            if (at) at.focus(); else $("launchFilter").focus();
+            return;
+          }
+          if (event.key === "Tab") return;
+          const items = [...$("launchSub").querySelectorAll("button:not([disabled])")];
+          const index = items.indexOf(target);
+          if (typing) {
+            if (event.key === "ArrowUp" && target.id === "launchArgs") { event.preventDefault(); const custom = items.find((b) => b.getAttribute("aria-expanded") === "true"); if (custom) custom.focus(); }
+            return;
+          }
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const next = items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length];
+            if (next) next.focus();
+          } else if (event.key === "Home" || event.key === "End") {
+            event.preventDefault();
+            (event.key === "Home" ? items[0] : items[items.length - 1]).focus();
+          }
+        });
+
+        // The pointer leaving both menus closes the submenu after a short grace, so
+        // crossing the gap between a row and its submenu does not lose it; one that was
+        // clicked open, or holds the form, stays.
+        function launchPointerLeft() {
+          clearTimeout(launch.hoverTimer);
+          clearTimeout(launch.leaveTimer);
+          launch.leaveTimer = setTimeout(() => {
+            if (launch.pinned || launch.formOpen || $("launchSub").hidden || $("launchSub").contains(document.activeElement)) return;
+            closeLaunchSub();
+          }, LAUNCH_LEAVE_GRACE);
+        }
+        function launchPointerEntered() { clearTimeout(launch.leaveTimer); }
+        for (const id of ["launchMenu", "launchSub"]) {
+          $(id).addEventListener("mouseleave", launchPointerLeft);
+          $(id).addEventListener("mouseenter", launchPointerEntered);
+          // Focus that leaves both menus — a Tab out of the form — closes them.
+          $(id).addEventListener("focusout", (event) => {
+            if (event.relatedTarget && !$("launchMenu").contains(event.relatedTarget) && !$("launchSub").contains(event.relatedTarget) && event.relatedTarget !== $("launchMenuButton")) closeLaunchMenu();
+          });
+        }
+
+        document.addEventListener("mousedown", (event) => {
+          if (!launchOpen()) return;
+          if ($("launchMenu").contains(event.target) || $("launchSub").contains(event.target) || $("launchMenuButton").contains(event.target)) return;
+          closeLaunchMenu();
+        });
+        window.addEventListener("resize", () => closeLaunchMenu());
+
+        $("launchMenuButton").addEventListener("click", () => { if (launchOpen()) closeLaunchMenu(); else openLaunchMenu(); });
+        $("launchMenuButton").addEventListener("keydown", (event) => {
+          if (event.key !== "ArrowDown") return;
+          event.preventDefault();
+          if (!launchOpen()) openLaunchMenu();
+        });
         """#
 
     static let jsListJs = #"""
@@ -5925,6 +6280,452 @@ enum WebViewerAssets {
             .sort((a, b) => rank(a.simulator) - rank(b.simulator) || a.index - b.index)
             .map((entry) => entry.simulator);
         }
+
+        // ---- Performance: what the tab keeps, picks and says about the device's samples ----
+
+        // What the viewer holds after one response of GET api/v1/performance. `held` is
+        // { samples, marks, seq }. A response whose seq is lower than the held one — or
+        // whose samples go back in time — is a server that began again: what is held is
+        // dropped and the response is taken whole. Otherwise only the samples newer
+        // than the held ones are added, and marks are kept by id.
+        function perfMerge(held, response) {
+          const incoming = (Array.isArray(response.samples) ? response.samples : []).slice().sort((a, b) => a.seq - b.seq);
+          const seq = response.seq || 0;
+          const heldSeq = held.seq || 0;
+          const heldLast = held.samples.length ? held.samples[held.samples.length - 1] : null;
+          const backwards = !!(heldLast && incoming.length && incoming[0].seq > heldSeq && incoming[0].time < heldLast.time - 1);
+          const reset = seq < heldSeq || (seq === 0 && heldSeq > 0) || backwards;
+          const samples = reset ? [] : held.samples.slice();
+          let last = reset ? 0 : heldSeq;
+          for (const sample of incoming) {
+            if (sample.seq > last) { samples.push(sample); last = sample.seq; }
+          }
+          const capacity = response.capacity > 0 ? response.capacity : 1800;
+          const kept = samples.length > capacity ? samples.slice(samples.length - capacity) : samples;
+          // The server sends its whole list of marks every time: a mark deleted on any viewer goes from all.
+          const listed = Array.isArray(response.marks) ? response.marks : reset ? [] : held.marks;
+          const marks = listed.slice().sort((a, b) => a.time - b.time || a.id - b.id);
+          return { samples: kept, marks, seq: Math.max(seq, last), reset };
+        }
+
+        // The window a chart shows, in the server's clock: the browser's clock moved by
+        // the offset the newest sample told (its time minus the browser's when it came).
+        function perfDomain(nowMs, offset, seconds) {
+          const end = nowMs / 1000 + (offset || 0);
+          return { start: end - seconds, end };
+        }
+
+        function perfInWindow(samples, domain) {
+          return samples.filter((sample) => sample.time >= domain.start && sample.time <= domain.end + 2);
+        }
+
+        function perfNumber(value) {
+          return typeof value === "number" && isFinite(value) ? value : null;
+        }
+
+        // Each series, from one sample; null when the source did not report it.
+        const PERF_PICK = {
+          fps: (s) => perfNumber(s.fps),
+          gpu: (s) => perfNumber(s.gpu && s.gpu.device),
+          gpuRenderer: (s) => perfNumber(s.gpu && s.gpu.renderer),
+          cpuDevice: (s) => (s.cpu && perfNumber(s.cpu.load) != null && s.cpu.cores > 0 ? s.cpu.load / s.cpu.cores : null),
+          cpuApp: (s) => (s.app && perfNumber(s.app.cpu) != null && s.cpu && s.cpu.cores > 0 ? s.app.cpu / s.cpu.cores : null),
+          memory: (s) => (s.app && perfNumber(s.app.memory) != null ? s.app.memory / 1048576 : null),
+          energy: (s) => perfEnergy(s).total
+        };
+
+        // The app's energy impact split for the stack: cpu, gpu, display, networking,
+        // and the rest (total − those, never below 0). All null without a total.
+        function perfEnergy(sample) {
+          const energy = sample && sample.app && sample.app.energy;
+          const total = energy ? perfNumber(energy.total) : null;
+          if (total == null) return { total: null, cpu: null, gpu: null, display: null, networking: null, other: null };
+          const part = (name) => perfNumber(energy[name]) || 0;
+          const cpu = part("cpu"), gpu = part("gpu"), display = part("display"), networking = part("networking");
+          return { total, cpu, gpu, display, networking, other: Math.max(0, total - cpu - gpu - display - networking) };
+        }
+
+        // A series as runs of points with no hole in them: a missing value, or a pause
+        // longer than maxGap seconds, ends a run — so the chart draws a gap there.
+        function perfSegments(samples, pick, maxGap) {
+          const runs = [];
+          let run = null;
+          let previous = null;
+          for (const sample of samples) {
+            const value = pick(sample);
+            if (value == null) { run = null; previous = null; continue; }
+            if (previous != null && sample.time - previous > maxGap) run = null;
+            if (!run) { run = []; runs.push(run); }
+            run.push({ t: sample.time, v: value, sample });
+            previous = sample.time;
+          }
+          return runs;
+        }
+
+        // The gap that breaks a line: three sampling intervals, never below 3 s.
+        function perfMaxGap(intervalSeconds) {
+          return Math.max(3, 3 * (intervalSeconds || 1));
+        }
+
+        function perfPercentile(values, fraction) {
+          const sorted = values.filter((value) => value != null && isFinite(value)).sort((a, b) => a - b);
+          if (!sorted.length) return null;
+          const at = (sorted.length - 1) * fraction;
+          const low = Math.floor(at), high = Math.ceil(at);
+          return sorted[low] + (sorted[high] - sorted[low]) * (at - low);
+        }
+
+        // The top of a scale one spike must not flatten: p95 × factor, no more than the
+        // real maximum and no less than the floor.
+        function perfRobustMax(values, factor, floor) {
+          const real = values.filter((value) => value != null && isFinite(value));
+          if (!real.length) return floor || 1;
+          const top = Math.max.apply(null, real);
+          return Math.max(floor || 0, Math.min(top, perfPercentile(real, 0.95) * (factor || 1.5)));
+        }
+
+        // The next round number at or above value: 1, 2, 2.5, 5 or 10 times a power of ten.
+        function perfNiceMax(value) {
+          if (!(value > 0)) return 1;
+          const power = Math.pow(10, Math.floor(Math.log10(value)));
+          for (const step of [1, 2, 2.5, 5, 10]) if (step * power >= value * 0.9999) return step * power;
+          return 10 * power;
+        }
+
+        // The sample nearest to time t, within maxDistance seconds; else null.
+        function perfNearest(samples, t, maxDistance) {
+          let best = null, bestDistance = Infinity;
+          for (const sample of samples) {
+            const distance = Math.abs(sample.time - t);
+            if (distance < bestDistance) { best = sample; bestDistance = distance; }
+          }
+          return best && bestDistance <= maxDistance ? best : null;
+        }
+
+        // avg, p95 and max of each series over the samples given.
+        function perfSummary(samples) {
+          const result = {};
+          for (const name of ["fps", "gpu", "cpuDevice", "cpuApp", "energy"]) {
+            const values = samples.map(PERF_PICK[name]).filter((value) => value != null);
+            result[name] = values.length ? {
+              count: values.length,
+              avg: values.reduce((sum, value) => sum + value, 0) / values.length,
+              p95: perfPercentile(values, 0.95),
+              max: Math.max.apply(null, values)
+            } : null;
+          }
+          return result;
+        }
+
+        function perfCSVCell(value) {
+          if (value == null) return "";
+          const text = String(value);
+          return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+        }
+
+        // One row per sample, and one per mark (time and label only), by time.
+        function perfCSV(samples, marks) {
+          const round = (value, digits) => (value == null ? "" : Number(value.toFixed(digits)));
+          const header = ["time", "cpu_device_pct", "app_cpu_pct", "gpu_device_pct", "fps", "energy_total", "energy_cpu", "energy_gpu", "energy_display", "energy_networking", "app_memory_mb", "mark"];
+          const rows = [];
+          for (const sample of samples) {
+            const energy = perfEnergy(sample);
+            rows.push({ time: sample.time, cells: [
+              new Date(sample.time * 1000).toISOString(),
+              round(PERF_PICK.cpuDevice(sample), 1), round(PERF_PICK.cpuApp(sample), 1), round(PERF_PICK.gpu(sample), 1), round(PERF_PICK.fps(sample), 1),
+              round(energy.total, 2), round(energy.total == null ? null : energy.cpu, 2), round(energy.total == null ? null : energy.gpu, 2),
+              round(energy.total == null ? null : energy.display, 2), round(energy.total == null ? null : energy.networking, 2),
+              round(PERF_PICK.memory(sample), 1), ""
+            ] });
+          }
+          for (const mark of marks) {
+            rows.push({ time: mark.time, cells: [new Date(mark.time * 1000).toISOString(), "", "", "", "", "", "", "", "", "", "", mark.label || ""] });
+          }
+          rows.sort((a, b) => a.time - b.time);
+          return [header].concat(rows.map((row) => row.cells)).map((cells) => cells.map(perfCSVCell).join(",")).join("\n") + "\n";
+        }
+
+        // The sentence of the tab's status line.
+        function perfStatusText(data) {
+          if (!data) return "Connecting to the device…";
+          if (data.supported === false) return data.message || "Performance is read from a physical device.";
+          const app = data.app && data.app.bundleId ? data.app.bundleId + (data.app.pid ? " · pid " + data.app.pid : " · not running") : "";
+          let text;
+          if (data.state === "running") text = "Sampling every " + (data.intervalSeconds > 1 ? data.intervalSeconds + " seconds" : "second");
+          else if (data.state === "idle" && !data.sampling) text = "Paused";
+          else if (data.state === "starting") text = "Connecting to the device…";
+          else text = data.message || (data.state === "retrying" ? "Lost the device, trying again…" : "The device's performance cannot be read.");
+          return app ? text + " · " + app : text;
+        }
+
+        // The mark a person gets without typing: "Mark N", N one above the marks so far.
+        function perfDefaultMarkLabel(marks) {
+          return "Mark " + (marks.length + 1);
+        }
+
+        // ---- Performance recordings: saved snapshots, and two of them side by side ----
+
+        // "m:ss", or "h:mm:ss" from an hour on — elapsed time, in seconds.
+        function perfElapsed(seconds) {
+          if (seconds == null || !isFinite(seconds)) return "–";
+          const total = Math.max(0, Math.round(seconds));
+          const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+          return h > 0 ? h + ":" + pad2(m) + ":" + pad2(s) : m + ":" + pad2(s);
+        }
+
+        // The status line while the server records: what it says, then what the device is doing.
+        function perfRecordingStatus(recording, text) {
+          return recording && recording.name ? "Recording “" + recording.name + "” · " + text : text;
+        }
+
+        // The name a person gets without typing: one above the highest "Recording N" in the list.
+        function perfRecordingName(recordings) {
+          let highest = 0;
+          for (const recording of recordings || []) {
+            const match = /^Recording (\d+)$/.exec(String(recording.name || ""));
+            if (match) highest = Math.max(highest, Number(match[1]));
+          }
+          return "Recording " + (highest + 1);
+        }
+
+        // The ids picked for comparison, oldest pick first, after the person toggles `id`:
+        // at most two — a third pick drops the oldest.
+        function perfPickTwo(picked, id) {
+          if (picked.includes(id)) return picked.filter((other) => other !== id);
+          return picked.concat(id).slice(-2);
+        }
+
+        // [older, newer] by when each began — A and B of a comparison.
+        function perfCompareOrder(a, b) {
+          return (a.startedAt || 0) <= (b.startedAt || 0) ? [a, b] : [b, a];
+        }
+
+        // The file a recording is saved to: its name made safe, and its id.
+        function perfRecordingFileName(recording) {
+          const slug = String(recording.name || "recording").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+          return "simtool-performance-" + (slug ? slug + "-" : "") + recording.id + ".json";
+        }
+
+        // A recording's seconds: from its summary, else from its start to its end.
+        function perfRecordingSeconds(recording) {
+          const summary = recording.summary && perfNumber(recording.summary.seconds);
+          if (summary != null) return summary;
+          return perfNumber(recording.endedAt) != null && perfNumber(recording.startedAt) != null ? recording.endedAt - recording.startedAt : 0;
+        }
+
+        // Samples and marks on a time axis that begins at the recording's start (seconds since it).
+        function perfRelativeSamples(samples, start) {
+          return (samples || []).map((sample) => Object.assign({}, sample, { time: sample.time - start }));
+        }
+
+        function perfRelativeMarks(marks, start) {
+          return (marks || []).map((mark) => Object.assign({}, mark, { time: mark.time - start }));
+        }
+
+        // Grid lines of a relative axis from 0 to `span` seconds: a round step giving up to 8 lines.
+        function perfRelativeTicks(span) {
+          const steps = [10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
+          const step = steps.find((candidate) => span / candidate <= 8) || 7200;
+          const ticks = [];
+          for (let t = 0; t <= span; t += step) ticks.push(t);
+          return { ticks, step };
+        }
+
+        // What the comparison table says about each Summary stat: its label, the stat,
+        // how many digits it shows, and whether more is better (only frames per second).
+        const PERF_COMPARE_ROWS = [
+          { key: "fps", stat: "avg", label: "Frames per second", unit: "avg", digits: 1, higherIsBetter: true },
+          { key: "fps", stat: "p5", label: "Frames per second", unit: "p5", digits: 1, higherIsBetter: true },
+          { key: "gpu", stat: "avg", label: "GPU %", unit: "avg", digits: 1 },
+          { key: "gpu", stat: "p95", label: "GPU %", unit: "p95", digits: 1 },
+          { key: "cpu", stat: "avg", label: "Device CPU %", unit: "avg", digits: 1 },
+          { key: "cpu", stat: "p95", label: "Device CPU %", unit: "p95", digits: 1 },
+          { key: "appCPU", stat: "avg", label: "App CPU %", unit: "avg", digits: 1 },
+          { key: "appCPU", stat: "p95", label: "App CPU %", unit: "p95", digits: 1 },
+          { key: "appEnergy", stat: "avg", label: "App energy impact", unit: "avg", digits: 1 },
+          { key: "appEnergy", stat: "p95", label: "App energy impact", unit: "p95", digits: 1 },
+          { key: "appMemoryMB", stat: "max", label: "App memory MB", unit: "max", digits: 0 }
+        ];
+
+        // A segment says less: every average, and the memory's peak.
+        const PERF_SEGMENT_ROWS = PERF_COMPARE_ROWS.filter((row) => row.stat === "avg" || row.key === "appMemoryMB");
+
+        // B against A. delta = B − A; pct is of A's size (null when A is 0 and B is not).
+        // Within ±3% it is neutral; beyond, good or bad by the direction of the metric.
+        // With `digits`, as the table shows them: 0.02 against 0.03 reads 0.0 against 0.0 — no change, not +50%.
+        function perfDelta(a, b, higherIsBetter, digits) {
+          if (perfNumber(a) == null || perfNumber(b) == null) return null;
+          if (digits != null) {
+            const scale = Math.pow(10, digits);
+            a = Math.round(a * scale) / scale;
+            b = Math.round(b * scale) / scale;
+          }
+          const delta = digits != null ? Math.round((b - a) * Math.pow(10, digits)) / Math.pow(10, digits) : b - a;
+          const pct = a !== 0 ? (delta / Math.abs(a)) * 100 : delta === 0 ? 0 : null;
+          let verdict;
+          if (delta === 0 || (pct != null && Math.abs(pct) < 3)) verdict = "neutral";
+          else verdict = (delta > 0) === !!higherIsBetter ? "good" : "bad";
+          return { delta, pct, verdict };
+        }
+
+        // One row per metric: A's number, B's, and how B differs. Missing stats leave nulls.
+        function perfCompareTable(summaryA, summaryB, rows) {
+          return (rows || PERF_COMPARE_ROWS).map((row) => {
+            const read = (summary) => {
+              const stats = summary && summary[row.key];
+              return stats ? perfNumber(stats[row.stat]) : null;
+            };
+            const a = read(summaryA), b = read(summaryB);
+            return Object.assign({}, row, { a, b, change: perfDelta(a, b, row.higherIsBetter, row.digits) });
+          });
+        }
+
+        // Segments of two recordings paired by label (the first "X" of one with the first "X" of the other),
+        // in A's order; what has no partner is listed apart.
+        function perfMatchSegments(segmentsA, segmentsB) {
+          const free = (segmentsB || []).slice();
+          const matched = [], onlyA = [];
+          for (const segment of segmentsA || []) {
+            const at = free.findIndex((other) => other.label === segment.label);
+            if (at < 0) { onlyA.push(segment); continue; }
+            matched.push({ label: segment.label, a: segment, b: free[at] });
+            free.splice(at, 1);
+          }
+          return { matched, onlyA, onlyB: free };
+        }
+
+        // What differs between two recordings in a way that skews the comparison, as sentences.
+        function perfCompareNotes(a, b) {
+          const notes = [];
+          const device = (r) => [r.device && (r.device.name || r.device.model), r.device && r.device.osVersion].filter(Boolean).join(" ");
+          if (device(a) !== device(b)) notes.push("Different devices: A is " + (device(a) || "unknown") + ", B is " + (device(b) || "unknown") + ".");
+          if ((a.app || null) !== (b.app || null)) notes.push("Different apps: A is " + (a.app || "none") + ", B is " + (b.app || "none") + ".");
+          if (!!a.picturePaused !== !!b.picturePaused) {
+            notes.push("The picture was paused for " + (a.picturePaused ? "A" : "B") + " but not for " + (a.picturePaused ? "B" : "A") + ": encoding the screen costs the device about three quarters of a core.");
+          }
+          const wired = (r) => !!(r.device && r.device.transport === "wired");
+          if (wired(a) || wired(b)) {
+            const which = wired(a) && wired(b) ? "Both were" : (wired(a) ? "A was" : "B was");
+            notes.push(which + " recorded over cable: the device charges, and charging heats it — measure heat over Wi‑Fi.");
+          }
+          return notes;
+        }
+
+        // A signed number for a change: "+2.1", "-0.4", "0.0"; "–" without one.
+        function perfSigned(value, digits) {
+          if (perfNumber(value) == null) return "–";
+          const text = Math.abs(value).toFixed(digits);
+          if (Number(text) === 0) return text;
+          return (value > 0 ? "+" : "-") + text;
+        }
+
+        // ---- Start an app with launch arguments ----
+
+        // A line of arguments as a shell would split it, without the shell: spaces
+        // separate, single quotes keep everything, double quotes keep spaces and take
+        // a backslash for \" and \\, and outside quotes a backslash makes the next
+        // character plain. "" is an empty argument; a quote left open runs to the end.
+        function splitLaunchArguments(text) {
+          const result = [];
+          let current = "";
+          let started = false;
+          let quote = null;
+          const source = String(text == null ? "" : text);
+          for (let i = 0; i < source.length; i++) {
+            const c = source[i];
+            if (quote === "'") {
+              if (c === "'") quote = null; else current += c;
+            } else if (quote === '"') {
+              if (c === '"') quote = null;
+              else if (c === "\\" && i + 1 < source.length && (source[i + 1] === '"' || source[i + 1] === "\\")) current += source[++i];
+              else current += c;
+            } else if (c === "'" || c === '"') {
+              quote = c; started = true;
+            } else if (c === "\\" && i + 1 < source.length) {
+              current += source[++i]; started = true;
+            } else if (/\s/.test(c)) {
+              if (started || current) { result.push(current); current = ""; started = false; }
+            } else {
+              current += c; started = true;
+            }
+          }
+          if (started || current) result.push(current);
+          return result;
+        }
+
+        // One argument as it is typed back into the field: quoted when it holds a
+        // space, a quote or a backslash, or is empty.
+        function quoteLaunchArgument(argument) {
+          const text = String(argument);
+          if (text !== "" && !/[\s'"\\]/.test(text)) return text;
+          return '"' + text.replace(/[\\"]/g, "\\$&") + '"';
+        }
+
+        function formatLaunchArguments(args) {
+          return (args || []).map(quoteLaunchArgument).join(" ");
+        }
+
+        // "-Verbose YES -Name "a b"", cut at `limit` characters with an ellipsis.
+        function launchArgumentsPreview(args, limit) {
+          const text = formatLaunchArguments(args);
+          const max = limit == null ? 60 : limit;
+          return text.length > max ? text.slice(0, Math.max(1, max - 1)).trimEnd() + "…" : text;
+        }
+
+        // KEY=value per line, to an object. Blank lines and #comments are skipped;
+        // a line that is not KEY=value is reported in `invalid`, not guessed at.
+        function parseLaunchEnvironment(text) {
+          const environment = {};
+          const invalid = [];
+          for (const raw of String(text == null ? "" : text).split(/\r?\n/)) {
+            const line = raw.trim();
+            if (!line || line[0] === "#") continue;
+            const at = line.indexOf("=");
+            const key = at > 0 ? line.slice(0, at).trim() : "";
+            if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key)) { invalid.push(raw); continue; }
+            environment[key] = line.slice(at + 1);
+          }
+          return { environment, invalid };
+        }
+
+        function formatLaunchEnvironment(environment) {
+          return Object.keys(environment || {}).map((key) => key + "=" + environment[key]).join("\n");
+        }
+
+        // A recent launch in one line: "staging + -Verbose YES", "-UseProxy YES · 2 env".
+        // With a profile, `arguments` are only what was added on top of it.
+        function launchEntryLabel(entry, limit) {
+          const args = (entry && entry.arguments) || [];
+          const preview = launchArgumentsPreview(args, limit == null ? 48 : limit);
+          let label = entry && entry.profile ? entry.profile + (preview ? " + " + preview : "") : (preview || "No arguments");
+          const env = Object.keys((entry && entry.environment) || {}).length;
+          if (env) label += " · " + env + " env";
+          return label;
+        }
+
+        // The filter of the app list: every word must be in the name or the bundle id.
+        function launchAppMatches(app, query) {
+          const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+          if (!words.length) return true;
+          const haystack = ((app.name || "") + " " + (app.bundleId || "")).toLowerCase();
+          return words.every((word) => haystack.includes(word));
+        }
+
+        // The profiles belong to the server's app; with none, they are offered everywhere.
+        function launchProfilesFor(profiles, servedApp, bundleId) {
+          if (!profiles || !profiles.length) return [];
+          return !servedApp || servedApp === bundleId ? profiles : [];
+        }
+
+        // The most recent launch without a profile: what the custom form starts from.
+        function lastCustomLaunch(app) {
+          return ((app && app.recent) || []).find((entry) => !entry.profile) || null;
+        }
+
+        // "5 min ago" for unix seconds, as the server sends them.
+        function launchAgo(seconds, now) {
+          return typeof seconds === "number" && isFinite(seconds) ? formatAgo(seconds * 1000, now) : "";
+        }
         """#
 
     static let jsLogsJs = #"""
@@ -6241,7 +7042,8 @@ enum WebViewerAssets {
         // again; the stream and the poll share one request in flight.
         let logsCaptureRequest = null;
         function ensureLogsCapture() {
-          if (logs.captureStarted || !inspector.attachedApp) return Promise.resolve();
+          // A physical device's logs are not captured: simctl reads a simulator's.
+          if (logs.captureStarted || !inspector.attachedApp || deviceInfo.physical) return Promise.resolve();
           if (!logsCaptureRequest) logsCaptureRequest = startLogsCapture().finally(() => { logsCaptureRequest = null; });
           return logsCaptureRequest;
         }
@@ -6368,6 +7170,10 @@ enum WebViewerAssets {
           deviceInfo.name = config.device || "";
           deviceInfo.udid = config.udid || "";
           deviceInfo.runtime = config.runtime || "";
+          // A physical iPhone or iPad, driven through AXe: what only a simulator does is put away.
+          deviceInfo.physical = config.physical === true;
+          deviceInfo.model = config.model || "";
+          if (deviceInfo.physical) app.dataset.physical = "true"; else delete app.dataset.physical;
           attachApp(config.logApp || "");
           inspector.configKnown = true;
           tests.sessionsPath = config.testSessionsPath || "";
@@ -6377,8 +7183,10 @@ enum WebViewerAssets {
           showPace(screenState.pace);
           document.title = (deviceInfo.name ? deviceInfo.name + " — " : "") + "SimTool";
           // The device and the app are named once, in the status bar.
-          $("sbDevice").textContent = [deviceInfo.name, runtimeName(config.runtime)].filter(Boolean).join(" · ");
+          const model = deviceInfo.physical && deviceInfo.model !== deviceInfo.name ? deviceInfo.model : "";
+          $("sbDevice").textContent = [deviceInfo.name, model, runtimeName(config.runtime), deviceInfo.physical ? "physical device" : ""].filter(Boolean).join(" · ");
           $("sbUdid").textContent = deviceInfo.udid ? deviceInfo.udid.slice(0, 4) + "…" + deviceInfo.udid.slice(-4) : "";
+          $("sbUdid").dataset.tip = deviceInfo.physical ? "Copy the device UDID" : "Copy the simulator UDID";
           $("sbServer").textContent = location.host;
           $("sbVersion").textContent = config.version ? "simtool " + config.version : "";
           applyDisplays(config.displays, config.activeDisplay);
@@ -6400,6 +7208,7 @@ enum WebViewerAssets {
           resetLogs();
           resetState();
           resetActivity();
+          resetPerformance();
           applyRecordingTopic({});
           ax.tree = null;
           networkLastPayload = "";
@@ -6453,6 +7262,8 @@ enum WebViewerAssets {
         poller.add("activity", 500, pollActivity, polling);
         // A recording in progress shows in every viewer; without the stream it is asked for.
         poller.add("recording", 2000, loadRecording, polling);
+        // Performance: the device is read only while someone looks — the server stops about 20 s after the last request.
+        poller.add("performance", 1000, pollPerformance, () => activeTab("performance") && perfIsLive());
         // The process list, while it is open.
         poller.add("processes", 2000, loadProcesses, () => procs.open);
 
@@ -7326,7 +8137,7 @@ enum WebViewerAssets {
 
     static let jsPaletteJs = #"""
         // The command palette (⇧⌘P) and the page's keyboard shortcuts. Shortcuts
-        // follow Simulator.app and Xcode where they exist; tabs use ⌥1–7 because
+        // follow Simulator.app and Xcode where they exist; tabs use ⌥1–8 because
         // browsers keep ⌘1–9 for themselves.
 
         function paletteCommands() {
@@ -7337,6 +8148,7 @@ enum WebViewerAssets {
             ["Device", "copy", "Copy screenshot", "", copyScreenshot],
             capture.recording ? ["Device", "stop", "Stop recording and save the video", "⌘R", stopRecording] : ["Device", "record", "Record video", "⌘R", startRecording],
             ["Device", "bezel", capture.bezel ? "Screenshots and videos: the screen only" : "Screenshots and videos: with the device bezel", "", () => setCaptureBezel(!capture.bezel)],
+            ["Device", "launch", "Start app with arguments…", "", openLaunchMenu],
             ["Device", "shake", "Shake", "⌃⌘Z", pressShake],
             ...(screenState.foldable ? [] : [["Device", "rotate", "Rotate left", "⌘←", () => rotateDevice("left")], ["Device", "rotate", "Rotate right", "⌘→", () => rotateDevice("right")]]),
             ["Device", "keyboard", "Show or hide the software keyboard", keyboardBridge.enabled ? "⌘K" : "", toggleSoftwareKeyboard],
@@ -7365,6 +8177,7 @@ enum WebViewerAssets {
             ["Inspector", "panel", "Device — the simulator's settings and debug switches", "⌥7", () => openTab("device")],
             ["Inspector", "panel", "Tests", "⌥5", () => openTab("tests")],
             ["Inspector", "pick", "Activity — what was done to the device", "⌥6", () => openTab("activity")],
+            ["Inspector", "panel", "Performance — a device's heat, frame rate and energy over time", "⌥8", () => openTab("performance")],
             ["Inspector", "note", "Annotations — notes on the screen for the agent", "", () => { setAxView("notes"); openTab("ax"); }],
             ["Inspector", "search", "Filter the current list", "/", focusFilter],
             ["Network", network.paused ? "play" : "pause", network.paused ? "Resume the request list" : "Pause the request list", "", () => { openTab("network"); networkPause.click(); }],
@@ -7497,6 +8310,7 @@ enum WebViewerAssets {
 
         function openPalette() {
           closeMenu();
+          closeLaunchMenu();
           closePopover();
           closeProcesses(false);
           paletteOpener = document.activeElement;
@@ -7548,7 +8362,7 @@ enum WebViewerAssets {
 
         function showShortcuts() {
           openPopover($("paletteButton"),
-            "<p><b>⇧⌘P</b> commands · <b>⌥1–7</b> inspector tabs · <b>⌥⌘0</b> show or hide the inspector · <b>/</b> filter</p>" +
+            "<p><b>⇧⌘P</b> commands · <b>⌥1–8</b> inspector tabs · <b>⌥⌘0</b> show or hide the inspector · <b>/</b> filter</p>" +
             "<p><b>↑ ↓</b> move in a list · <b>Enter</b> open · <b>Esc</b> close · <b>⇧F10</b> the row's menu</p>" +
             "<p><b>⇧⌘H</b> Home · <b>⌃⇧⌘H</b> or a double-click on Home: the app switcher · <b>⌘S</b> screenshot · <b>⌘R</b> record video, again to save it · <b>⌃⌘Z</b> shake · <b>⌘←</b> <b>⌘→</b> rotate · <b>⇧⌘K</b> connect the Mac keyboard (⇧⌘K again releases it) · <b>⌘K</b> software keyboard while typing</p>" +
             "<p><b>⌥-drag</b> pinch or rotate · <b>⌥⇧-drag</b> two-finger pan · the wheel scrolls · <b>P</b> picks elements in Accessibility · <b>⌘↩</b> runs the selected test</p>" +
@@ -7585,7 +8399,7 @@ enum WebViewerAssets {
           if (event.metaKey && !event.shiftKey && !event.altKey && !event.ctrlKey && event.code === "KeyR") { event.preventDefault(); if (!event.repeat) toggleRecording(); return; }
           if (event.metaKey && event.ctrlKey && event.code === "KeyZ") { event.preventDefault(); pressShake(); return; }
           if (event.metaKey && event.altKey && event.code === "Digit0") { event.preventDefault(); setInspectorOpen(!inspector.open); return; }
-          if (event.altKey && !meta && /^Digit[1-7]$/.test(event.code)) { event.preventDefault(); openTab(TAB_KEYS[Number(event.code.slice(5)) - 1]); return; }
+          if (event.altKey && !meta && /^Digit[1-8]$/.test(event.code)) { event.preventDefault(); openTab(TAB_KEYS[Number(event.code.slice(5)) - 1]); return; }
           if (meta && event.key === "Enter" && inspector.tab === "tests" && tests.view === "tests" && tests.selectedFile) { event.preventDefault(); runTest(tests.selectedFile); return; }
           // Annotating, the keys are the page's even with the Mac keyboard connected.
           if (!editing && event.code === "KeyA" && !meta && !event.altKey && !event.shiftKey && (!keyboardBridge.enabled || annotateActive())) { event.preventDefault(); setAnnotating(!annotate.on); return; }
@@ -7606,6 +8420,753 @@ enum WebViewerAssets {
           if (!$("popover").hidden && !$("popover").contains(event.target) && !event.target.closest("[aria-haspopup=dialog]")) closePopover();
         });
         window.addEventListener("resize", () => { closeMenu(); closePopover(); });
+        """#
+
+    static let jsPerformanceJs = #"""
+        // Performance: what a physical device does over minutes — frame rate, GPU, CPU,
+        // the app's energy impact and memory — read by the server once a second from
+        // the device's Instruments hub once a person starts sampling, until they pause
+        // it. Polling this tab reads nothing by itself: it shows what was read.
+
+        const PERF_WINDOWS = [[300, "5 min"], [900, "15 min"], [1800, "30 min"]];
+        // What the viewer itself costs the device: its Instruments hub answering this tab, and the screen
+        // encoded for the viewer's picture (avconferenced also runs FaceTime's video, when a call is on).
+        const PERF_OWN_COST = {
+          DTServiceHub: ["measurement", "The device's Instruments hub, working for this tab"],
+          sysmond: ["measurement", "The device's system monitor, sampling for this tab"],
+          avconferenced: ["video", "Encodes the device's screen for the viewer's picture"]
+        };
+        const PERF_PAD = { left: 40, right: 8, top: 6 };
+        const PERF_PLOT_HEIGHT = 96;
+        const PERF_AXIS_HEIGHT = 18;
+
+        const perf = {
+          data: null,                              // the last response, without its samples
+          held: { samples: [], marks: [], seq: 0 },
+          offset: 0,                               // the server's clock minus the browser's, seconds
+          window: (() => { const value = stored("perf.window", 300); return PERF_WINDOWS.some(([seconds]) => seconds === value) ? value : 300; })(),
+          hover: null,                             // the time a pointer or the arrow keys point at
+          frozenEnd: null,                         // the window's end while a pointer is on the charts
+          epoch: 0,                                // a clear starts a new one; an answer of the old is dropped
+          colors: null,
+          picturePaused: false,                    // the device's picture is paused, as the server says
+          pictureBusy: false,                      // a pause or a resume is on its way
+          recording: null                          // { id, name, startedAt } while the server records
+        };
+
+        const perfPanel = $("panel-performance");
+
+        const perfStatus = el("span", { class: "perf-status small", role: "status" });
+        const perfWindowControl = segmented("Time window", PERF_WINDOWS.map(([seconds, label]) => [String(seconds), label]), () => String(perf.window), (value) => {
+          perf.window = Number(value);
+          store("perf.window", perf.window);
+          renderPerformance();
+        });
+        const perfExport = el("button", { class: "btn btn-sm", type: "button", "data-tip": "Save every sample as a CSV file", html: icon("download") + "Export CSV" });
+        const perfClear = el("button", { class: "tb-btn", type: "button", "aria-label": "Clear the samples and marks", "data-tip": "Clear the samples and marks", html: icon("trash") });
+        const PERF_PICTURE_TIP = "Pause the picture: the device stops capturing and encoding its screen — which takes its camera and microphone from apps and costs it about three quarters of a core. Every viewer keeps the last frame; touches still reach the device.";
+        // Under the device, right of the keyboard: a physical device's only (viewer.css hides it for a simulator).
+        const perfPicture = $("pictureButton");
+        const PERF_START_TIP = "Start reading the device, once a second, until you pause it — this tab open or not. Reading costs the device a few percent of a core.";
+        const perfSampling = el("button", { class: "btn btn-sm", type: "button", "data-tip": PERF_START_TIP, html: icon("play") + "Start" });
+
+        const perfBanners = el("div", { class: "perf-banners" });
+        const perfEmpty = el("div", { class: "empty", hidden: true });
+        const perfReadout = el("div", { class: "perf-readout", "aria-live": "off" });
+
+        // What each chart shows. Colours are tokens (viewer.css), resolved for the canvas at draw time.
+        const PERF_CHARTS = [
+          { id: "fps", title: "Frames per second", what: "Frames Core Animation put on screen, whole device", min: 0, max: () => 120, ticks: [0, 30, 60, 90, 120],
+            series: [{ name: "fps", color: "--perf-fps", pick: PERF_PICK.fps, fmt: (v) => fixed(v, 0) }] },
+          { id: "gpu", title: "GPU utilization %", what: "GPU utilization, device and renderer", min: 0, max: () => 100, ticks: [0, 50, 100],
+            series: [{ name: "device", color: "--perf-gpu", pick: PERF_PICK.gpu, fmt: (v) => fixed(v, 0) + "%" },
+                     { name: "renderer", color: "--perf-gpu2", pick: PERF_PICK.gpuRenderer, fmt: (v) => fixed(v, 0) + "%", quiet: true }] },
+          { id: "cpu", title: "CPU % of the device", what: "CPU use of the whole device and of the app, as a share of all cores", min: 0, max: () => 100, ticks: [0, 50, 100],
+            series: [{ name: "device", color: "--perf-cpu", pick: PERF_PICK.cpuDevice, fmt: (v) => fixed(v, 0) + "%" },
+                     { name: "app", color: "--perf-cpu-app", pick: PERF_PICK.cpuApp, fmt: (v) => fixed(v, 1) + "%" }] },
+          { id: "energy", title: "App energy impact", what: "The app's energy impact, stacked by cpu, gpu, display, networking and other", min: 0, stacked: true,
+            series: [{ name: "cpu", color: "--perf-e-cpu", pick: (s) => perfEnergy(s).cpu }, { name: "gpu", color: "--perf-e-gpu", pick: (s) => perfEnergy(s).gpu },
+                     { name: "display", color: "--perf-e-display", pick: (s) => perfEnergy(s).display }, { name: "networking", color: "--perf-e-net", pick: (s) => perfEnergy(s).networking },
+                     { name: "other", color: "--perf-e-other", pick: (s) => perfEnergy(s).other }] },
+          { id: "memory", title: "App memory (MB)", what: "The app's memory in megabytes", min: 0, auto: true,
+            series: [{ name: "memory", color: "--perf-mem", pick: PERF_PICK.memory, fmt: (v) => fixed(v, 0) + " MB" }] }
+        ];
+
+        const perfChartsBox = el("div", { class: "perf-charts", hidden: true });
+        for (const chart of PERF_CHARTS) {
+          chart.legend = el("span", { class: "perf-legend" });
+          chart.canvas = el("canvas", { class: "perf-canvas", tabindex: "0", role: "img" });
+          chart.node = el("section", { class: "perf-chart", "aria-label": chart.title }, el("div", { class: "perf-chart-head" }, el("h3", { text: chart.title }), chart.legend), chart.canvas);
+          chart.legend.innerHTML = chart.series.map((s) => '<span><i style="background:var(' + s.color + ')"></i>' + escapeHTML(s.name) + "</span>").join("");
+          perfChartsBox.append(chart.node);
+        }
+        const perfSummaryBox = el("div", { class: "perf-summary-box" });
+        const perfProcessesBox = el("div", { class: "perf-procs-box" });
+        const perfNote = el("p", { class: "perf-note", hidden: true, text: "Click a chart to mark that moment; click a mark to delete it. Watching costs the device too: DTServiceHub and sysmond are its Instruments hub working for this tab, and avconferenced encodes the screen the viewer shows. Compare runs made the same way." });
+
+        // The controls of the live view sit in one wrapper, so the Recordings view hides them together.
+        // Two rows: what is going on, the view and Record above; what the live view does below — the window,
+        // how the device is read, marks — with saving and clearing at its end.
+        const perfToolTop = el("div", { class: "perf-tool-row" }, perfStatus);
+        const perfLiveControls = el("div", { class: "perf-tool-row perf-live-controls" }, perfSampling,
+          el("span", { class: "ptool-spacer" }), perfExport, perfClear);
+        const perfTool = el("div", { class: "ptool perf-tool" }, perfToolTop, perfLiveControls);
+        // The window the charts span, right under the last of them.
+        const perfWindowRow = el("div", { class: "perf-window-row" }, perfWindowControl);
+        const perfLiveBody = el("div", { class: "perf-body" }, perfBanners, perfEmpty, perfReadout, perfChartsBox, perfWindowRow, perfSummaryBox, perfProcessesBox, perfNote);
+
+        perfPanel.append(perfTool, perfLiveBody);
+
+        function fixed(value, digits) {
+          return value == null || !isFinite(value) ? "–" : value.toFixed(digits);
+        }
+
+        // ---- Marks, export, clear ----
+
+        perfExport.addEventListener("click", () => {
+          if (!perf.held.samples.length) return;
+          const blob = new Blob([perfCSV(perf.held.samples, perf.held.marks)], { type: "text/csv" });
+          const url = URL.createObjectURL(blob);
+          const name = "simtool-performance-" + new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19) + ".csv";
+          saveFile(url, name);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          toast("Saved " + name, { icon: "download" });
+        });
+
+        perfClear.addEventListener("click", async () => {
+          try {
+            await apiJSON("api/v1/performance", { method: "DELETE" });
+            resetPerformance(true);
+            renderPerformance();
+            toast("Performance samples cleared");
+          } catch (error) { fail("Could not clear the samples", error); }
+        });
+
+        // ---- The device's picture, paused while measuring ----
+
+        // The server's word on it — the `device` topic, a Performance answer — for every viewer, not only
+        // the one that paused it: the screen keeps its last frame, dimmed, and says why.
+        function applyPicturePaused(paused) {
+          perf.picturePaused = paused === true;
+          if (perf.picturePaused) app.dataset.picturePaused = "true"; else delete app.dataset.picturePaused;
+          $("pictureNote").hidden = !perf.picturePaused;
+          renderPerfPicture();
+        }
+
+        function renderPerfPicture() {
+          const physical = !perf.data || perf.data.supported !== false;
+          perfPicture.hidden = !physical || !deviceInfo.physical;
+          perfPicture.disabled = perf.pictureBusy;
+          perfPicture.setAttribute("aria-pressed", perf.picturePaused ? "true" : "false");
+          perfPicture.innerHTML = icon(perf.picturePaused ? "play" : "pause");
+          perfPicture.setAttribute("aria-label", perf.picturePaused ? "Resume the picture" : "Pause the picture");
+          perfPicture.dataset.tip = perf.picturePaused ? "Resume the picture" : PERF_PICTURE_TIP;
+        }
+
+        async function setPicturePaused(paused) {
+          if (perf.pictureBusy) return;
+          perf.pictureBusy = true;
+          renderPerfPicture();
+          try {
+            const answer = await apiJSON("api/v1/performance/picture", { method: "POST", body: JSON.stringify({ paused }), headers: { "X-SimTool-Source": "viewer" } });
+            applyPicturePaused(answer.paused);
+            toast(answer.paused ? "Picture paused: the device does not encode its screen" : "Picture on again", { icon: answer.paused ? "pause" : "play" });
+            poller.poke("performance");
+          } catch (error) {
+            fail(paused ? "Could not pause the picture" : "Could not turn the picture on", error);
+          } finally {
+            perf.pictureBusy = false;
+            renderPerfPicture();
+          }
+        }
+
+        perfPicture.addEventListener("click", () => setPicturePaused(!perf.picturePaused));
+
+        // ---- Sampling: nothing reads the device until a person starts it ----
+
+        function renderPerfSampling() {
+          const on = !!(perf.data && perf.data.sampling);
+          perfSampling.hidden = !deviceInfo.physical || !!(perf.data && perf.data.supported === false);
+          perfSampling.disabled = !!perf.samplingBusy;
+          perfSampling.innerHTML = on ? icon("pause") + "Pause" : icon("play") + "Start";
+          perfSampling.dataset.tip = on ? "Pause reading the device" : PERF_START_TIP;
+          perfSampling.setAttribute("aria-label", on ? "Pause sampling" : "Start sampling");
+        }
+
+        perfSampling.addEventListener("click", async () => {
+          if (perf.samplingBusy) return;
+          const on = !(perf.data && perf.data.sampling);
+          perf.samplingBusy = true;
+          renderPerfSampling();
+          try {
+            const answer = await apiJSON("api/v1/performance/sampling", { method: "POST", body: JSON.stringify({ on }), headers: { "X-SimTool-Source": "viewer" } });
+            if (perf.data) perf.data = { ...perf.data, sampling: answer.on };
+            poller.poke("performance");
+          } catch (error) {
+            fail(on ? "Could not start sampling" : "Could not pause sampling", error);
+          } finally {
+            perf.samplingBusy = false;
+            renderPerformance();
+          }
+        });
+        $("pictureResume").addEventListener("click", () => setPicturePaused(false));
+
+        // ---- Polling ----
+
+        // Everything numbered by a server that was replaced is stale; `keepData` keeps the status line.
+        function resetPerformance(keepData) {
+          perf.epoch += 1;
+          perf.held = { samples: [], marks: [], seq: 0 };
+          perf.hover = null;
+          perf.frozenEnd = null;
+          if (!keepData) perf.data = null;
+        }
+
+        async function pollPerformance() {
+          const epoch = perf.epoch;
+          const data = await apiJSON("api/v1/performance" + (perf.held.seq > 0 ? "?after=" + perf.held.seq : ""));
+          if (epoch !== perf.epoch) return;
+          applyPerformance(data);
+        }
+
+        function applyPerformance(data) {
+          const { samples, marks, ...meta } = data;
+          perf.data = meta;
+          perf.recording = data.recording && data.recording.id ? data.recording : null;
+          if (typeof data.picturePaused === "boolean" && data.picturePaused !== perf.picturePaused) applyPicturePaused(data.picturePaused);
+          if (data.supported === false) {
+            perf.held = { samples: [], marks: [], seq: 0 };
+          } else {
+            const merged = perfMerge(perf.held, data);
+            perf.held = { samples: merged.samples, marks: merged.marks, seq: merged.seq };
+            const newest = Array.isArray(samples) && samples.length ? samples[samples.length - 1] : null;
+            if (newest) perf.offset = newest.time - Date.now() / 1000;
+          }
+          renderPerformance();
+        }
+
+        tabHandlers.performance = {
+          show() { renderPerformance(); perfShowTab(); },
+          hide() { perf.hover = null; perf.frozenEnd = null; perfHideTab(); }
+        };
+
+        // ---- Drawing ----
+
+        const PERF_TOKENS = ["--perf-cmp-a", "--perf-cmp-b", "--perf-fps", "--perf-gpu", "--perf-gpu2", "--perf-cpu", "--perf-cpu-app", "--perf-mem", "--perf-e-cpu", "--perf-e-gpu", "--perf-e-display", "--perf-e-net", "--perf-e-other", "--perf-mark", "--perf-grid", "--ink2", "--ink3", "--ink1"];
+
+        // The tokens as colours a canvas takes: a probe element resolves light-dark() for the theme in force.
+        function perfColors() {
+          if (perf.colors) return perf.colors;
+          const probe = el("span", { "aria-hidden": "true" });
+          probe.style.display = "none";
+          perfPanel.append(probe);
+          const colors = {};
+          for (const token of PERF_TOKENS) {
+            probe.style.color = "var(" + token + ")";
+            colors[token] = getComputedStyle(probe).color;
+          }
+          probe.remove();
+          perf.colors = colors;
+          return colors;
+        }
+
+        function restylePerformance() {
+          perf.colors = null;
+          if (activeTab("performance")) { drawPerfCharts(); drawPerfRecordingCharts(); }
+        }
+
+        function perfDomainNow() {
+          if (perf.frozenEnd != null) return { start: perf.frozenEnd - perf.window, end: perf.frozenEnd };
+          return perfDomain(Date.now(), perf.offset, perf.window);
+        }
+
+        // Where the time axis ticks fall: a round step giving 4–8 lines in the window.
+        function perfTimeTicks(domain) {
+          const steps = [10, 30, 60, 120, 300, 600, 900];
+          const step = steps.find((candidate) => (domain.end - domain.start) / candidate <= 8) || 900;
+          const ticks = [];
+          for (let t = Math.ceil((domain.start - perf.offset) / step) * step + perf.offset; t <= domain.end; t += step) ticks.push(t);
+          return { ticks, step };
+        }
+
+        function perfClock(t, step) {
+          const date = new Date((t - perf.offset) * 1000);
+          const two = (n) => String(n).padStart(2, "0");
+          return two(date.getHours()) + ":" + two(date.getMinutes()) + (step < 60 ? ":" + two(date.getSeconds()) : "");
+        }
+
+        // The top of a chart's scale, from what is in the window.
+        function perfScaleMax(chart, samples) {
+          if (chart.max) return chart.max();
+          if (chart.stacked) return perfNiceMax(perfRobustMax(samples.map(PERF_PICK.energy), 1.5, 10));
+          const values = samples.map(chart.series[0].pick);
+          const real = values.filter((v) => v != null);
+          return perfNiceMax(real.length ? Math.max.apply(null, real) * 1.1 : 1);
+        }
+
+        function drawPerfCharts() {
+          if (perfChartsBox.hidden || perfLiveBody.hidden || !perfPanel.offsetParent) return;
+          const colors = perfColors();
+          const domain = perfDomainNow();
+          const samples = perfInWindow(perf.held.samples, domain);
+          const maxGap = perfMaxGap(perf.data && perf.data.intervalSeconds);
+          const timeTicks = perfTimeTicks(domain);
+          const marks = perf.held.marks.filter((mark) => mark.time >= domain.start && mark.time <= domain.end);
+          PERF_CHARTS.forEach((chart, index) => drawPerfChart(chart, { colors, domain, samples, maxGap, timeTicks, marks, first: index === 0, last: index === PERF_CHARTS.length - 1 }));
+        }
+
+        function drawPerfChart(chart, view) {
+          const { colors, domain, samples, maxGap, timeTicks, marks } = view;
+          // Live charts follow the pointer in `perf`; a recording's charts bring their own. `view.data`
+          // gives every series its own samples (A and B of a comparison) by the series' `data` name.
+          const hover = view.hover === undefined ? perf.hover : view.hover;
+          const seriesSamples = (series) => (view.data ? view.data[series.data] || [] : samples);
+          const canvas = chart.canvas;
+          const width = Math.max(canvas.clientWidth || canvas.parentElement.clientWidth, 120);
+          const height = PERF_PLOT_HEIGHT + PERF_PAD.top + (view.last ? PERF_AXIS_HEIGHT : 4);
+          const dpr = window.devicePixelRatio || 1;
+          if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+            canvas.width = Math.round(width * dpr);
+            canvas.height = Math.round(height * dpr);
+            canvas.style.height = height + "px";
+          }
+          const ctx = canvas.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, width, height);
+          const plot = { x0: PERF_PAD.left, x1: width - PERF_PAD.right, y0: PERF_PAD.top, y1: PERF_PAD.top + PERF_PLOT_HEIGHT };
+          const x = (t) => plot.x0 + ((t - domain.start) / (domain.end - domain.start)) * (plot.x1 - plot.x0);
+          const top = perfScaleMax(chart, view.scaleSamples || samples);
+          const y = (v) => plot.y1 - (Math.min(Math.max(v, chart.min), top) - chart.min) / (top - chart.min) * (plot.y1 - plot.y0);
+          ctx.font = "10px " + getComputedStyle(document.body).fontFamily;
+
+          // Grid and axes.
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = colors["--perf-grid"];
+          ctx.fillStyle = colors["--ink3"];
+          ctx.textBaseline = "middle";
+          ctx.textAlign = "right";
+          const yTicks = chart.ticks || [0, top / 2, top];
+          for (const tick of yTicks) {
+            const py = Math.round(y(tick)) + .5;
+            ctx.beginPath(); ctx.moveTo(plot.x0, py); ctx.lineTo(plot.x1, py); ctx.stroke();
+            ctx.fillText(chart.auto || chart.stacked ? perfAxisNumber(tick) : String(tick), plot.x0 - 5, py);
+          }
+          ctx.textAlign = "center";
+          ctx.textBaseline = "top";
+          for (const t of timeTicks.ticks) {
+            const px = Math.round(x(t)) + .5;
+            ctx.beginPath(); ctx.moveTo(px, plot.y0); ctx.lineTo(px, plot.y1); ctx.stroke();
+            if (view.last) ctx.fillText(timeTicks.label ? timeTicks.label(t) : perfClock(t, timeTicks.step), px, plot.y1 + 5);
+          }
+
+          ctx.save();
+          ctx.beginPath(); ctx.rect(plot.x0, plot.y0 - 1, plot.x1 - plot.x0, plot.y1 - plot.y0 + 2); ctx.clip();
+          if (chart.stacked) drawPerfStack(ctx, chart, samples, maxGap, colors, x, y, top);
+          else for (const series of chart.series) drawPerfLine(ctx, series, seriesSamples(series), maxGap, colors, x, y);
+          ctx.restore();
+
+          // Marks: a dashed line on every chart, the label on the first.
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          let lastLabelEnd = -Infinity;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "top";
+          for (const mark of marks) {
+            ctx.strokeStyle = colors[mark.color || "--perf-mark"];
+            ctx.fillStyle = colors[mark.color || "--perf-mark"];
+            const px = Math.round(x(mark.time)) + .5;
+            ctx.beginPath(); ctx.moveTo(px, plot.y0); ctx.lineTo(px, plot.y1); ctx.stroke();
+            if (view.first && px > lastLabelEnd) {
+              const label = String(mark.label || "");
+              ctx.setLineDash([]);
+              const width = ctx.measureText(label).width;
+              const roomLeft = px - 3 - Math.max(plot.x0, lastLabelEnd);
+              // A mark near the right edge — the newest, usually — says its name to the left of its line.
+              if (width > plot.x1 - px - 4 && width <= roomLeft) {
+                ctx.textAlign = "right";
+                ctx.fillText(label, px - 3, plot.y0 + 1);
+                ctx.textAlign = "left";
+                lastLabelEnd = px + 6;
+              } else {
+                const room = plot.x1 - px - 4;
+                let text = label;
+                while (text.length > 1 && ctx.measureText(text).width > room) text = text.slice(0, -1);
+                if (text.length < label.length && text.length > 1) text = text.slice(0, -1) + "…";
+                if (room > 14) { ctx.fillText(text, px + 3, plot.y0 + 1); lastLabelEnd = px + 3 + ctx.measureText(text).width + 6; }
+              }
+              ctx.setLineDash([3, 3]);
+            }
+          }
+          ctx.setLineDash([]);
+
+          // The crosshair, and a dot where each line has a value.
+          if (hover != null && hover >= domain.start && hover <= domain.end) {
+            const near = perfNearest(view.data ? seriesSamples(chart.series[0]) : samples, hover, maxGap);
+            const px = Math.round(x(near && !view.data ? near.time : hover)) + .5;
+            ctx.strokeStyle = colors["--ink3"];
+            ctx.beginPath(); ctx.moveTo(px, plot.y0); ctx.lineTo(px, plot.y1); ctx.stroke();
+            if (!chart.stacked) {
+              for (const series of chart.series) {
+                const at = view.data ? perfNearest(seriesSamples(series), hover, maxGap) : near;
+                const v = at ? series.pick(at) : null;
+                if (v == null) continue;
+                ctx.fillStyle = colors[series.color];
+                ctx.beginPath(); ctx.arc(px, y(v), 2.5, 0, Math.PI * 2); ctx.fill();
+              }
+            }
+          }
+          canvas.perfPlot = plot;
+          canvas.perfDomain = domain;
+          canvas.setAttribute("aria-label", view.label ? view.label(chart) : perfChartLabel(chart, samples));
+        }
+
+        function perfAxisNumber(value) {
+          if (value >= 100 || Number.isInteger(value)) return String(Math.round(value));
+          return value.toFixed(1);
+        }
+
+        function drawPerfLine(ctx, series, samples, maxGap, colors, x, y) {
+          ctx.strokeStyle = colors[series.color];
+          ctx.fillStyle = colors[series.color];
+          ctx.lineWidth = series.quiet ? 1 : 1.5;
+          ctx.globalAlpha = series.quiet ? .75 : 1;
+          ctx.lineJoin = "round";
+          ctx.setLineDash(series.dash ? [6, 4] : []);
+          for (const run of perfSegments(samples, series.pick, maxGap)) {
+            if (run.length === 1) { ctx.beginPath(); ctx.arc(x(run[0].t), y(run[0].v), 1.5, 0, Math.PI * 2); ctx.fill(); continue; }
+            ctx.beginPath();
+            run.forEach((point, i) => (i ? ctx.lineTo(x(point.t), y(point.v)) : ctx.moveTo(x(point.t), y(point.v))));
+            ctx.stroke();
+          }
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+        }
+
+        // Layers on top of each other, per run without a hole; what goes past the scale is cut,
+        // and a short tick at the top says so.
+        function drawPerfStack(ctx, chart, samples, maxGap, colors, x, y, top) {
+          for (const run of perfSegments(samples, PERF_PICK.energy, maxGap)) {
+            const below = run.map(() => 0);
+            for (const series of chart.series) {
+              const upper = run.map((point, i) => below[i] + (series.pick(point.sample) || 0));
+              ctx.fillStyle = colors[series.color];
+              ctx.globalAlpha = .88;
+              if (run.length === 1) {
+                const px = x(run[0].t);
+                ctx.fillRect(px - 1, y(upper[0]), 2, y(below[0]) - y(upper[0]));
+              } else {
+                ctx.beginPath();
+                run.forEach((point, i) => (i ? ctx.lineTo(x(point.t), y(upper[i])) : ctx.moveTo(x(point.t), y(upper[i]))));
+                for (let i = run.length - 1; i >= 0; i--) ctx.lineTo(x(run[i].t), y(below[i]));
+                ctx.closePath();
+                ctx.fill();
+              }
+              ctx.globalAlpha = 1;
+              for (let i = 0; i < run.length; i++) below[i] = upper[i];
+            }
+            ctx.strokeStyle = colors["--ink2"];
+            ctx.lineWidth = 1;
+            for (const point of run) {
+              if (point.v > top) { ctx.beginPath(); ctx.moveTo(x(point.t), y(top)); ctx.lineTo(x(point.t), y(top) + 4); ctx.stroke(); }
+            }
+          }
+        }
+
+        function perfChartLabel(chart, samples) {
+          const seconds = perf.window / 60;
+          const last = samples.length ? samples[samples.length - 1] : null;
+          const latest = last ? chart.series.map((s) => (chart.stacked ? null : s.pick(last) == null ? null : s.name + " " + s.fmt(s.pick(last)))).filter(Boolean).join(", ") : "";
+          const total = chart.stacked && last && PERF_PICK.energy(last) != null ? "total " + fixed(PERF_PICK.energy(last), 1) : "";
+          return chart.what + ", the last " + seconds + " minutes." + (latest || total ? " Latest: " + (latest || total) + "." : " No data yet.");
+        }
+
+        // ---- The text around the charts ----
+
+        // Every field, always: a value that is missing reads "–", so the line keeps its shape as the pointer
+        // moves over the charts — a line that grew and shrank moved the charts under the pointer.
+        function perfReadoutHTML(sample, label, when) {
+          const part = (name, text) => "<span>" + name + " <b>" + escapeHTML(text == null ? "–" : text) + "</b></span>";
+          if (!sample) {
+            return "<span>" + escapeHTML(label) + " <b>" + escapeHTML(when != null ? when : "–") + "</b></span>" +
+              ["fps", "GPU", "CPU", "energy", "memory"].map((name) => part(name, null)).join("");
+          }
+          const energy = perfEnergy(sample);
+          const energyText = energy.total == null ? null : fixed(energy.total, 1) +
+            " (cpu " + fixed(energy.cpu, 1) + ", gpu " + fixed(energy.gpu, 1) + ", display " + fixed(energy.display, 1) + ", net " + fixed(energy.networking, 1) + ", other " + fixed(energy.other, 1) + ")";
+          const fps = PERF_PICK.fps(sample), gpu = PERF_PICK.gpu(sample), renderer = PERF_PICK.gpuRenderer(sample);
+          return "<span>" + escapeHTML(label) + " <b>" + escapeHTML(when != null ? when : perfClock(sample.time, 1)) + "</b></span>" +
+            part("fps", fps == null ? null : fixed(fps, 0)) +
+            part("GPU", gpu == null ? null : fixed(gpu, 0) + "%" + (renderer == null ? "" : " (renderer " + fixed(renderer, 0) + "%)")) +
+            part("CPU", PERF_PICK.cpuDevice(sample) == null ? null : fixed(PERF_PICK.cpuDevice(sample), 0) + "%" + (PERF_PICK.cpuApp(sample) == null ? "" : " (app " + fixed(PERF_PICK.cpuApp(sample), 1) + "%)")) +
+            part("energy", energyText) +
+            part("memory", PERF_PICK.memory(sample) == null ? null : fixed(PERF_PICK.memory(sample), 0) + " MB");
+        }
+
+        function renderPerfReadout() {
+          const domain = perfDomainNow();
+          const samples = perfInWindow(perf.held.samples, domain);
+          const maxGap = perfMaxGap(perf.data && perf.data.intervalSeconds);
+          if (perf.hover != null) perfReadout.innerHTML = perfReadoutHTML(perfNearest(samples, perf.hover, maxGap), "At", perfClock(perf.hover, 1));
+          else perfReadout.innerHTML = perfReadoutHTML(samples.length ? samples[samples.length - 1] : null, "Latest");
+          holdPerfReadoutHeight();
+        }
+
+        // A readout only grows while the panel keeps its width: numbers of another length wrap it otherwise.
+        function holdPerfReadoutHeight(node) {
+          node = node || perfReadout;
+          const width = node.clientWidth;
+          if (!width) return;
+          if (String(width) !== node.dataset.heldWidth) { node.dataset.heldWidth = String(width); node.style.minHeight = ""; }
+          const height = node.offsetHeight;
+          if (height > (parseFloat(node.style.minHeight) || 0)) node.style.minHeight = height + "px";
+        }
+
+        function perfSummaryHTML(samples) {
+          const summary = perfSummary(samples);
+          const rows = [["Frames per second", "fps", 0], ["GPU %", "gpu", 0], ["Device CPU %", "cpuDevice", 0], ["App CPU %", "cpuApp", 1], ["App energy impact", "energy", 1]];
+          return '<table class="perf-summary"><caption>Visible window</caption><thead><tr><th scope="col">Metric</th><th scope="col">avg</th><th scope="col">p95</th><th scope="col">max</th></tr></thead><tbody>' +
+            rows.map(([label, key, digits]) => {
+              const row = summary[key];
+              return "<tr><th scope=\"row\">" + escapeHTML(label) + "</th>" + (row ? [row.avg, row.p95, row.max].map((v) => "<td>" + fixed(v, digits) + "</td>").join("") : '<td colspan="3" class="muted">no data</td>') + "</tr>";
+            }).join("") + "</tbody></table>";
+        }
+
+        function perfProcessesHTML(sample) {
+          if (!sample) return "";
+          const rows = [];
+          const cell = (v, digits) => "<td>" + fixed(v, digits) + "</td>";
+          if (sample.app) {
+            const a = sample.app;
+            rows.push('<tr class="own"><td translate="no">' + escapeHTML(a.name || a.bundleId || "App") + '</td><td>' + escapeHTML(a.pid == null ? "–" : a.pid) + "</td>" + cell(a.cpu, 1) + cell(a.memory == null ? null : a.memory / 1048576, 0) + cell(a.power, 1) + "</tr>");
+          }
+          for (const p of sample.processes || []) {
+            const own = PERF_OWN_COST[p.name];
+            const tag = own ? '<span class="tag" title="' + escapeHTML(own[1]) + '">' + escapeHTML(own[0]) + "</span>" : "";
+            rows.push('<tr><td translate="no">' + escapeHTML(p.name || "?") + tag + "</td><td>" + escapeHTML(p.pid == null ? "–" : p.pid) + "</td>" + cell(p.cpu, 1) + cell(p.memory == null ? null : p.memory / 1048576, 0) + cell(p.power, 1) + "</tr>");
+          }
+          if (!rows.length) return "";
+          return '<table class="perf-procs"><caption>Busiest processes</caption><thead><tr><th scope="col">Process</th><th scope="col">pid</th><th scope="col" title="Percent of one core">CPU %</th><th scope="col" title="Memory footprint">MB</th><th scope="col" title="The device&rsquo;s power score for the process, in its own relative units">Power</th></tr></thead><tbody>' + rows.join("") + "</tbody></table>";
+        }
+
+        function renderPerformance() {
+          const data = perf.data;
+          const supported = !data || data.supported !== false;
+          const hasSamples = perf.held.samples.length > 0;
+          perfStatus.textContent = perfIsLive() ? perfRecordingStatus(perf.recording, perfStatusText(data))
+            : perf.recording ? "Recording “" + perf.recording.name + "”" : "Saved recordings";
+          perfStatus.title = perfStatus.textContent;
+          for (const control of [perfExport, perfClear]) control.disabled = !supported;
+          perfExport.disabled = !supported || !hasSamples;
+          perfWindowControl.sync();
+
+          perfBanners.innerHTML = "";
+          if (supported && data && data.device && data.device.transport === "wired") {
+            perfBanners.append(el("div", { class: "callout warn", html: icon("warn") + "<div>Connected by cable: the device charges, and charging heats it — measure heat over Wi‑Fi.</div>" }));
+          }
+          renderPerfSampling();
+          if (supported && perf.picturePaused) {
+            perfBanners.append(el("div", { class: "callout course", html: icon("pause") + "<div>Picture paused: the device does not capture or encode its screen, so the charts show it without the viewer's video. Every viewer keeps the last frame; touches still reach the device.</div>" }));
+          }
+          renderPerfPicture();
+          renderPerfRecordControls();
+          if (supported && data && data.state === "unavailable" && data.message && !hasSamples) perfStatus.classList.add("err"); else perfStatus.classList.remove("err");
+
+          perfEmpty.hidden = true;
+          if (!supported) {
+            perfEmpty.hidden = false;
+            perfEmpty.innerHTML = "<b>Performance reads a physical device</b>" + escapeHTML(data.message || "Stream an iPhone or iPad to see its frame rate, GPU, CPU and the app's energy impact over time.");
+          } else if (!hasSamples) {
+            perfEmpty.hidden = false;
+            const paused = !!data && !data.sampling && !data.recording && (data.state === "idle" || !data.state);
+            const waiting = !data || data.state === "starting" || data.state === "running" || data.state === "retrying";
+            perfEmpty.innerHTML = paused ? "<b>Sampling is paused</b>Press Start to read the device once a second — until you pause it, this tab open or not."
+              : waiting ? "<b>Waiting for the first sample…</b>" + escapeHTML(data && data.state === "retrying" && data.message ? data.message : "The device is read once a second.")
+              : "<b>No samples</b>" + escapeHTML(data.message || "The device's performance cannot be read.");
+          }
+          const show = supported && hasSamples;
+          perfChartsBox.hidden = !show;
+          perfWindowRow.hidden = !show;
+          perfNote.hidden = !show;
+          perfReadout.hidden = !show;
+          if (!show) { perfSummaryBox.innerHTML = ""; perfProcessesBox.innerHTML = ""; return; }
+
+          const domain = perfDomainNow();
+          const windowed = perfInWindow(perf.held.samples, domain);
+          perfSummaryBox.innerHTML = perfSummaryHTML(windowed);
+          const newest = perf.held.samples[perf.held.samples.length - 1];
+          perfProcessesBox.innerHTML = perfProcessesHTML(newest);
+          renderPerfReadout();
+          drawPerfCharts();
+        }
+
+        // ---- Hover and keys ----
+
+        function perfTimeAt(canvas, event) {
+          const plot = canvas.perfPlot, domain = canvas.perfDomain;
+          if (!plot || !domain) return null;
+          const rect = canvas.getBoundingClientRect();
+          const px = event.clientX - rect.left;
+          if (px < plot.x0 || px > plot.x1) return null;
+          return domain.start + ((px - plot.x0) / (plot.x1 - plot.x0)) * (domain.end - domain.start);
+        }
+
+        function perfHoverTo(t, frozenEnd) {
+          perf.hover = t;
+          perf.frozenEnd = t == null ? null : frozenEnd;
+          renderPerfReadout();
+          drawPerfCharts();
+        }
+
+        // The charts share one time axis: the pointer anywhere over them — a chart, or a title between two —
+        // points at a time; only leaving them all lets it go.
+        perfChartsBox.addEventListener("pointermove", (event) => {
+          const canvas = (PERF_CHARTS.find((chart) => chart.canvas.perfPlot) || PERF_CHARTS[0]).canvas;
+          const t = perfTimeAt(canvas, event);
+          if (t == null && perf.hover == null) return;
+          perfHoverTo(t, t == null ? null : perf.frozenEnd != null ? perf.frozenEnd : perfDomainNow().end);
+        });
+        perfChartsBox.addEventListener("pointerleave", () => perfHoverTo(null, null));
+
+        // ---- Marks, set and deleted on the charts themselves ----
+
+        // A click on a chart marks that moment — named in place; a click on a mark offers to delete it.
+        const perfMarkPop = el("div", { class: "perf-mark-pop", role: "dialog", "aria-label": "Mark", hidden: true });
+        perfChartsBox.append(perfMarkPop);
+        const PERF_MARK_REACH = 6;
+
+        // The mark whose line is within reach of `px` on a chart drawn over `canvas`, nearest first.
+        function perfMarkAt(canvas, px) {
+          const plot = canvas.perfPlot, domain = canvas.perfDomain;
+          if (!plot || !domain) return null;
+          const x = (t) => plot.x0 + ((t - domain.start) / (domain.end - domain.start)) * (plot.x1 - plot.x0);
+          let best = null;
+          for (const mark of perf.held.marks) {
+            if (mark.time < domain.start || mark.time > domain.end) continue;
+            const distance = Math.abs(x(mark.time) - px);
+            if (distance <= PERF_MARK_REACH && (!best || distance < best.distance)) best = { mark, distance };
+          }
+          return best && best.mark;
+        }
+
+        function closePerfMarkPop(refocus) {
+          if (perfMarkPop.hidden) return;
+          perfMarkPop.hidden = true;
+          perfMarkPop.innerHTML = "";
+          if (refocus && perfMarkPop.opener && perfMarkPop.opener.focus) perfMarkPop.opener.focus();
+        }
+
+        function placePerfMarkPop(clientX, clientY) {
+          const box = perfChartsBox.getBoundingClientRect();
+          perfMarkPop.hidden = false;
+          const width = perfMarkPop.offsetWidth, height = perfMarkPop.offsetHeight;
+          perfMarkPop.style.left = Math.max(0, Math.min(clientX - box.left + 8, box.width - width)) + "px";
+          perfMarkPop.style.top = Math.max(0, Math.min(clientY - box.top + 8, box.height - height)) + "px";
+        }
+
+        function openPerfNewMark(t, clientX, clientY, opener) {
+          const input = el("input", { type: "text", maxlength: "60", "aria-label": "Mark name", autocomplete: "off", spellcheck: "false",
+            value: perfDefaultMarkLabel(perf.held.marks) });
+          const form = el("form", { class: "perf-mark-pop-form" }, input,
+            el("button", { class: "btn btn-sm btn-primary", type: "submit", text: "Add" }),
+            el("button", { class: "tb-btn", type: "button", "aria-label": "Cancel", html: icon("close"), onclick: () => closePerfMarkPop(true) }));
+          perfMarkPop.innerHTML = "";
+          perfMarkPop.append(el("div", { class: "perf-mark-pop-head", text: "Mark at " + perfClock(t, 1) }), form);
+          perfMarkPop.opener = opener;
+          placePerfMarkPop(clientX, clientY);
+          input.focus();
+          input.select();
+          form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const label = input.value.trim() || perfDefaultMarkLabel(perf.held.marks);
+            const epoch = perf.epoch;
+            closePerfMarkPop(true);
+            try {
+              const answer = await apiJSON("api/v1/performance/marks", { method: "POST", body: JSON.stringify({ label, time: t }), headers: { "X-SimTool-Source": "viewer" } });
+              if (epoch !== perf.epoch || !answer.mark) return;
+              perf.held = { ...perf.held, marks: perf.held.marks.filter((mark) => mark.id !== answer.mark.id).concat(answer.mark).sort((a, b) => a.time - b.time) };
+              renderPerformance();
+            } catch (error) { fail("Could not add the mark", error); }
+          });
+        }
+
+        function openPerfMarkActions(mark, clientX, clientY, opener) {
+          const remove = el("button", { class: "btn btn-sm btn-danger", type: "button", html: icon("trash") + "Delete" });
+          perfMarkPop.innerHTML = "";
+          perfMarkPop.append(
+            el("div", { class: "perf-mark-pop-head" }, el("b", { text: mark.label }), el("span", { text: " · " + perfClock(mark.time, 1) })),
+            el("div", { class: "perf-mark-pop-form" }, remove,
+              el("button", { class: "tb-btn", type: "button", "aria-label": "Close", html: icon("close"), onclick: () => closePerfMarkPop(true) })));
+          perfMarkPop.opener = opener;
+          placePerfMarkPop(clientX, clientY);
+          remove.focus();
+          remove.addEventListener("click", async () => {
+            const epoch = perf.epoch;
+            closePerfMarkPop(true);
+            try {
+              await apiJSON("api/v1/performance/marks/" + encodeURIComponent(mark.id), { method: "DELETE", headers: { "X-SimTool-Source": "viewer" } });
+              if (epoch !== perf.epoch) return;
+              perf.held = { ...perf.held, marks: perf.held.marks.filter((held) => held.id !== mark.id) };
+              renderPerformance();
+            } catch (error) { fail("Could not delete the mark", error); }
+          });
+        }
+
+        perfChartsBox.addEventListener("click", (event) => {
+          const canvas = event.target.closest && event.target.closest(".perf-canvas");
+          if (!canvas || !perfChartsBox.contains(canvas)) return;
+          const rect = canvas.getBoundingClientRect();
+          const mark = perfMarkAt(canvas, event.clientX - rect.left);
+          if (mark) { openPerfMarkActions(mark, event.clientX, event.clientY, canvas); return; }
+          const t = perfTimeAt(canvas, event);
+          if (t != null) openPerfNewMark(t, event.clientX, event.clientY, canvas);
+        });
+
+        // Over a mark the pointer says it can be clicked.
+        perfChartsBox.addEventListener("pointermove", (event) => {
+          const canvas = event.target.closest && event.target.closest(".perf-canvas");
+          if (!canvas) return;
+          canvas.style.cursor = perfMarkAt(canvas, event.clientX - canvas.getBoundingClientRect().left) ? "pointer" : "";
+        });
+
+        perfMarkPop.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); closePerfMarkPop(true); } });
+        document.addEventListener("mousedown", (event) => {
+          if (!perfMarkPop.hidden && !perfMarkPop.contains(event.target) && !(event.target.closest && event.target.closest("#panel-performance .perf-canvas"))) closePerfMarkPop(false);
+        });
+
+        for (const chart of PERF_CHARTS) {
+          chart.canvas.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") { perfHoverTo(null, null); return; }
+            if (event.key === "Enter") {
+              event.preventDefault();
+              const domain = perfDomainNow();
+              const samples = perfInWindow(perf.held.samples, domain);
+              const t = perf.hover != null ? perf.hover : samples.length ? samples[samples.length - 1].time : null;
+              if (t == null || !chart.canvas.perfPlot) return;
+              const rect = chart.canvas.getBoundingClientRect(), plot = chart.canvas.perfPlot, d = chart.canvas.perfDomain;
+              const px = plot.x0 + ((t - d.start) / (d.end - d.start)) * (plot.x1 - plot.x0);
+              const mark = perfMarkAt(chart.canvas, px);
+              if (mark) openPerfMarkActions(mark, rect.left + px, rect.top + 12, chart.canvas);
+              else openPerfNewMark(t, rect.left + px, rect.top + 12, chart.canvas);
+              return;
+            }
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            const domain = perfDomainNow();
+            const samples = perfInWindow(perf.held.samples, domain);
+            if (!samples.length) return;
+            let index = samples.length - 1;
+            if (perf.hover != null) {
+              const near = perfNearest(samples, perf.hover, Infinity);
+              index = Math.min(samples.length - 1, Math.max(0, samples.indexOf(near) + (event.key === "ArrowRight" ? 1 : -1)));
+            }
+            perfHoverTo(samples[index].time, perf.frozenEnd != null ? perf.frozenEnd : domain.end);
+          });
+          chart.canvas.addEventListener("blur", () => { if (perf.hover != null && !chart.canvas.matches(":hover")) perfHoverTo(null, null); });
+        }
+
+        if (typeof ResizeObserver === "function") new ResizeObserver(() => drawPerfCharts()).observe(perfChartsBox);
+
+        // recordings.js, loaded next, draws the first picture: it adds the controls this file's render reads.
         """#
 
     static let jsProcessesJs = #"""
@@ -7876,6 +9437,588 @@ enum WebViewerAssets {
           event.preventDefault();
           focusable[next].focus();
         });
+        """#
+
+    static let jsRecordingsJs = #"""
+        // Performance recordings: a snapshot of the device's performance, saved by the server in
+        // the project, and two of them compared later — a screen with an effect on and off.
+        // The Live view (performance.js) records; the Recordings view lists, opens and compares.
+        // Nothing here polls: the list is fetched when the view opens and after a save or a delete.
+
+        const PERF_SOURCE = { "X-SimTool-Source": "viewer" };
+        const PERF_RECORDINGS_URL = "api/v1/performance/recordings";
+
+        const perfRec = {
+          view: stored("perf.view", "live") === "recordings" ? "recordings" : "live",
+          mode: "list",          // list | open | compare
+          list: null,            // the recordings, newest first; null before the first answer
+          error: "",
+          picked: [],            // ids picked for comparison, oldest pick first
+          openId: null,
+          openData: null,        // { rec, samples, marks, span } — samples on the recording's own time axis
+          cmp: null,             // { a, b } of the same shape
+          swapped: false,
+          loading: false,        // a recording is on its way
+          busy: false,           // a record or a stop is on its way
+          hover: null,           // seconds since the recording's start that a pointer or the arrows point at
+          token: 0               // a newer open or compare drops the answer of an older
+        };
+
+        function perfIsLive() {
+          return perfRec.view === "live";
+        }
+
+        // ---- The toolbar: Live | Recordings, Record / Stop ----
+
+        const perfViewControl = segmented("Performance view", [["live", "Live"], ["recordings", "Recordings"]], () => perfRec.view, (value) => setPerfView(value));
+        const perfRecordButton = el("button", { class: "btn btn-sm", type: "button" });
+        const perfRecordInput = el("input", { type: "text", maxlength: "60", "aria-label": "Recording name", autocomplete: "off", spellcheck: "false" });
+        const perfRecordForm = el("form", { class: "perf-mark-form", hidden: true }, perfRecordInput,
+          el("button", { class: "btn btn-sm btn-primary", type: "submit", text: "Start" }),
+          el("button", { class: "tb-btn", type: "button", "aria-label": "Cancel the recording", html: icon("close"), onclick: () => closePerfRecordForm(true) }));
+        perfToolTop.append(perfViewControl, perfRecordButton, perfRecordForm);
+
+        function perfRecordingElapsed() {
+          return perf.recording ? Date.now() / 1000 + perf.offset - perf.recording.startedAt : 0;
+        }
+
+        function renderPerfRecordControls() {
+          const physical = (!perf.data || perf.data.supported !== false) && deviceInfo.physical;
+          const recording = perf.recording;
+          if (recording && !perfRecordForm.hidden) closePerfRecordForm(false);
+          perfRecordButton.hidden = !physical || !perfRecordForm.hidden;
+          perfRecordButton.disabled = perfRec.busy;
+          perfRecordButton.classList.toggle("btn-danger", !!recording);
+          if (recording) {
+            perfRecordButton.innerHTML = '<i class="perf-rec-dot"></i>Stop · <span class="perf-rec-time">' + perfElapsed(perfRecordingElapsed()) + "</span>";
+            perfRecordButton.dataset.tip = "Stop and save “" + recording.name + "”";
+            perfRecordButton.setAttribute("aria-label", "Stop recording “" + recording.name + "”");
+          } else {
+            perfRecordButton.innerHTML = icon("record") + "Record";
+            perfRecordButton.dataset.tip = "Record the device's performance until you stop, to compare it with another recording later";
+            perfRecordButton.removeAttribute("aria-label");
+          }
+        }
+
+        setInterval(() => {
+          const time = perf.recording && !document.hidden ? perfRecordButton.querySelector(".perf-rec-time") : null;
+          if (time) time.textContent = perfElapsed(perfRecordingElapsed());
+        }, 1000);
+
+        function openPerfRecordForm() {
+          perfRecordInput.value = perfRecordingName(perfRec.list);
+          perfRecordForm.hidden = false;
+          renderPerfRecordControls();
+          perfRecordInput.focus();
+          perfRecordInput.select();
+          if (!perfRec.list) loadPerfRecordings();
+        }
+
+        function closePerfRecordForm(refocus) {
+          perfRecordForm.hidden = true;
+          renderPerfRecordControls();
+          if (refocus) perfRecordButton.focus();
+        }
+
+        perfRecordButton.addEventListener("click", () => (perf.recording ? stopPerfRecording() : openPerfRecordForm()));
+        perfRecordInput.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); closePerfRecordForm(true); } });
+        perfRecordForm.addEventListener("submit", (event) => {
+          event.preventDefault();
+          const name = perfRecordInput.value.trim() || perfRecordingName(perfRec.list);
+          closePerfRecordForm(true);
+          startPerfRecording(name);
+        });
+
+        async function startPerfRecording(name) {
+          if (perfRec.busy) return;
+          perfRec.busy = true;
+          renderPerfRecordControls();
+          try {
+            const answer = await apiJSON("api/v1/performance/recording", { method: "POST", body: JSON.stringify({ name }), headers: PERF_SOURCE });
+            perf.recording = answer.recording || null;
+            if (perf.recording) toast("Recording “" + perf.recording.name + "”", { icon: "record" });
+          } catch (error) {
+            fail("Could not start the recording", error);
+            if (perfIsLive()) poller.poke("performance");
+          } finally {
+            perfRec.busy = false;
+            renderPerformance();
+          }
+        }
+
+        async function stopPerfRecording() {
+          if (perfRec.busy) return;
+          perfRec.busy = true;
+          renderPerfRecordControls();
+          try {
+            const answer = await apiJSON("api/v1/performance/recording/stop", { method: "POST", headers: PERF_SOURCE });
+            perf.recording = null;
+            const saved = answer.recording;
+            if (saved) {
+              perfRec.list = [saved].concat((perfRec.list || []).filter((other) => other.id !== saved.id));
+              toast("Saved “" + saved.name + "”", { icon: "download" });
+            }
+            loadPerfRecordings();
+          } catch (error) {
+            fail("Could not stop the recording", error);
+            if (perfIsLive()) poller.poke("performance");
+          } finally {
+            perfRec.busy = false;
+            renderPerformance();
+          }
+        }
+
+        // ---- Which view is shown ----
+
+        function setPerfView(view) {
+          perfRec.view = view === "recordings" ? "recordings" : "live";
+          store("perf.view", perfRec.view);
+          perf.hover = null;
+          perf.frozenEnd = null;
+          perfRec.hover = null;
+          applyPerfView();
+          renderPerformance();
+          perfShowTab();
+        }
+
+        function applyPerfView() {
+          const live = perfIsLive();
+          perfLiveBody.hidden = !live;
+          perfRecBody.hidden = live;
+          perfLiveControls.hidden = !live;
+          perfViewControl.sync();
+        }
+
+        // The tab came into view: Live reads the device, Recordings read the project's list.
+        function perfShowTab() {
+          if (perfIsLive()) { poller.poke("performance"); return; }
+          renderPerfRecordings();
+          loadPerfRecordings();
+        }
+
+        function perfHideTab() {
+          perfRec.hover = null;
+        }
+
+        // ---- The list ----
+
+        async function loadPerfRecordings() {
+          try {
+            const answer = await apiJSON(PERF_RECORDINGS_URL);
+            perfRec.list = Array.isArray(answer.recordings) ? answer.recordings : [];
+            perfRec.error = "";
+            const ids = new Set(perfRec.list.map((recording) => recording.id));
+            perfRec.picked = perfRec.picked.filter((id) => ids.has(id));
+            if (perfRec.mode === "open" && !ids.has(perfRec.openId)) perfRec.mode = "list";
+            if (perfRec.mode === "compare" && !(perfRec.cmp && ids.has(perfRec.cmp.a.rec.id) && ids.has(perfRec.cmp.b.rec.id))) perfRec.mode = "list";
+          } catch (error) {
+            perfRec.error = error && error.message ? error.message : String(error);
+          }
+          renderPerfRecordings();
+        }
+
+        const perfRecBar = el("div", { class: "perf-rec-bar" });
+        const perfRecItems = el("div", { class: "perf-rec-items", role: "list", "aria-label": "Recordings" });
+        const perfRecListBox = el("div", { class: "perf-rec-listbox" }, perfRecBar, perfRecItems);
+
+        const perfRecHead = el("div", { class: "perf-rec-head" });
+        const perfRecNotes = el("div", { class: "perf-rec-notes" });
+        const perfRecTables = el("div", { class: "perf-rec-tables" });
+        const perfRecReadout = el("div", { class: "perf-readout", "aria-live": "off" });
+        const perfRecChartsOpen = el("div", { class: "perf-charts" });
+        const perfRecChartsCmp = el("div", { class: "perf-charts" });
+        const perfRecDetail = el("div", { class: "perf-rec-detail", hidden: true }, perfRecHead, perfRecNotes, perfRecTables, perfRecReadout, perfRecChartsOpen, perfRecChartsCmp);
+        const perfRecBody = el("div", { class: "perf-body perf-rec-body", hidden: true }, perfRecListBox, perfRecDetail);
+        perfPanel.append(perfRecBody);
+
+        function perfStat(recording, key, stat) {
+          const stats = recording.summary && recording.summary[key];
+          return stats ? perfNumber(stats[stat]) : null;
+        }
+
+        function perfRecordingBadges(recording) {
+          const badges = [];
+          if (recording.device && recording.device.transport === "wired") badges.push(["cable", "Recorded over cable: the device was charging"]);
+          if (recording.picturePaused) badges.push(["picture off", "The device's picture was paused while recording"]);
+          return badges.map(([text, title]) => '<span class="perf-rec-badge" title="' + escapeHTML(title) + '">' + text + "</span>").join("");
+        }
+
+        function perfRecordingDevice(recording) {
+          const device = recording.device || {};
+          return [device.name || device.model, device.osVersion].filter(Boolean).join(" · ");
+        }
+
+        function perfRecordingRowHTML(recording) {
+          const id = escapeHTML(recording.id);
+          const name = escapeHTML(recording.name || recording.id);
+          const meta = [formatDayTime(recording.startedAt * 1000), perfElapsed(perfRecordingSeconds(recording))];
+          const device = perfRecordingDevice(recording);
+          const number = (label, key, digits, suffix) => {
+            const value = perfStat(recording, key, "avg");
+            return value == null ? "" : "<span>" + label + " <b>" + fixed(value, digits) + (suffix || "") + "</b></span>";
+          };
+          const button = (act, text, label) => '<button type="button" class="btn btn-sm' + (act === "delete" ? " btn-danger" : "") + '" data-act="' + act + '" data-id="' + id + '" aria-label="' + escapeHTML(label + " “" + (recording.name || recording.id) + "”") + '">' + text + "</button>";
+          return '<div class="perf-rec-row" role="listitem" data-id="' + id + '">' +
+            '<input type="checkbox" class="perf-rec-pick" data-act="pick" data-id="' + id + '" aria-label="Compare “' + name + '”">' +
+            '<div class="perf-rec-main"><b class="perf-rec-name">' + name + "</b>" +
+            '<div class="perf-rec-meta">' + escapeHTML(meta.join(" · ")) + (device ? " · " + escapeHTML(device) : "") + (recording.app ? ' · <span translate="no">' + escapeHTML(recording.app) + "</span>" : "") + " " + perfRecordingBadges(recording) + "</div></div>" +
+            '<div class="perf-rec-nums">' + number("fps", "fps", 0) + number("GPU", "gpu", 0, "%") + number("CPU", "cpu", 0, "%") + number("energy", "appEnergy", 1) + "</div>" +
+            '<div class="perf-rec-actions">' + button("open", "Open", "Open") + button("download", "Download JSON", "Download JSON of") + button("delete", "Delete", "Delete") + "</div></div>";
+        }
+
+        function renderPerfRecordings() {
+          const list = perfRec.mode === "list";
+          perfRecListBox.hidden = !list;
+          perfRecDetail.hidden = list;
+          if (list) renderPerfRecList(); else renderPerfRecDetail();
+        }
+
+        function renderPerfRecList() {
+          if (perfRec.list == null) {
+            perfRecBar.innerHTML = "";
+            perfRecItems.innerHTML = perfRec.error
+              ? '<div class="callout err">' + icon("warn") + "<div>Could not load the recordings: " + escapeHTML(perfRec.error) + ' <button type="button" class="btn btn-sm" data-act="reload">Retry</button></div></div>'
+              : '<p class="muted small">Loading the recordings…</p>';
+            return;
+          }
+          if (!perfRec.list.length) {
+            perfRecBar.innerHTML = "";
+            perfRecItems.innerHTML = '<div class="empty">No recordings yet — Record on the Live view while the device runs what you want to measure.</div>';
+            return;
+          }
+          perfRecItems.innerHTML = (perfRec.error ? '<div class="callout err">' + icon("warn") + "<div>Could not refresh the list: " + escapeHTML(perfRec.error) + "</div></div>" : "") + perfRec.list.map(perfRecordingRowHTML).join("");
+          syncPerfPicks();
+        }
+
+        // Ticks and the compare bar follow the picks in place, so a checkbox keeps its focus.
+        function syncPerfPicks() {
+          for (const box of perfRecItems.querySelectorAll(".perf-rec-pick")) box.checked = perfRec.picked.includes(box.dataset.id);
+          const byId = (id) => (perfRec.list || []).find((recording) => recording.id === id);
+          const count = perfRec.picked.length;
+          if (!perfRec.list || !perfRec.list.length) { perfRecBar.innerHTML = ""; return; }
+          if (count === 2) {
+            const [a, b] = perfCompareOrder(byId(perfRec.picked[0]), byId(perfRec.picked[1]));
+            perfRecBar.innerHTML = '<button type="button" class="btn btn-sm btn-primary" data-act="compare">Compare</button><span class="muted small">A <b>' + escapeHTML(a.name) + "</b> (older) with B <b>" + escapeHTML(b.name) + "</b> (newer)</span>";
+          } else {
+            perfRecBar.innerHTML = '<span class="muted small">' + (count === 1 ? "Pick one more recording to compare it with." : "Tick two recordings to compare them.") + "</span>";
+          }
+        }
+
+        perfRecBody.addEventListener("change", (event) => {
+          const box = event.target.closest && event.target.closest('[data-act="pick"]');
+          if (!box) return;
+          perfRec.picked = perfPickTwo(perfRec.picked, box.dataset.id);
+          syncPerfPicks();
+        });
+
+        perfRecBody.addEventListener("click", (event) => {
+          const target = event.target.closest && event.target.closest("[data-act]");
+          if (!target || target.dataset.act === "pick") return;
+          const id = target.dataset.id;
+          switch (target.dataset.act) {
+            case "open": openPerfRecording(id); break;
+            case "download": downloadPerfRecording(id); break;
+            case "delete": deletePerfRecording(id); break;
+            case "compare": comparePerfRecordings(); break;
+            case "swap": perfRec.swapped = !perfRec.swapped; perfRec.hover = null; renderPerfRecDetail(); break;
+            case "reload": loadPerfRecordings(); break;
+            case "back": perfRec.mode = "list"; perfRec.hover = null; renderPerfRecordings(); break;
+          }
+        });
+
+        // ---- Open, download, delete ----
+
+        const perfFullCache = new Map();
+
+        async function perfFullRecording(id) {
+          if (perfFullCache.has(id)) return perfFullCache.get(id);
+          const rec = await apiJSON(PERF_RECORDINGS_URL + "/" + encodeURIComponent(id));
+          perfFullCache.set(id, rec);
+          return rec;
+        }
+
+        // A recording ready to draw: samples and marks on its own clock, which begins at its start.
+        function perfRecordingData(rec) {
+          const samples = perfRelativeSamples(rec.samples, rec.startedAt);
+          const last = samples.length ? samples[samples.length - 1].time : 0;
+          return { rec, samples, marks: perfRelativeMarks(rec.marks, rec.startedAt), span: Math.max(perfRecordingSeconds(rec), last, 1) };
+        }
+
+        async function openPerfRecording(id) {
+          const token = ++perfRec.token;
+          perfRec.mode = "open";
+          perfRec.openId = id;
+          perfRec.openData = null;
+          perfRec.loading = true;
+          perfRec.hover = null;
+          renderPerfRecordings();
+          try {
+            const rec = await perfFullRecording(id);
+            if (token !== perfRec.token) return;
+            perfRec.openData = perfRecordingData(rec);
+          } catch (error) {
+            if (token !== perfRec.token) return;
+            fail("Could not open the recording", error);
+            perfRec.mode = "list";
+          }
+          perfRec.loading = false;
+          renderPerfRecordings();
+        }
+
+        async function comparePerfRecordings() {
+          if (perfRec.picked.length !== 2) return;
+          const token = ++perfRec.token;
+          const ids = perfRec.picked.slice();
+          perfRec.mode = "compare";
+          perfRec.cmp = null;
+          perfRec.swapped = false;
+          perfRec.loading = true;
+          perfRec.hover = null;
+          renderPerfRecordings();
+          try {
+            const [first, second] = await Promise.all(ids.map(perfFullRecording));
+            if (token !== perfRec.token) return;
+            const [a, b] = perfCompareOrder(first, second);
+            perfRec.cmp = { a: perfRecordingData(a), b: perfRecordingData(b) };
+          } catch (error) {
+            if (token !== perfRec.token) return;
+            fail("Could not open the recordings", error);
+            perfRec.mode = "list";
+          }
+          perfRec.loading = false;
+          renderPerfRecordings();
+        }
+
+        async function downloadPerfRecording(id) {
+          try {
+            const rec = await perfFullRecording(id);
+            const url = URL.createObjectURL(new Blob([JSON.stringify(rec, null, 2)], { type: "application/json" }));
+            const name = perfRecordingFileName(rec);
+            saveFile(url, name);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            toast("Saved " + name, { icon: "download" });
+          } catch (error) { fail("Could not download the recording", error); }
+        }
+
+        async function deletePerfRecording(id) {
+          const recording = (perfRec.list || []).find((other) => other.id === id) || (perfRec.openData && perfRec.openData.rec.id === id ? perfRec.openData.rec : null);
+          const name = recording ? recording.name : id;
+          if (!(await confirmDestructive("Delete this recording?", "“" + name + "” is deleted from this project's performance recordings, for everyone using it.", "Delete"))) return;
+          try {
+            await apiJSON(PERF_RECORDINGS_URL + "/" + encodeURIComponent(id), { method: "DELETE", headers: PERF_SOURCE });
+            perfFullCache.delete(id);
+            perfRec.picked = perfRec.picked.filter((other) => other !== id);
+            if (perfRec.list) perfRec.list = perfRec.list.filter((other) => other.id !== id);
+            if (perfRec.mode !== "list") perfRec.mode = "list";
+            toast("Deleted “" + name + "”", { icon: "trash" });
+            renderPerfRecordings();
+            loadPerfRecordings();
+          } catch (error) { fail("Could not delete the recording", error); }
+        }
+
+        // ---- Tables ----
+
+        const PERF_STAT_ROWS = [["Frames per second", "fps", 1], ["GPU %", "gpu", 1], ["Device CPU %", "cpu", 1], ["App CPU %", "appCPU", 1], ["App energy impact", "appEnergy", 1], ["App memory MB", "appMemoryMB", 0]];
+
+        function perfStatsTableHTML(summary, caption) {
+          const cols = ["avg", "p5", "p50", "p95", "min", "max"];
+          return '<table class="perf-summary"><caption>' + escapeHTML(caption) + '</caption><thead><tr><th scope="col">Metric</th>' + cols.map((c) => '<th scope="col">' + c + "</th>").join("") + "</tr></thead><tbody>" +
+            PERF_STAT_ROWS.map(([label, key, digits]) => {
+              const stats = summary && summary[key];
+              return '<tr><th scope="row">' + escapeHTML(label) + "</th>" + (stats ? cols.map((c) => "<td>" + fixed(perfNumber(stats[c]), digits) + "</td>").join("") : '<td colspan="6" class="muted">no data</td>') + "</tr>";
+            }).join("") + "</tbody></table>";
+        }
+
+        function perfSegmentsTableHTML(rec) {
+          const segments = rec.segments || [];
+          if (segments.length < 2) return "";
+          const avg = (segment, key, digits) => "<td>" + fixed(segment.summary && segment.summary[key] ? perfNumber(segment.summary[key].avg) : null, digits) + "</td>";
+          return '<table class="perf-summary"><caption>Segments (split at each mark)</caption><thead><tr><th scope="col">Segment</th><th scope="col">from</th><th scope="col">length</th><th scope="col">fps</th><th scope="col">GPU %</th><th scope="col">CPU %</th><th scope="col">energy</th></tr></thead><tbody>' +
+            segments.map((segment) => "<tr><th scope=\"row\">" + escapeHTML(segment.label) + "</th><td>+" + perfElapsed(segment.start - rec.startedAt) + "</td><td>" + perfElapsed(segment.end - segment.start) + "</td>" +
+              avg(segment, "fps", 1) + avg(segment, "gpu", 1) + avg(segment, "cpu", 1) + avg(segment, "appEnergy", 1) + "</tr>").join("") + "</tbody></table>";
+        }
+
+        const PERF_VERDICT_WORDS = { good: "better", bad: "worse", neutral: "about the same" };
+
+        function perfCompareTableHTML(rows, caption, names) {
+          const cell = (row) => {
+            const change = row.change;
+            if (!change) return '<td colspan="2" class="muted">–</td>';
+            const word = '<span class="sr-only"> (' + PERF_VERDICT_WORDS[change.verdict] + ")</span>";
+            const cls = "perf-" + change.verdict;
+            return '<td class="' + cls + '">' + perfSigned(change.delta, row.digits) + word + '</td><td class="' + cls + '">' + (change.pct == null ? "–" : perfSigned(change.pct, 0) + "%") + "</td>";
+          };
+          return '<table class="perf-summary perf-compare"><caption>' + escapeHTML(caption) + '</caption><thead><tr><th scope="col">Metric</th><th scope="col" title="' + escapeHTML(names[0]) + '">A</th><th scope="col" title="' + escapeHTML(names[1]) + '">B</th><th scope="col" title="B minus A">Δ</th><th scope="col" title="Change of B against A">Δ%</th></tr></thead><tbody>' +
+            rows.map((row) => '<tr><th scope="row">' + escapeHTML(row.label) + ' <span class="muted">' + row.unit + "</span></th><td>" + fixed(row.a, row.digits) + "</td><td>" + fixed(row.b, row.digits) + "</td>" + cell(row) + "</tr>").join("") + "</tbody></table>";
+        }
+
+        // ---- The detail: one recording, or two ----
+
+        function perfRecordingTitleHTML(rec, tag) {
+          const device = perfRecordingDevice(rec);
+          return (tag ? '<span class="perf-rec-tag perf-rec-tag-' + tag.toLowerCase() + '">' + tag + "</span> " : "") + "<b>" + escapeHTML(rec.name) + '</b> <span class="muted small">' +
+            escapeHTML([formatDayTime(rec.startedAt * 1000), perfElapsed(perfRecordingSeconds(rec)), device].filter(Boolean).join(" · ")) + (rec.app ? ' · <span translate="no">' + escapeHTML(rec.app) + "</span>" : "") + "</span> " + perfRecordingBadges(rec);
+        }
+
+        function renderPerfRecDetail() {
+          const open = perfRec.mode === "open";
+          const data = open ? perfRec.openData : perfRec.cmp;
+          const back = '<button type="button" class="btn btn-sm" data-act="back" aria-label="Back to the recordings">' + icon("chev-r", "perf-back-ic") + "Recordings</button>";
+          perfRecChartsOpen.hidden = !open;
+          perfRecChartsCmp.hidden = open;
+          if (!data) {
+            perfRecHead.innerHTML = back + '<span class="muted small">Loading…</span>';
+            perfRecNotes.innerHTML = perfRecTables.innerHTML = perfRecReadout.innerHTML = "";
+            perfRecReadout.hidden = true;
+            perfRecChartsOpen.hidden = perfRecChartsCmp.hidden = true;
+            return;
+          }
+          perfRecReadout.hidden = false;
+          if (open) {
+            const rec = data.rec;
+            perfRecHead.innerHTML = back + '<div class="perf-rec-title">' + perfRecordingTitleHTML(rec) + "</div>" +
+              '<button type="button" class="btn btn-sm" data-act="download" data-id="' + escapeHTML(rec.id) + '">Download JSON</button>' +
+              '<button type="button" class="btn btn-sm btn-danger" data-act="delete" data-id="' + escapeHTML(rec.id) + '">Delete</button>';
+            perfRecNotes.innerHTML = rec.device && rec.device.transport === "wired" ? '<div class="callout warn">' + icon("warn") + "<div>Recorded over cable: the device was charging, and charging heats it — measure heat over Wi‑Fi.</div></div>" : "";
+            perfRecTables.innerHTML = perfStatsTableHTML(rec.summary, "Whole recording") + perfSegmentsTableHTML(rec);
+            perfRecChartsOpen.append(...perfOpenCharts().map((chart) => chart.node));
+          } else {
+            const [a, b] = perfRec.swapped ? [data.b, data.a] : [data.a, data.b];
+            perfRec.pair = { a, b };
+            perfRecHead.innerHTML = back + '<div class="perf-rec-title">' + perfRecordingTitleHTML(a.rec, "A") + '</div><div class="perf-rec-title">' + perfRecordingTitleHTML(b.rec, "B") + "</div>" +
+              '<button type="button" class="btn btn-sm" data-act="swap" aria-label="Swap A and B">Swap A and B</button>';
+            perfRecNotes.innerHTML = perfCompareNotes(a.rec, b.rec).map((note) => '<div class="callout warn">' + icon("warn") + "<div>" + escapeHTML(note) + "</div></div>").join("");
+            perfRecTables.innerHTML = perfCompareHTML(a.rec, b.rec);
+            perfRecChartsCmp.append(...perfCompareCharts().map((chart) => chart.node));
+            for (const chart of perfCompareCharts()) {
+              chart.legend.innerHTML = '<span><i style="background:var(--perf-cmp-a)"></i>A · ' + escapeHTML(a.rec.name) + '</span><span><i class="dash" style="--c:var(--perf-cmp-b)"></i>B · ' + escapeHTML(b.rec.name) + "</span>";
+            }
+          }
+          renderPerfRecReadout();
+          drawPerfRecordingCharts();
+        }
+
+        function perfCompareHTML(a, b) {
+          const names = [a.name, b.name];
+          let html = perfCompareTableHTML(perfCompareTable(a.summary, b.summary), "A against B — whole recordings", names);
+          const match = perfMatchSegments(a.segments, b.segments);
+          if (a.segments && b.segments && (a.segments.length > 1 || b.segments.length > 1)) {
+            for (const pair of match.matched) html += perfCompareTableHTML(perfCompareTable(pair.a.summary, pair.b.summary, PERF_SEGMENT_ROWS), "Segment “" + pair.label + "”", names);
+            const lonely = (side, segments) => (segments.length ? "<li>Only in " + side + ": " + segments.map((s) => "“" + escapeHTML(s.label) + "”").join(", ") + "</li>" : "");
+            if (match.onlyA.length || match.onlyB.length) html += '<ul class="perf-rec-unmatched muted small">' + lonely("A", match.onlyA) + lonely("B", match.onlyB) + "</ul>";
+          }
+          return html;
+        }
+
+        // ---- Charts: the live charts' drawing over a recording's own clock ----
+
+        function perfRecChart(def, legendHTML) {
+          const chart = Object.assign({}, def);
+          chart.legend = el("span", { class: "perf-legend", html: legendHTML || "" });
+          chart.canvas = el("canvas", { class: "perf-canvas", tabindex: "0", role: "img" });
+          chart.node = el("section", { class: "perf-chart", "aria-label": chart.title }, el("div", { class: "perf-chart-head" }, el("h3", { text: chart.title }), chart.legend), chart.canvas);
+          // The whole chart, its title too, points at a time: crossing from one chart to the next keeps it.
+          chart.node.addEventListener("pointermove", (event) => setPerfRecHover(perfTimeAt(chart.canvas, event)));
+          chart.node.addEventListener("pointerleave", () => setPerfRecHover(null));
+          chart.canvas.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") { setPerfRecHover(null); return; }
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            const samples = perfRecPrimary();
+            if (!samples.length) return;
+            let index = 0;
+            if (perfRec.hover != null) {
+              const near = perfNearest(samples, perfRec.hover, Infinity);
+              index = Math.min(samples.length - 1, Math.max(0, samples.indexOf(near) + (event.key === "ArrowRight" ? 1 : -1)));
+            }
+            setPerfRecHover(samples[index].time);
+          });
+          return chart;
+        }
+
+        let perfOpenChartSet = null, perfCompareChartSet = null;
+
+        function perfOpenCharts() {
+          if (!perfOpenChartSet) perfOpenChartSet = PERF_CHARTS.map((def) => perfRecChart(def, def.series.map((s) => '<span><i style="background:var(' + s.color + ')"></i>' + escapeHTML(s.name) + "</span>").join("")));
+          return perfOpenChartSet;
+        }
+
+        // One line per metric for A and for B: the device's own series, the energy as a total.
+        function perfCompareCharts() {
+          if (!perfCompareChartSet) {
+            perfCompareChartSet = PERF_CHARTS.map((def) => {
+              const base = def.series[0];
+              const pick = def.stacked ? PERF_PICK.energy : base.pick;
+              const fmt = base.fmt || ((v) => fixed(v, 1));
+              const series = [{ name: "A", data: "A", color: "--perf-cmp-a", pick, fmt }, { name: "B", data: "B", color: "--perf-cmp-b", pick, fmt, dash: true }];
+              return perfRecChart(Object.assign({}, def, { stacked: false, auto: !!(def.stacked || def.auto), title: def.stacked ? "App energy impact (total)" : def.title, series }));
+            });
+          }
+          return perfCompareChartSet;
+        }
+
+        // What the arrow keys walk over, and the readout's first row follows: the open recording, or A.
+        function perfRecPrimary() {
+          if (perfRec.mode === "open") return perfRec.openData ? perfRec.openData.samples : [];
+          return perfRec.pair ? perfRec.pair.a.samples : [];
+        }
+
+        function setPerfRecHover(t) {
+          perfRec.hover = t;
+          renderPerfRecReadout();
+          drawPerfRecordingCharts();
+        }
+
+        function renderPerfRecReadout() {
+          const at = perfRec.hover;
+          const when = at == null ? null : "+" + perfElapsed(at);
+          const read = (data, label) => {
+            const near = at == null ? null : perfNearest(data.samples, at, perfMaxGap(data.rec.intervalSeconds));
+            return perfReadoutHTML(near, label, when);
+          };
+          perfRecReadout.classList.toggle("multi", perfRec.mode === "compare");
+          if (perfRec.mode === "open" && perfRec.openData) perfRecReadout.innerHTML = read(perfRec.openData, "At");
+          else if (perfRec.mode === "compare" && perfRec.pair) {
+            perfRecReadout.innerHTML = '<div class="perf-readout-row">' + read(perfRec.pair.a, "A") + '</div><div class="perf-readout-row">' + read(perfRec.pair.b, "B") + "</div>";
+          } else perfRecReadout.innerHTML = "";
+          holdPerfReadoutHeight(perfRecReadout);
+        }
+
+        function perfRecTicks(span) {
+          const ticks = perfRelativeTicks(span);
+          ticks.label = (t) => perfElapsed(t);
+          return ticks;
+        }
+
+        function drawPerfRecordingCharts() {
+          if (perfRecBody.hidden || perfRecDetail.hidden || !perfPanel.offsetParent) return;
+          const colors = perfColors();
+          if (perfRec.mode === "open" && perfRec.openData) {
+            const { rec, samples, marks, span } = perfRec.openData;
+            const charts = perfOpenCharts();
+            const view = { colors, domain: { start: 0, end: span }, samples, maxGap: perfMaxGap(rec.intervalSeconds), timeTicks: perfRecTicks(span), marks, hover: perfRec.hover,
+              label: (chart) => chart.what + ", over " + perfElapsed(span) + " of “" + rec.name + "”." };
+            charts.forEach((chart, index) => drawPerfChart(chart, Object.assign({}, view, { first: index === 0, last: index === charts.length - 1 })));
+          } else if (perfRec.mode === "compare" && perfRec.pair) {
+            const { a, b } = perfRec.pair;
+            const charts = perfCompareCharts();
+            const span = Math.max(a.span, b.span);
+            const marks = perfRelMarksOf(a, "--perf-cmp-a").concat(perfRelMarksOf(b, "--perf-cmp-b")).sort((m, n) => m.time - n.time);
+            const view = { colors, domain: { start: 0, end: span }, samples: a.samples, data: { A: a.samples, B: b.samples }, scaleSamples: a.samples.concat(b.samples),
+              maxGap: Math.max(perfMaxGap(a.rec.intervalSeconds), perfMaxGap(b.rec.intervalSeconds)), timeTicks: perfRecTicks(span), marks, hover: perfRec.hover,
+              label: (chart) => chart.what + ", “" + a.rec.name + "” (A, solid) against “" + b.rec.name + "” (B, dashed), over " + perfElapsed(span) + "." };
+            charts.forEach((chart, index) => drawPerfChart(chart, Object.assign({}, view, { first: index === 0, last: index === charts.length - 1 })));
+          }
+        }
+
+        function perfRelMarksOf(data, color) {
+          return data.marks.map((mark) => Object.assign({}, mark, { color }));
+        }
+
+        if (typeof ResizeObserver === "function") new ResizeObserver(() => drawPerfRecordingCharts()).observe(perfRecBody);
+
+        applyPerfView();
+        renderPerformance();
         """#
 
     static let jsRemoteJs = #"""
@@ -8427,6 +10570,13 @@ enum WebViewerAssets {
         ];
 
         async function loadDeviceSettings() {
+          // A physical device has the stream and its orientation here; the rest is a simulator's.
+          if (deviceInfo.physical) {
+            deviceSettings.loaded = true;
+            deviceSettings.error = "";
+            syncDeviceSettings();
+            return;
+          }
           loadAppCard();
           loadCamera();
           if (deviceSettings.loading) return deviceSettings.loading;
@@ -8688,6 +10838,8 @@ enum WebViewerAssets {
         const deviceRefresh = el("button", { class: "tb-btn", type: "button", "aria-label": "Read the settings from the device again", "data-tip": "Read the settings from the device again", html: icon("relaunch") });
         deviceRefresh.addEventListener("click", () => loadDeviceSettings());
         const deviceProblem = el("div", { class: "callout warn", hidden: true });
+        const devicePhysical = el("div", { class: "callout", hidden: true });
+        devicePhysical.innerHTML = "<span>A physical device, driven through AXe: the stream, touches, typing, keys, the Home, Lock and Siri buttons, turning it, the accessibility tree and screenshots. Settings, the camera, network conditions, apps, logs, recordings and test runs are a simulator's.</span>";
 
         const appearanceSeg = segmented("Appearance", [["light", "Light"], ["dark", "Dark"]], () => deviceSettings.data && deviceSettings.data.appearance, setAppearance);
         const textSizeSelect = select(TEXT_SIZES, "Text size");
@@ -8867,6 +11019,7 @@ enum WebViewerAssets {
         renderStreamSettings();
 
         const deviceBody = el("div", { class: "dev-body" },
+          devicePhysical,
           deviceProblem,
           devSection("stream", "Stream",
             settingRow("Frame rate", streamSelects.fps),
@@ -8944,7 +11097,8 @@ enum WebViewerAssets {
         // and the callout says why.
         function syncDeviceSettings() {
           const data = deviceSettings.data || {};
-          deviceRead.textContent = deviceSettings.error ? "Could not read the device" : deviceSettings.loaded ? "As the device reports it" : "Reading the device…";
+          devicePhysical.hidden = !deviceInfo.physical;
+          deviceRead.textContent = deviceInfo.physical ? "A physical device" : deviceSettings.error ? "Could not read the device" : deviceSettings.loaded ? "As the device reports it" : "Reading the device…";
           const problems = Object.entries(data.unavailable || {}).map(([name, reason]) => name + ": " + reason);
           if (deviceSettings.error) problems.unshift(deviceSettings.error);
           deviceProblem.hidden = !problems.length;
@@ -9573,6 +11727,8 @@ enum WebViewerAssets {
         const STREAM_SILENCE_MS = 5000;
         setInterval(() => {
           if (screenState.connection !== "live" || screenState.view3d || document.hidden) return;
+          // A physical device's picture paused while it is measured is quiet on purpose.
+          if (app.dataset.picturePaused === "true") return;
           if (performance.now() - (screenState.dataAt || 0) < STREAM_SILENCE_MS) return;
           setMessage("The video stream went silent — reconnecting", "err");
           restartStream();
@@ -10497,6 +12653,7 @@ enum WebViewerAssets {
           // The browser's own chrome takes the toolbar's colour.
           document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.querySelector(".toolbar")).backgroundColor;
           if (typeof restyle3D === "function") restyle3D();
+          if (typeof restylePerformance === "function") restylePerformance();
         }
 
         // A system that changes its appearance moves an unpinned page by itself (CSS);
@@ -10693,6 +12850,13 @@ enum WebViewerAssets {
           --on-toast-button: light-dark(rgba(255, 255, 255, .16), rgba(0, 0, 0, .12));
           /* The device's screen belongs to the app, not to the theme: it stays the same in both themes,
              and so do the words SimTool writes on it and the outline under the pointer. */
+          /* Performance charts: one hue per series, readable on both grounds. */
+          --perf-fps: light-dark(#1f5fd6, #6aa4ff); --perf-gpu: light-dark(#7442d6, #b48fff); --perf-gpu2: light-dark(#a58ae0, #7d62b8);
+          --perf-cpu: light-dark(#0b7268, #3cc6b9); --perf-cpu-app: light-dark(#d9701f, #ffad66); --perf-mem: light-dark(#0f8aa3, #5fe3e8);
+          --perf-e-cpu: light-dark(#d9701f, #ffad66); --perf-e-gpu: light-dark(#7442d6, #b48fff); --perf-e-display: light-dark(#2f6fe0, #6fb1ff);
+          --perf-e-net: light-dark(#2c9a4b, #7fe08f); --perf-e-other: light-dark(#8a909a, #7b818a);
+          --perf-cmp-a: light-dark(#1f5fd6, #6aa4ff); --perf-cmp-b: light-dark(#c2410c, #ffa05c);
+          --perf-mark: light-dark(#925600, #e7a93f); --perf-grid: light-dark(rgba(16, 20, 26, .09), rgba(255, 255, 255, .08));
           --screen-black: #000; --screen-ink: #a9aeb5;
           --qr-paper: light-dark(#ffffff, #e8eaed);  /* behind a QR code: light in both themes, what a camera reads */
         }
@@ -10887,6 +13051,13 @@ enum WebViewerAssets {
         .app.keys-on .screen { box-shadow: 0 0 0 1px var(--device-line), 0 0 0 4px var(--g0), 0 0 0 6px var(--course); }
         .app.keys-on.keys-paused .screen { box-shadow: 0 0 0 1px var(--device-line), 0 0 0 5px var(--g0), 0 0 0 6px var(--line-thin); outline: 2px dashed var(--course); outline-offset: 5px; }
         .placeholder { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--sp-4); text-align: center; color: var(--screen-ink); pointer-events: none; }
+        /* A physical device (AXe): no recordings, shake, fold, 3D or Start — those are a simulator's — and
+           of the Device tab only the stream and the orientation. */
+        /* The picture's pause is a physical device's: a simulator's picture costs the device nothing. */
+        .app:not([data-physical]) #pictureButton { display: none !important; }
+        .app[data-physical] #recordButton, .app[data-physical] #shakeButton, .app[data-physical] #foldGroup,
+        .app[data-physical] #view3dButton, .app[data-physical] #startDevice { display: none !important; }
+        .app[data-physical] #panel-device details.dev-sec:not([data-sec="stream"]):not([data-sec="orientation"]) { display: none; }
         /* The 3D preview is the whole device on the stage's colour: no bezel line, no
            rulers, no marks drawn in screen points — they would not land on it. */
         .app[data-view="3d"] .device-area { padding: 0; }
@@ -10975,6 +13146,11 @@ enum WebViewerAssets {
         .replay-video { position: absolute; inset: 0; z-index: 4; display: none; width: 100%; height: 100%; border-radius: inherit; object-fit: contain; background: var(--screen-black); }
         .app[data-mode="replay"] .replay-video { display: block; }
         .replay-note { position: absolute; left: 0; right: 0; bottom: 12px; z-index: 6; text-align: center; color: var(--screen-ink); }
+        /* A physical device's picture paused while it is measured: its last frame, dimmed, and why. */
+        .picture-note { position: absolute; left: 50%; bottom: 16px; z-index: 6; transform: translateX(-50%); display: flex; align-items: center; gap: var(--sp-2); max-width: calc(100% - 24px); padding: 6px 6px 6px 12px; border: 1px solid var(--line-thin); border-radius: var(--r-2); background: var(--g1); color: var(--ink1); font-size: var(--fs-12); white-space: nowrap; }
+        .picture-note[hidden] { display: none; }
+        .picture-note span { overflow: hidden; text-overflow: ellipsis; }
+        .app[data-picture-paused="true"] #screenCanvas { filter: saturate(0.4) brightness(0.6); }
         .transport { display: none; align-items: center; gap: var(--sp-2); height: 40px; padding: 0 var(--sp-3); border-top: 1px solid var(--line-thin); background: var(--g1); flex: none; }
         .app[data-mode="replay"] .transport { display: flex; }
         .t-time { font-size: var(--fs-11); color: var(--ink2); white-space: nowrap; }
@@ -11528,6 +13704,32 @@ enum WebViewerAssets {
         .menu button kbd { margin-left: auto; }
         .menu hr { margin: 4px 2px; border: 0; border-top: 1px solid var(--line-thin); }
         .menu .m-caption { padding: 6px 8px 2px; color: var(--ink3); font-size: var(--fs-11); font-weight: 500; }
+        /* Start an app with arguments: a filterable list of apps, and a submenu beside the one in hand. */
+        #launchMenuButton { width: 28px; padding: 0; }
+        .launch-menu { width: 340px; max-width: calc(100vw - 12px); }
+        .launch-sub { width: 360px; max-width: min(480px, calc(100vw - 12px)); }
+        .launch-menu .l-filter { display: block; width: 100%; height: 28px; margin: 0 0 4px; }
+        .launch-menu .l-list { max-height: min(468px, 60vh); overflow-y: auto; }
+        .launch-menu .l-app { height: auto; min-height: 38px; padding: 4px 8px; }
+        .launch-menu .l-app .ic { flex: none; }
+        .launch-menu .l-app[aria-expanded="true"] { background: var(--accent-bg); }
+        .l-main { display: flex; flex: 1; flex-direction: column; min-width: 0; line-height: 1.3; }
+        .l-main span { overflow: hidden; text-overflow: ellipsis; }
+        .l-id { color: var(--ink3); font: var(--fs-11) var(--font-mono); }
+        .l-badges { display: flex; flex: none; flex-direction: column; align-items: flex-end; gap: 2px; }
+        .l-badge { padding: 0 5px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-thick); color: var(--ink2); font-size: var(--fs-11); line-height: 15px; white-space: nowrap; }
+        .l-badge-run { color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok-line); }
+        .l-time { flex: none; color: var(--ink3); font-size: var(--fs-11); }
+        .launch-menu .l-note { padding: 10px 8px; color: var(--ink2); }
+        .launch-sub .l-item .l-args { flex: 1; min-width: 0; color: var(--ink3); font: var(--fs-11) var(--font-mono); text-align: right; }
+        .launch-sub .l-item .l-time { margin-left: auto; }
+        .launch-sub .l-item .l-args + .l-time { margin-left: 0; }
+        .l-form { display: grid; gap: 4px; padding: 4px 8px 6px; }
+        .l-form label { color: var(--ink3); font-size: var(--fs-11); font-weight: 500; }
+        .l-form .input { width: 100%; font-family: var(--font-mono); }
+        .l-form textarea.input { height: auto; min-height: 56px; padding: 4px 6px; resize: vertical; line-height: 1.4; }
+        .l-form .l-error { color: var(--err); font-size: var(--fs-11); }
+        .l-form .btn { justify-self: end; margin-top: 2px; }
         /* A switch says whether an item is on; a choice of several is ticked when chosen. */
         .menu .m-switch { position: relative; flex: none; width: 24px; height: 14px; margin-left: auto; border-radius: 7px; background: var(--line-thick); }
         .menu .m-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--g2); transition: transform var(--dur) var(--ease); }
@@ -11661,6 +13863,77 @@ enum WebViewerAssets {
         .app.compact .device-area { padding: 8px; }
         .app.compact .readout-ptr, .app.compact .readout-last { display: none; }
         .screen { -webkit-touch-callout: none; -webkit-user-select: none; }
+
+        /* Performance tab */
+        .perf-tool { height: auto; min-height: var(--h-ptool); flex-direction: column; align-items: stretch; gap: 4px; padding-top: 4px; padding-bottom: 4px; }
+        .perf-tool-row { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 26px; flex-wrap: wrap; row-gap: 4px; }
+        .perf-tool .seg { display: inline-flex !important; }
+        .perf-status { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
+        .perf-mark-form { display: inline-flex; gap: 4px; align-items: center; }
+        .perf-mark-form input { height: 24px; width: 150px; padding: 0 6px; border: 1px solid var(--line-thin); border-radius: var(--r-1); background: var(--g2); color: var(--ink1); }
+        .perf-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--sp-2) var(--sp-3) var(--sp-4); }
+        .perf-body > .callout { margin: 0 0 var(--sp-2); }
+        .perf-note { margin: 0 0 var(--sp-2); color: var(--ink3); font-size: var(--fs-11); line-height: 1.4; }
+        .perf-readout { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); min-height: 20px; padding: 3px 0; background: var(--g1); border-bottom: 1px solid var(--line-hair); color: var(--ink2); font: var(--fs-11)/1.4 var(--font-mono); }
+        .perf-readout b { color: var(--ink1); font-weight: 600; }
+        .perf-chart { margin-top: var(--sp-2); }
+        .perf-chart-head { display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap; font-size: var(--fs-11); }
+        .perf-chart-head h3 { margin: 0; font-size: var(--fs-12); font-weight: 600; color: var(--ink1); }
+        .perf-legend { display: inline-flex; gap: var(--sp-2); flex-wrap: wrap; color: var(--ink2); }
+        .perf-legend i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 2px; vertical-align: -1px; }
+        .perf-canvas { display: block; width: 100%; touch-action: pan-y; cursor: crosshair; }
+        .perf-summary, .perf-procs { width: 100%; margin-top: var(--sp-3); border-collapse: collapse; font-size: var(--fs-11); }
+        .perf-summary caption, .perf-procs caption { text-align: left; padding-bottom: 4px; color: var(--ink1); font-size: var(--fs-12); font-weight: 600; }
+        .perf-summary th, .perf-summary td, .perf-procs th, .perf-procs td { padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line-hair); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .perf-summary th:first-child, .perf-summary td:first-child, .perf-procs th:first-child, .perf-procs td:first-child { text-align: left; }
+        .perf-summary th, .perf-procs th { color: var(--ink3); font-weight: 500; }
+        .perf-charts { position: relative; }
+        .perf-window-row { display: flex; justify-content: flex-end; margin-top: 6px; }
+        .perf-window-row[hidden] { display: none; }
+        .perf-window-row .seg { display: inline-flex !important; }
+        .perf-mark-pop { position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 6px; min-width: 220px; max-width: 320px; padding: 8px; border: 1px solid var(--line-thick); border-radius: var(--r-3); background: var(--g2); box-shadow: var(--pop-shadow); }
+        .perf-mark-pop[hidden] { display: none; }
+        .perf-mark-pop-head { color: var(--ink2); font-size: var(--fs-11); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .perf-mark-pop-head b { color: var(--ink1); }
+        .perf-mark-pop-form { display: flex; align-items: center; gap: 4px; }
+        .perf-mark-pop-form input { flex: 1; min-width: 0; height: 24px; padding: 0 6px; border: 1px solid var(--line-thin); border-radius: var(--r-1); background: var(--g2); color: var(--ink1); }
+        .perf-procs { table-layout: fixed; }
+        .perf-procs th:nth-child(2) { width: 44px; }
+        .perf-procs th:nth-child(n+3) { width: 52px; }
+        .perf-procs td:first-child { overflow: hidden; text-overflow: ellipsis; }
+        .perf-procs tr.own td { background: var(--accent-bg); color: var(--ink1); font-weight: 600; }
+        .perf-procs .tag { margin-left: 6px; padding: 0 5px; border: 1px solid var(--line-thin); border-radius: 3px; color: var(--ink3); font-weight: 400; }
+        .perf-status.err { color: var(--err); }
+        .perf-tool [hidden] { display: none !important; }
+
+        .perf-rec-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--err); }
+        .perf-rec-time { font-variant-numeric: tabular-nums; }
+        .perf-legend i.dash { width: 16px; height: 0; border-top: 2px dashed var(--c); border-radius: 0; background: none; vertical-align: 2px; }
+        .perf-readout.multi { flex-direction: column; gap: 0; }
+        .perf-readout-row { display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); }
+        .perf-rec-bar { display: flex; align-items: center; gap: var(--sp-2); min-height: 28px; padding-bottom: var(--sp-2); }
+        .perf-rec-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: var(--sp-3); padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-hair); }
+        .perf-rec-main { min-width: 0; }
+        .perf-rec-name { color: var(--ink1); font-weight: 600; }
+        .perf-rec-meta { margin-top: 2px; color: var(--ink2); font-size: var(--fs-11); line-height: 1.5; }
+        .perf-rec-nums { display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); color: var(--ink2); font: var(--fs-11)/1.4 var(--font-mono); }
+        .perf-rec-nums b { color: var(--ink1); font-weight: 600; }
+        .perf-rec-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+        .perf-rec-badge { display: inline-block; margin-left: 4px; padding: 0 5px; border: 1px solid var(--line-thin); border-radius: 3px; color: var(--ink3); }
+        .perf-rec-pick { margin: 0; }
+        .perf-rec-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); padding-bottom: var(--sp-2); }
+        .perf-rec-title { flex: 1 1 260px; min-width: 0; line-height: 1.5; }
+        .perf-rec-tag { display: inline-block; min-width: 16px; padding: 0 5px; border-radius: 3px; color: var(--on-accent); font-size: var(--fs-11); font-weight: 600; text-align: center; }
+        .perf-rec-tag-a { background: var(--perf-cmp-a); }
+        .perf-rec-tag-b { background: var(--perf-cmp-b); }
+        .perf-back-ic { transform: rotate(180deg); }
+        .perf-rec-notes .callout { margin-bottom: var(--sp-2); }
+        .perf-compare th:nth-child(n+2), .perf-compare td { min-width: 52px; }
+        .perf-good { color: var(--ok); }
+        .perf-bad { color: var(--err); }
+        .perf-neutral { color: var(--ink2); }
+        .perf-rec-unmatched { margin: var(--sp-2) 0 0; padding-left: 18px; }
+        @media (max-width: 720px) { .perf-rec-row { grid-template-columns: auto minmax(0, 1fr); } .perf-rec-nums, .perf-rec-actions { grid-column: 2; } }
         """#
 
     static let viewerHtml = #"""
@@ -11731,6 +14004,7 @@ enum WebViewerAssets {
               <symbol id="i-note" viewBox="0 0 16 16"><path d="M2.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H7.2L4.5 13.5V11h-1a1 1 0 0 1-1-1Z"/><path d="M5.2 5.5h5.6M5.2 8h3.6"/></symbol>
               <symbol id="i-edit" viewBox="0 0 16 16"><path d="M10.6 2.6a1.3 1.3 0 0 1 1.8 0l1 1a1.3 1.3 0 0 1 0 1.8L5.6 13.2l-3.1.8.8-3.1Z"/><path d="m9.4 3.8 2.8 2.8"/></symbol>
               <symbol id="i-fold-open" viewBox="0 0 16 16"><rect x="1.5" y="3.5" width="13" height="9" rx="1.2"/><path d="M8 3.5v9" stroke-dasharray="1.2 1.8"/></symbol>
+              <symbol id="i-launch" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M6.6 5.6v4.8a.3.3 0 0 0 .46.25l3.7-2.4a.3.3 0 0 0 0-.5L7.06 5.35a.3.3 0 0 0-.46.25Z"/></symbol>
             </defs>
           </svg>
 
@@ -11746,6 +14020,7 @@ enum WebViewerAssets {
                 <button class="tb-btn" type="button" id="screenshotButton" aria-label="Save screenshot" data-tip="Save screenshot" data-key="⌘S" aria-keyshortcuts="Meta+S"><svg class="ic" aria-hidden="true"><use href="#i-camera"/></svg></button>
                 <button class="tb-btn tb-rec" type="button" id="recordButton" aria-label="Record video" data-tip="Record video" data-key="⌘R" aria-keyshortcuts="Meta+R"><svg class="ic" aria-hidden="true"><use href="#i-record"/></svg><span class="rec-dot" aria-hidden="true"></span><span class="rec-time" id="recordTime"></span></button>
                 <button class="tb-btn tb-menu tb-caret" type="button" id="captureMenuButton" aria-haspopup="menu" aria-expanded="false" aria-label="Screenshot and video options" data-tip="Screenshot and video options — the frame, copy, download"><svg class="ic frame-mark" aria-hidden="true"><use href="#i-bezel"/></svg><svg class="ic caret" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
+                <button class="tb-btn tb-menu" type="button" id="launchMenuButton" aria-haspopup="menu" aria-expanded="false" aria-label="Start an app with arguments" data-tip="Start an app — with a launch profile, arguments used before, or your own"><svg class="ic" aria-hidden="true"><use href="#i-launch"/></svg></button>
                 <button class="tb-btn" type="button" id="shakeButton" aria-label="Shake" data-tip="Shake" data-key="⌃⌘Z" aria-keyshortcuts="Control+Meta+Z"><svg class="ic" aria-hidden="true"><use href="#i-shake"/></svg></button>
               </div>
 
@@ -11781,6 +14056,7 @@ enum WebViewerAssets {
                       <div class="note-layer" id="noteLayer" aria-hidden="true"></div>
                       <video class="replay-video" id="replayVideo" playsinline></video>
                       <div class="replay-note" id="replayNote" hidden>The recording is unavailable — the timeline still works.</div>
+                      <div class="picture-note" id="pictureNote" role="status" hidden><span>Picture paused while measuring — the last frame</span><button class="btn btn-sm" type="button" id="pictureResume">Resume</button></div>
                       <div class="placeholder" id="placeholder">Connecting to the simulator…</div>
                       <div class="offline-veil" id="offlineVeil">
                         <div class="veil-card" role="alert">
@@ -11805,7 +14081,7 @@ enum WebViewerAssets {
                   </div>
                 </div>
 
-                <div class="device-bar" id="deviceBar" role="toolbar" aria-label="Orientation and keyboard">
+                <div class="device-bar" id="deviceBar" role="toolbar" aria-label="Orientation, keyboard and picture">
                   <button class="tb-btn" type="button" id="rotateButton" aria-label="Rotate left" aria-description="⌘→ rotates right" data-tip="Rotate left · ⌘→ right" data-key="⌘←" aria-keyshortcuts="Meta+ArrowLeft Meta+ArrowRight"><svg class="ic" aria-hidden="true"><use href="#i-rotate"/></svg></button>
                   <span class="fold-group" id="foldGroup" hidden>
                     <span class="seg" role="group" aria-label="Pose">
@@ -11816,6 +14092,7 @@ enum WebViewerAssets {
                     <button class="pill" type="button" id="view3dButton" aria-pressed="false" data-tip="Show the device in 3D"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cube"/></svg>3D</button>
                   </span>
                   <button class="tb-btn tb-menu" type="button" id="keyboardButton" aria-haspopup="menu" aria-expanded="false" aria-label="Keyboard" data-tip="Keyboard — the software keyboard and the Mac keyboard"><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg><svg class="ic caret" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
+                  <button class="tb-btn" type="button" id="pictureButton" aria-pressed="false" aria-label="Pause the picture" data-tip="Pause the picture"><svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg></button>
                 </div>
 
                 <div class="readout mono" id="readout" aria-hidden="true">
@@ -11834,6 +14111,7 @@ enum WebViewerAssets {
                   <button role="tab" class="tab" type="button" id="tab-state" data-tab="state" aria-controls="panel-state" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+3">State <span class="count" id="count-state"></span></button>
                   <button role="tab" class="tab" type="button" id="tab-ax" data-tab="ax" aria-controls="panel-ax" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+4">Accessibility</button>
                   <button role="tab" class="tab" type="button" id="tab-device" data-tab="device" aria-controls="panel-device" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+7">Device</button>
+                  <button role="tab" class="tab" type="button" id="tab-performance" data-tab="performance" aria-controls="panel-performance" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+8">Performance</button>
                   <button role="tab" class="tab" type="button" id="tab-tests" data-tab="tests" aria-controls="panel-tests" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+5">Tests <span class="count" id="count-tests"></span><span class="count-err" id="err-tests" hidden></span></button>
                   <button role="tab" class="tab" type="button" id="tab-activity" data-tab="activity" aria-controls="panel-activity" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+6">Activity <span class="count" id="count-activity"></span><span class="count-err" id="err-activity" hidden></span></button>
                 </div>
@@ -11844,6 +14122,7 @@ enum WebViewerAssets {
                 <div class="panel" role="tabpanel" id="panel-device" aria-labelledby="tab-device" hidden></div>
                 <div class="panel" role="tabpanel" id="panel-tests" aria-labelledby="tab-tests" hidden></div>
                 <div class="panel" role="tabpanel" id="panel-activity" aria-labelledby="tab-activity" hidden></div>
+                <div class="panel" role="tabpanel" id="panel-performance" aria-labelledby="tab-performance" hidden></div>
               </section>
             </main>
 
@@ -11860,6 +14139,8 @@ enum WebViewerAssets {
           </div>
 
           <div class="menu" id="menu" role="menu" hidden></div>
+          <div class="menu launch-menu" id="launchMenu" hidden></div>
+          <div class="menu launch-sub" id="launchSub" role="menu" aria-label="Launch options" hidden></div>
           <div class="popover" id="popover" role="dialog" hidden></div>
           <div class="tip" id="tip" aria-hidden="true" hidden></div>
           <div class="scrim" id="procsScrim" hidden>
@@ -11936,8 +14217,11 @@ enum WebViewerAssets {
         {{js/tests.js}}
         {{js/review.js}}
         {{js/activity.js}}
+        {{js/performance.js}}
+        {{js/recordings.js}}
         {{js/settings.js}}
         {{js/processes.js}}
+        {{js/launch.js}}
         {{js/palette.js}}
         {{js/events.js}}
         {{js/remote.js}}

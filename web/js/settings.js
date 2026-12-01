@@ -53,6 +53,13 @@ const TEXT_SIZES = [
 ];
 
 async function loadDeviceSettings() {
+  // A physical device has the stream and its orientation here; the rest is a simulator's.
+  if (deviceInfo.physical) {
+    deviceSettings.loaded = true;
+    deviceSettings.error = "";
+    syncDeviceSettings();
+    return;
+  }
   loadAppCard();
   loadCamera();
   if (deviceSettings.loading) return deviceSettings.loading;
@@ -314,6 +321,8 @@ const deviceRead = el("span", { class: "muted" });
 const deviceRefresh = el("button", { class: "tb-btn", type: "button", "aria-label": "Read the settings from the device again", "data-tip": "Read the settings from the device again", html: icon("relaunch") });
 deviceRefresh.addEventListener("click", () => loadDeviceSettings());
 const deviceProblem = el("div", { class: "callout warn", hidden: true });
+const devicePhysical = el("div", { class: "callout", hidden: true });
+devicePhysical.innerHTML = "<span>A physical device, driven through AXe: the stream, touches, typing, keys, the Home, Lock and Siri buttons, turning it, the accessibility tree and screenshots. Settings, the camera, network conditions, apps, logs, recordings and test runs are a simulator's.</span>";
 
 const appearanceSeg = segmented("Appearance", [["light", "Light"], ["dark", "Dark"]], () => deviceSettings.data && deviceSettings.data.appearance, setAppearance);
 const textSizeSelect = select(TEXT_SIZES, "Text size");
@@ -493,6 +502,7 @@ function renderStreamSettings() {
 renderStreamSettings();
 
 const deviceBody = el("div", { class: "dev-body" },
+  devicePhysical,
   deviceProblem,
   devSection("stream", "Stream",
     settingRow("Frame rate", streamSelects.fps),
@@ -570,7 +580,8 @@ function setSwitch(button, on) {
 // and the callout says why.
 function syncDeviceSettings() {
   const data = deviceSettings.data || {};
-  deviceRead.textContent = deviceSettings.error ? "Could not read the device" : deviceSettings.loaded ? "As the device reports it" : "Reading the device…";
+  devicePhysical.hidden = !deviceInfo.physical;
+  deviceRead.textContent = deviceInfo.physical ? "A physical device" : deviceSettings.error ? "Could not read the device" : deviceSettings.loaded ? "As the device reports it" : "Reading the device…";
   const problems = Object.entries(data.unavailable || {}).map(([name, reason]) => name + ": " + reason);
   if (deviceSettings.error) problems.unshift(deviceSettings.error);
   deviceProblem.hidden = !problems.length;

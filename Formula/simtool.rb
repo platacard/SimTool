@@ -14,7 +14,8 @@ class Simtool < Formula
     <<~EOS
       SimTool requires local Apple simulator tooling.
       Install Xcode or Command Line Tools, select it with xcode-select, and install simulator runtimes.
-      AXe is optional and required only for accessibility automation commands.
+      AXe 2 or later (brew install cameroncooke/axe/axe) drives the accessibility tree,
+      typing and buttons, and every physical iPhone or iPad; simulators stream without it.
       Run: simtool doctor
     EOS
   end

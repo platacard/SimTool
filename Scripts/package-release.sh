@@ -17,7 +17,7 @@ fi
 VERSION="$1"
 simtool_validate_version "$VERSION"
 
-for tool in swift xcrun git shasum tar; do
+for tool in swift xcrun xcodebuild git curl shasum tar ditto; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "Missing required tool for packaging: $tool" >&2
     exit 1
@@ -57,6 +57,14 @@ for license in LICENSE LICENSE.md LICENSE.txt; do
   fi
 done
 
+# SimTool's own AXe (Vendor/AXe): AXe's release with SimTool's patches, built for this
+# architecture, with its licence and where its source is. SimTool runs it from libexec/axe.
+AXE_DIR="$("$SCRIPT_DIR/build-axe.sh" --arch "$ARCH")"
+mkdir -p "$STAGE_DIR/libexec"
+ditto "$AXE_DIR" "$STAGE_DIR/libexec/axe"
+rm -f "$STAGE_DIR/libexec/axe/source/.fingerprint"
+BUNDLED_AXE="$("$STAGE_DIR/libexec/axe/axe" --version)"
+
 COPYFILE_DISABLE=1 tar -czf "$ARCHIVE_PATH" -C "$STAGE_DIR" .
 # The checksum file is published next to the archive, so it names the archive
 # alone: `shasum -a 256 -c` then works in whatever directory both were downloaded to.
@@ -65,6 +73,11 @@ COPYFILE_DISABLE=1 tar -czf "$ARCHIVE_PATH" -C "$STAGE_DIR" .
 
 tar -xzf "$ARCHIVE_PATH" -C "$UNPACK_DIR"
 "$UNPACK_DIR/bin/simtool" --help >/dev/null
+# The unpacked simtool runs the AXe beside it.
+env -u SIMTOOL_AXE "$UNPACK_DIR/bin/simtool" doctor --json | grep -q "SimTool's own" || {
+  echo "The packaged simtool does not find its own AXe in libexec/axe" >&2
+  exit 1
+}
 
 cat > "$NOTES_PATH" <<EOF
 # SimTool ${VERSION}
@@ -83,7 +96,11 @@ Tested on macOS ${SIMTOOL_MIN_MACOS}+ with ${SIMTOOL_TESTED_XCODE}.
 Runtime prerequisites:
 - Xcode or Command Line Tools with simulator support.
 - Installed iOS simulator runtimes for simulator commands.
-- AXe is optional and required for accessibility automation commands.
+
+SimTool carries its own AXe (\`libexec/axe\`): AXe ${BUNDLED_AXE%%-simtool*} with SimTool's patches
+(${BUNDLED_AXE}), which drives the accessibility tree, typing and buttons, and physical iPhones and
+iPads. AXe is free software under the GNU GPL v3, a program of its own beside SimTool; its licence and
+where its source is are in \`libexec/axe\` and \`Vendor/AXe\` of this release's source.
 
 Archive: $(basename "$ARCHIVE_PATH")
 SHA-256: $(cut -d ' ' -f 1 "$CHECKSUM_PATH")

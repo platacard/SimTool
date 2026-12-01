@@ -16,7 +16,7 @@ extension TestEvidenceLevel: ExpressibleByArgument {}
 struct SimTool: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "simtool",
-        abstract: "Stream and automate Apple Simulators.",
+        abstract: "Stream and automate Apple Simulators, and a connected iPhone or iPad through AXe.",
         version: SimToolVersion.current,
         subcommands: [
             Serve.self,
@@ -28,6 +28,7 @@ struct SimTool: AsyncParsableCommand {
             Ps.self,
             Reap.self,
             Doctor.self,
+            AxeCommand.self,
             Input.self,
             AX.self,
             Logs.self,
@@ -62,24 +63,40 @@ struct CommonJSON: ParsableArguments {
 }
 
 struct Devices: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "List simulators known to xcrun simctl.")
+    static let configuration = CommandConfiguration(
+        abstract: "List simulators, and the physical iPhones and iPads AXe can drive.",
+        discussion: """
+        Simulators come from xcrun simctl. Physical devices — paired in Xcode, \
+        by cable or over the network, with Developer Mode on — come from AXe 2 \
+        (`axe list-devices`); `--device <udid or name>` takes either.
+        """
+    )
 
     @OptionGroup var common: CommonJSON
 
     func run() async throws {
-        let devices = try await SimulatorDeviceClient.listDevices()
+        let simulators = try await SimulatorDeviceClient.listDevices()
+        var note: String?
+        var physical: [SimulatorDevice] = []
+        do {
+            physical = try await PhysicalDevices.listDevices()
+        } catch {
+            note = "Physical devices are not listed: \(error.localizedDescription)"
+        }
+        let devices = simulators + physical
         let payload = DeviceListPayload(
             devices: devices,
-            selected: devices.first(where: { $0.state == "Booted" })?.udid
+            selected: simulators.first(where: { $0.state == "Booted" })?.udid
         )
         if common.json {
             try printJSON(payload)
         } else {
             makeNoora().table(
-                headers: ["Name", "Runtime", "State", "UDID"],
-                rows: devices.map { [$0.name, $0.runtime, $0.state, $0.udid] }
+                headers: ["Name", "Kind", "Runtime", "State", "UDID"],
+                rows: devices.map { [$0.name, $0.isPhysical ? ($0.model ?? "device") : "simulator", $0.runtime, $0.state, $0.udid] }
             )
         }
+        if let note { FileHandle.standardError.write(Data((note + "\n").utf8)) }
     }
 }
 
@@ -228,11 +245,12 @@ struct Doctor: AsyncParsableCommand {
 
     func run() async throws {
         async let simctl = check(executable: "/usr/bin/xcrun", arguments: ["--find", "simctl"])
-        async let axe = check(executable: "/usr/bin/which", arguments: ["axe"])
         let developerDir = DeveloperFrameworks.developerDir()
+        let axeLocation = try? await AxeClient.locate()
+        let axeVersion = axeLocation != nil ? try? await AxeClient.version() : nil
         var checks = [
             ToolCheck(name: "simctl", available: await simctl.available, detail: await simctl.detail),
-            ToolCheck(name: "axe", available: await axe.available, detail: await axe.detail),
+            Self.axeCheck(axeLocation, version: axeVersion),
             framework(named: "CoreSimulator", developerDir: developerDir),
             framework(named: "SimulatorKit", developerDir: developerDir),
         ]
@@ -241,6 +259,9 @@ struct Doctor: AsyncParsableCommand {
         var foldable = [await FoldableReadiness.runtimeCheck(), await FoldableReadiness.previewCheck(executable: executable, developerDir: developerDir)]
         foldable += await FoldableReadiness.inputChecks(for: (try? await SimulatorDeviceClient.listDevices()) ?? [])
         checks += foldable.map { ToolCheck(name: $0.name, available: $0.available, detail: $0.detail) }
+        if let axeVersion, axeVersion >= AxeVersion.supported {
+            checks.append(Self.physicalDevicesCheck(try? await PhysicalDevices.listDevices()))
+        }
         checks.append(Self.networkLoggerCheck(await networkLoggerReport()))
         if common.json {
             try printJSON(["checks": checks])
@@ -249,6 +270,40 @@ struct Doctor: AsyncParsableCommand {
                 [$0.name, $0.status ?? ($0.available ? "available" : "missing"), $0.detail]
             })
         }
+    }
+
+    /// AXe: which one SimTool runs — its own, the one `SIMTOOL_AXE` names, or
+    /// the one in PATH — and whether it is the release SimTool expects: 2 or
+    /// later, which a physical device needs; a simulator still works with 1.x.
+    static func axeCheck(_ location: AxeClient.Location?, version: AxeVersion?) -> ToolCheck {
+        guard let location else {
+            return ToolCheck(name: "axe", available: false, detail: "not found — the accessibility tree, typing, and every physical device need it. \(AxeClient.installHint)")
+        }
+        let path = location.url.path
+        let which = switch location.source {
+        case .bundled: "SimTool's own"
+        case .environment: AxeClient.environmentKey
+        case .path: "PATH"
+        }
+        guard let version else {
+            return ToolCheck(name: "axe", available: false, detail: "\(path) (\(which)): `axe --version` did not answer", status: "broken")
+        }
+        guard version >= AxeVersion.supported else {
+            return ToolCheck(name: "axe", available: false, detail: "AXe \(version) at \(path) (\(which)): SimTool expects AXe \(AxeVersion.supported.major) or later, and a physical device needs it — brew upgrade axe", status: "outdated")
+        }
+        return ToolCheck(name: "axe", available: true, detail: "AXe \(version) at \(path) (\(which))")
+    }
+
+    /// The physical devices AXe can drive, as one line.
+    static func physicalDevicesCheck(_ devices: [SimulatorDevice]?) -> ToolCheck {
+        guard let devices else {
+            return ToolCheck(name: "physical devices", available: true, detail: "AXe could not list them.", status: "not checked")
+        }
+        guard !devices.isEmpty else {
+            return ToolCheck(name: "physical devices", available: true, detail: "None paired: pair an iPhone or iPad in Xcode and turn on Developer Mode.", status: "none")
+        }
+        let listed = devices.map { "\($0.name) (\($0.model ?? "device"), \($0.state))" }.joined(separator: ", ")
+        return ToolCheck(name: "physical devices", available: true, detail: listed + ". `simtool axe doctor --udid <udid>` checks one.", status: "\(devices.count) paired")
     }
 
     /// What answered about the app's network logger: nothing (no server of this
@@ -343,7 +398,7 @@ extension Input {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let output = try await ActivityReporter(device: device).touch(SimulatorInputPayload(action: "tap", x: x, y: y, id: id, label: label)) {
                 .tap(at: try await SimulatorInputClient.touchPoint(deviceUDID: device.udid, x: x, y: y, id: id, label: label, action: "Tap"))
             } play: { stroke in
@@ -368,7 +423,7 @@ extension Input {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let input = SimulatorInputPayload(action: "long-press", x: x, y: y, id: id, label: label, duration: duration)
             let output = try await ActivityReporter(device: device).touch(input) {
                 let point = try await SimulatorInputClient.touchPoint(deviceUDID: device.udid, x: x, y: y, id: id, label: label, action: "Long press")
@@ -392,7 +447,7 @@ extension Input {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let output = try await ActivityReporter(device: device).command(SimulatorInputPayload(action: "type", text: text)) {
                 try await SimulatorInputClient.typeText(text, deviceUDID: device.udid)
             }
@@ -480,7 +535,7 @@ extension Input {
         }
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let input = SimulatorInputPayload(action: "swipe", startX: startX, startY: startY, endX: endX, endY: endY, duration: duration, velocity: velocity, hold: hold)
             let output = try await ActivityReporter(device: device).touch(input) {
                 SimulatorInputClient.swipeStroke(
@@ -518,7 +573,7 @@ extension Input {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let input = SimulatorInputPayload(action: "scroll", x: x, y: y, direction: direction.rawValue, distance: distance)
             let output = try await ActivityReporter(device: device).touch(input) {
                 try await SimulatorInputClient.scrollStroke(deviceUDID: device.udid, direction: direction, distance: distance, x: x, y: y)
@@ -548,7 +603,7 @@ extension Input {
         }
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let velocity = FlingSpeed.parse(speed) ?? FlingSpeed.normal
             let input = SimulatorInputPayload(action: "fling", x: x, y: y, velocity: velocity, direction: direction.rawValue)
             let output = try await ActivityReporter(device: device).touch(input) {
@@ -582,7 +637,7 @@ extension Input {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let input = SimulatorInputPayload(action: "drag", startX: startX, startY: startY, endX: endX, endY: endY, velocity: velocity, hold: hold, press: press)
             let output = try await ActivityReporter(device: device).touch(input) {
                 .drag(
@@ -600,21 +655,24 @@ extension Input {
     }
 
     struct Button: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(commandName: "button", abstract: "Press a simulator hardware button.")
+        static let configuration = CommandConfiguration(commandName: "button", abstract: "Press a hardware button.")
 
-        @Argument(help: "home, app-switcher (Home pressed twice), lock, side-button, siri, apple-pay") var name: String
+        @Argument(help: "home, app-switcher (Home pressed twice), lock, side-button, siri, apple-pay — a physical device takes home, lock and siri") var name: String
         @Option var device: String?
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let output = try await ActivityReporter(device: device).command(SimulatorInputPayload(action: "button", name: name)) {
-                if name.lowercased() == "home" {
-                    try await ProcessRunner.runXcrun(["simctl", "launch", device.udid, "com.apple.springboard"])
+                if device.isPhysical {
+                    if name.lowercased() == "app-switcher" { throw PhysicalDevices.unsupported("The app switcher button", device: device.name) }
+                    return try await PhysicalDeviceInput.button(name, deviceName: device.name, deviceUDID: device.udid)
+                } else if name.lowercased() == "home" {
+                    return try await ProcessRunner.runXcrun(["simctl", "launch", device.udid, "com.apple.springboard"])
                 } else if name.lowercased() == "app-switcher" {
-                    try await SimulatorInputClient.openAppSwitcher(deviceUDID: device.udid)
+                    return try await SimulatorInputClient.openAppSwitcher(deviceUDID: device.udid)
                 } else {
-                    try await SimulatorInputClient.button(name, deviceUDID: device.udid)
+                    return try await SimulatorInputClient.button(name, deviceUDID: device.udid)
                 }
             }
             try emitCommandResult(output, json: common.json)
@@ -753,7 +811,7 @@ extension AX {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             if flat {
                 let tree = try await SimulatorAccessibilityClient.normalizedTree(deviceUDID: device.udid)
                 try printJSON(SimulatorAccessibilityClient.flatten(tree, labeledOnly: labeled))
@@ -776,7 +834,7 @@ extension AX {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let payload = try await SimulatorAccessibilityClient.findNodes(needle: needle, deviceUDID: device.udid, includeRaw: raw)
             if common.json {
                 try printJSON(payload)
@@ -2267,7 +2325,7 @@ struct DuoRender: AsyncParsableCommand {
 struct Serve: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Start a local simulator stream server.")
 
-    @Option(name: .shortAndLong, help: "Simulator UDID or name. Defaults to `simulator:` from .simtool/config.yml, else the first booted simulator.")
+    @Option(name: .shortAndLong, help: "Simulator UDID or name — or a physical iPhone or iPad's (`simtool devices` lists them; needs AXe 2). Defaults to `simulator:` from .simtool/config.yml, else the first booted simulator.")
     var device: String?
 
     @Option(help: "App bundle id to scope log capture to by default (enables stdout/print capture, restarts the app).")
@@ -2364,7 +2422,16 @@ struct Serve: AsyncParsableCommand {
         // directly, so serving never requires the Simulator.app window.
         let booted: SimulatorDevice
         var startAsleep = false
-        if asleep, case let resolved = try await SimulatorDeviceClient.resolve(parameters.device), resolved.state == "Shutdown" {
+        if let physical = try await SimulatorDeviceClient.physicalDevice(parameters.device) {
+            // A physical iPhone or iPad: streamed and driven through AXe, never
+            // booted or shut down by SimTool — `--asleep` and `--idle-timeout`
+            // have nothing to do for it.
+            try await AxeClient.requireSupported(for: "Streaming a physical iPhone or iPad")
+            if !parameters.network, !(app ?? "").isEmpty {
+                FileHandle.standardError.write(Data("An app on a physical device reaches this server over the network only: without --network its network calls and state are not seen, and it gets no proxy to the Mac's VPN.\n".utf8))
+            }
+            booted = physical
+        } else if asleep, case let resolved = try await SimulatorDeviceClient.resolve(parameters.device), resolved.state == "Shutdown" {
             // Off it stays, until it is used.
             booted = resolved
             startAsleep = true
@@ -2649,6 +2716,13 @@ func reportDetachedSession(_ session: SessionInfo, json: Bool) throws {
     }
 }
 
+/// The device as `serve` names it: a physical one says so, with its model.
+func deviceLine(_ device: SimulatorDevice) -> String {
+    guard device.isPhysical else { return device.name }
+    let model = device.model.map { $0 == device.name ? "" : " · \($0)" } ?? ""
+    return "\(device.name)\(model) — a physical device, through AXe: touches, typing, keys, buttons, the accessibility tree and screenshots; what only a simulator does is refused"
+}
+
 /// The browser viewer is opt-in: it opens only when the user passes `--web`, and
 /// never for machine-facing invocations (JSON output, detached children). The
 /// server starts and prints its URL regardless.
@@ -2695,7 +2769,8 @@ func runViewer(
     // the server stops and shuts it down once nothing uses it. Taken before
     // the sweep below, which leaves a held simulator to its lease. One that
     // starts asleep is off: there is nothing to hold until it is started.
-    let bootPID = startAsleep ? nil : await SimulatorHold.adopt(device, idleTimeout: idleTimeout).bootPID
+    // A physical device is nobody's to hold.
+    let bootPID = startAsleep || device.isPhysical ? nil : await SimulatorHold.adopt(device, idleTimeout: idleTimeout).bootPID
     // Power down simulators left booted by earlier SimTool runs that were
     // SIGKILLed or crashed before they could clean up after themselves.
     await reapDeadSessions()
@@ -2743,17 +2818,23 @@ func runViewer(
     } else if isatty(STDOUT_FILENO) == 1 {
         makeNoora().success(.alert("SimTool server started", takeaways: ([
             "Open \(server.baseURL)",
-            "Device: \(device.name)",
+            "Device: \(deviceLine(device))",
         ] + networkLines).map { "\($0)" }))
     } else {
         // Noora suppresses alerts when stdout is not a terminal; scripts that
         // pipe `simtool run`/`serve` still need the viewer URL to automate
         // opening it, so report it as plain text.
-        let lines = ["SimTool server started", "Open \(server.baseURL)", "Device: \(device.name)"] + networkLines
+        let lines = ["SimTool server started", "Open \(server.baseURL)", "Device: \(deviceLine(device))"] + networkLines
         FileHandle.standardOutput.write(Data((lines.joined(separator: "\n") + "\n").utf8))
     }
     if openBrowser {
         _ = try? await ProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/open"), arguments: [server.baseURL])
+    }
+    if device.isPhysical {
+        // A physical device stays as it is: nothing to power down while idle.
+        // The server runs until it is stopped (`installSignalTrap`).
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+        exit(0)
     }
     // The server stays up until it is stopped; its simulator is off while
     // nobody uses it, and on again when someone does.
@@ -2910,7 +2991,7 @@ func installSignalTrap(sessionId: String, server: StreamServer) {
 /// off holds none: whatever boot of it runs now is someone else's. Safe to
 /// call more than once.
 func gracefulShutdown(sessionId: String, server: StreamServer, notice: ServerStopNotice) async {
-    let holds = server.powerState.state != .off
+    let holds = server.powerState.state != .off && !server.config.device.isPhysical
     server.announceStop(notice)
     // A moment for the event to reach the pages before their streams close.
     try? await Task.sleep(for: .milliseconds(300))

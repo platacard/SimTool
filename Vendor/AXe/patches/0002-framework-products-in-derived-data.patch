@@ -1,0 +1,13 @@
+diff --git a/scripts/build.sh b/scripts/build.sh
+index fca80fc..b9d1c87 100755
+--- a/scripts/build.sh
++++ b/scripts/build.sh
+@@ -439,6 +439,8 @@ function framework_build() {
+     -configuration "${FRAMEWORK_CONFIGURATION}" \
+     -derivedDataPath "${DERIVED_DATA_PATH}" \
+     build \
++    SYMROOT="${DERIVED_DATA_PATH}/Build/Products" \
++    OBJROOT="${DERIVED_DATA_PATH}/Build/Intermediates.noindex" \
+     SKIP_INSTALL=NO \
+     ONLY_ACTIVE_ARCH=NO \
+     ARCHS="$AXE_BUILD_ARCHS" \

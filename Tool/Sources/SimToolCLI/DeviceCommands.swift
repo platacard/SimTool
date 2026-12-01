@@ -513,7 +513,8 @@ extension AppCommand {
     struct Install: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "install",
-            abstract: "Install a built app on the simulator: a .app bundle, an .ipa, or a tar of a .app."
+            abstract: "Install a built app on the simulator: a .app bundle, an .ipa, or a tar of a .app.",
+            discussion: "On a physical iPhone or iPad (--device) through devicectl: a build for iphoneos, signed with a profile that names the device."
         )
 
         @Argument(help: "The .app, .ipa or .tar.") var path: String
@@ -521,7 +522,7 @@ extension AppCommand {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let installed = try await SimulatorAppInstaller.install(URL(fileURLWithPath: (path as NSString).expandingTildeInPath), deviceUDID: device.udid)
             await ActivityReporter(device: device).done(kind: "install", title: "Install " + installed.name, detail: installed.bundleId)
             if common.json { try printJSON(installed) } else { print("Installed \(installed.name) (\(installed.bundleId))") }
@@ -547,7 +548,7 @@ extension Input {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             guard let orientation else {
                 let now = try await SimulatorOrientation.read(deviceUDID: device.udid)
                 if common.json { try printJSON(["orientation": now.rawValue]) } else { print(now.rawValue) }

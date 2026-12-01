@@ -1,7 +1,7 @@
 # SimTool
 
-Stream, drive and inspect iOS Simulators from a browser, a terminal or an AI
-agent.
+Stream, drive and inspect iOS Simulators — and a connected iPhone or iPad —
+from a browser, a terminal or an AI agent.
 
 ![The SimTool viewer: the simulator on the left; on the right the app's network traffic, with a WebSocket session's messages and the picked message's payload](docs/images/simtool-viewer.png)
 
@@ -22,10 +22,16 @@ SimTool runs a local server beside a simulator and gives you:
   of any protocol (HTTP, gRPC, WebSocket, …), and `SimToolStateLogger` streams
   `@Observable` model state. Both are for debug builds.
 - **An HTTP API** — what the viewer and the CLI use, open to your own tools.
+- **A physical iPhone or iPad** — paired in Xcode, by cable or over the
+  network: the same viewer and `--device`, with touches, typing, buttons and
+  the accessibility tree through [AXe](https://github.com/cameroncooke/AXe) 2
+  ([physical devices](docs/physical-devices.md)).
 
 ## Install
 
-Apple silicon (arm64), macOS 14 or newer, Xcode with simulator runtimes.
+Apple silicon (arm64), macOS 14 or newer, and Xcode with simulator runtimes.
+SimTool carries its own [AXe](https://github.com/cameroncooke/AXe), which drives
+the accessibility tree, typing and physical devices.
 
 ```sh
 brew tap platacard/simtool
@@ -52,6 +58,7 @@ Any simulator, without a project:
 ```sh
 simtool devices --json
 simtool serve --device "iPhone 17 Pro" --web
+simtool serve --device "My iPhone" --web   # a paired iPhone, through AXe 2
 ```
 
 Then drive it from a terminal, a script or an agent:
@@ -65,7 +72,7 @@ simtool test run .simtool/tests/login.yml
 
 ## In your app
 
-Link the libraries in debug builds, pinned to the release of your CLI:
+Link the libraries in debug builds (iOS 17 or later), pinned to the release of your CLI:
 
 ```swift
 .package(url: "https://github.com/platacard/SimTool.git", exact: "1.2.1"),
@@ -90,6 +97,8 @@ chat?.received(.text(json), channel: "chat:1")      // and any other protocol, c
   processes and simulators SimTool holds
 - [Automation from the CLI](docs/automation.md) — input, accessibility, logs,
   network, settings, a slim simulator
+- [A physical iPhone or iPad](docs/physical-devices.md) — what AXe 2 drives on a
+  real device, what stays a simulator's
 - [Tests and sessions](docs/tests.md) — YAML tests, verdicts, evidence, sharing
 - [Building and launching apps](docs/app-build.md) — builds, caching, Xcode over
   MCP, launch arguments

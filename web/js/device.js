@@ -1,7 +1,7 @@
 // Everything that acts on the device: the toolbar, the clipboard and Photos,
 // the live finger on the screen, wheel scrolling, and the Mac keyboard.
 
-const deviceInfo = { name: "", udid: "", app: "", runtime: "" };
+const deviceInfo = { name: "", udid: "", app: "", runtime: "", physical: false, model: "" };
 
 // ---- Toolbar actions: each one confirms what it did ----
 
@@ -595,7 +595,7 @@ canvas.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
   if (event.pointerType === "touch" && touch && touch.pointerId !== event.pointerId) { addSecondFinger(event); return; }
   // A click that dismisses a menu must not also tap the device.
-  if (closeMenu()) { event.preventDefault(); return; }
+  if (closeMenu() || closeLaunchMenu()) { event.preventDefault(); return; }
   // A tap on the screen takes the keys back from a SimTool field — not from
   // the phone's own keyboard, which goes on typing into the next field.
   if (keyboardBridge.enabled && isEditableTarget(document.activeElement) && !document.activeElement.classList.contains("soft-typing")) document.activeElement.blur();
@@ -800,7 +800,7 @@ const isSoftKeyboardChord = (event) => event.code === "KeyK" && event.metaKey &&
 const isPasteChord = (event) => event.code === "KeyV" && event.metaKey && !event.ctrlKey && !event.altKey;
 
 function modalOpen() {
-  return !$("menu").hidden || !$("paletteScrim").hidden || !$("dialogScrim").hidden || !$("procsScrim").hidden || !$("networkScrim").hidden || !$("notePop").hidden;
+  return !$("menu").hidden || !$("launchMenu").hidden || !$("paletteScrim").hidden || !$("dialogScrim").hidden || !$("procsScrim").hidden || !$("networkScrim").hidden || !$("notePop").hidden;
 }
 
 function popupOpen() {
@@ -902,7 +902,7 @@ $("sbUdid").addEventListener("click", () => { if (deviceInfo.udid) copyText(devi
 // Device actions act on the live device: off while it is unreachable or a recording plays.
 function updateDeviceButtons() {
   const usable = screenState.connection === "live" && app.dataset.mode !== "replay";
-  for (const id of ["homeButton", "screenshotButton", "shakeButton", "rotateButton"]) $(id).disabled = !usable;
+  for (const id of ["homeButton", "screenshotButton", "shakeButton", "rotateButton", "launchMenuButton"]) $(id).disabled = !usable;
   // A recording in progress can always be stopped; one being saved cannot.
   $("recordButton").disabled = capture.recording ? capture.recording.state !== "recording" : !usable;
   renderFold();

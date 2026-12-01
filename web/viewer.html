@@ -65,6 +65,7 @@
       <symbol id="i-note" viewBox="0 0 16 16"><path d="M2.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H7.2L4.5 13.5V11h-1a1 1 0 0 1-1-1Z"/><path d="M5.2 5.5h5.6M5.2 8h3.6"/></symbol>
       <symbol id="i-edit" viewBox="0 0 16 16"><path d="M10.6 2.6a1.3 1.3 0 0 1 1.8 0l1 1a1.3 1.3 0 0 1 0 1.8L5.6 13.2l-3.1.8.8-3.1Z"/><path d="m9.4 3.8 2.8 2.8"/></symbol>
       <symbol id="i-fold-open" viewBox="0 0 16 16"><rect x="1.5" y="3.5" width="13" height="9" rx="1.2"/><path d="M8 3.5v9" stroke-dasharray="1.2 1.8"/></symbol>
+      <symbol id="i-launch" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M6.6 5.6v4.8a.3.3 0 0 0 .46.25l3.7-2.4a.3.3 0 0 0 0-.5L7.06 5.35a.3.3 0 0 0-.46.25Z"/></symbol>
     </defs>
   </svg>
 
@@ -80,6 +81,7 @@
         <button class="tb-btn" type="button" id="screenshotButton" aria-label="Save screenshot" data-tip="Save screenshot" data-key="⌘S" aria-keyshortcuts="Meta+S"><svg class="ic" aria-hidden="true"><use href="#i-camera"/></svg></button>
         <button class="tb-btn tb-rec" type="button" id="recordButton" aria-label="Record video" data-tip="Record video" data-key="⌘R" aria-keyshortcuts="Meta+R"><svg class="ic" aria-hidden="true"><use href="#i-record"/></svg><span class="rec-dot" aria-hidden="true"></span><span class="rec-time" id="recordTime"></span></button>
         <button class="tb-btn tb-menu tb-caret" type="button" id="captureMenuButton" aria-haspopup="menu" aria-expanded="false" aria-label="Screenshot and video options" data-tip="Screenshot and video options — the frame, copy, download"><svg class="ic frame-mark" aria-hidden="true"><use href="#i-bezel"/></svg><svg class="ic caret" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
+        <button class="tb-btn tb-menu" type="button" id="launchMenuButton" aria-haspopup="menu" aria-expanded="false" aria-label="Start an app with arguments" data-tip="Start an app — with a launch profile, arguments used before, or your own"><svg class="ic" aria-hidden="true"><use href="#i-launch"/></svg></button>
         <button class="tb-btn" type="button" id="shakeButton" aria-label="Shake" data-tip="Shake" data-key="⌃⌘Z" aria-keyshortcuts="Control+Meta+Z"><svg class="ic" aria-hidden="true"><use href="#i-shake"/></svg></button>
       </div>
 
@@ -115,6 +117,7 @@
               <div class="note-layer" id="noteLayer" aria-hidden="true"></div>
               <video class="replay-video" id="replayVideo" playsinline></video>
               <div class="replay-note" id="replayNote" hidden>The recording is unavailable — the timeline still works.</div>
+              <div class="picture-note" id="pictureNote" role="status" hidden><span>Picture paused while measuring — the last frame</span><button class="btn btn-sm" type="button" id="pictureResume">Resume</button></div>
               <div class="placeholder" id="placeholder">Connecting to the simulator…</div>
               <div class="offline-veil" id="offlineVeil">
                 <div class="veil-card" role="alert">
@@ -139,7 +142,7 @@
           </div>
         </div>
 
-        <div class="device-bar" id="deviceBar" role="toolbar" aria-label="Orientation and keyboard">
+        <div class="device-bar" id="deviceBar" role="toolbar" aria-label="Orientation, keyboard and picture">
           <button class="tb-btn" type="button" id="rotateButton" aria-label="Rotate left" aria-description="⌘→ rotates right" data-tip="Rotate left · ⌘→ right" data-key="⌘←" aria-keyshortcuts="Meta+ArrowLeft Meta+ArrowRight"><svg class="ic" aria-hidden="true"><use href="#i-rotate"/></svg></button>
           <span class="fold-group" id="foldGroup" hidden>
             <span class="seg" role="group" aria-label="Pose">
@@ -150,6 +153,7 @@
             <button class="pill" type="button" id="view3dButton" aria-pressed="false" data-tip="Show the device in 3D"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cube"/></svg>3D</button>
           </span>
           <button class="tb-btn tb-menu" type="button" id="keyboardButton" aria-haspopup="menu" aria-expanded="false" aria-label="Keyboard" data-tip="Keyboard — the software keyboard and the Mac keyboard"><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg><svg class="ic caret" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
+          <button class="tb-btn" type="button" id="pictureButton" aria-pressed="false" aria-label="Pause the picture" data-tip="Pause the picture"><svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg></button>
         </div>
 
         <div class="readout mono" id="readout" aria-hidden="true">
@@ -168,6 +172,7 @@
           <button role="tab" class="tab" type="button" id="tab-state" data-tab="state" aria-controls="panel-state" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+3">State <span class="count" id="count-state"></span></button>
           <button role="tab" class="tab" type="button" id="tab-ax" data-tab="ax" aria-controls="panel-ax" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+4">Accessibility</button>
           <button role="tab" class="tab" type="button" id="tab-device" data-tab="device" aria-controls="panel-device" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+7">Device</button>
+          <button role="tab" class="tab" type="button" id="tab-performance" data-tab="performance" aria-controls="panel-performance" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+8">Performance</button>
           <button role="tab" class="tab" type="button" id="tab-tests" data-tab="tests" aria-controls="panel-tests" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+5">Tests <span class="count" id="count-tests"></span><span class="count-err" id="err-tests" hidden></span></button>
           <button role="tab" class="tab" type="button" id="tab-activity" data-tab="activity" aria-controls="panel-activity" aria-selected="false" tabindex="-1" aria-keyshortcuts="Alt+6">Activity <span class="count" id="count-activity"></span><span class="count-err" id="err-activity" hidden></span></button>
         </div>
@@ -178,6 +183,7 @@
         <div class="panel" role="tabpanel" id="panel-device" aria-labelledby="tab-device" hidden></div>
         <div class="panel" role="tabpanel" id="panel-tests" aria-labelledby="tab-tests" hidden></div>
         <div class="panel" role="tabpanel" id="panel-activity" aria-labelledby="tab-activity" hidden></div>
+        <div class="panel" role="tabpanel" id="panel-performance" aria-labelledby="tab-performance" hidden></div>
       </section>
     </main>
 
@@ -194,6 +200,8 @@
   </div>
 
   <div class="menu" id="menu" role="menu" hidden></div>
+  <div class="menu launch-menu" id="launchMenu" hidden></div>
+  <div class="menu launch-sub" id="launchSub" role="menu" aria-label="Launch options" hidden></div>
   <div class="popover" id="popover" role="dialog" hidden></div>
   <div class="tip" id="tip" aria-hidden="true" hidden></div>
   <div class="scrim" id="procsScrim" hidden>
@@ -270,8 +278,11 @@
 {{js/tests.js}}
 {{js/review.js}}
 {{js/activity.js}}
+{{js/performance.js}}
+{{js/recordings.js}}
 {{js/settings.js}}
 {{js/processes.js}}
+{{js/launch.js}}
 {{js/palette.js}}
 {{js/events.js}}
 {{js/remote.js}}

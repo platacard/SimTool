@@ -147,6 +147,7 @@ let menuOpener = null;
 // A menu that does not fit under y opens with its bottom at `above`, when given.
 function openMenu(x, y, items, opener, above) {
   const menu = $("menu");
+  if (typeof closeLaunchMenu === "function") closeLaunchMenu();
   if (!menu.hidden) setMenuExpanded(false);
   menu.innerHTML = "";
   for (const item of items) {

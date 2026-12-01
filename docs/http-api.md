@@ -25,6 +25,7 @@ POST /api/v1/app/install
 GET /api/v1/app/install
 POST /api/v1/app/launch
 POST /api/v1/app/launched
+GET /api/v1/apps
 GET /api/v1/network/condition
 POST /api/v1/network/condition
 DELETE /api/v1/network/condition
@@ -51,6 +52,17 @@ GET /api/v1/recording
 POST /api/v1/recording
 POST /api/v1/recording/stop
 GET /api/v1/recording/<id>/video
+GET /api/v1/performance?after=<seq>
+POST /api/v1/performance/marks
+DELETE /api/v1/performance/marks/<id>
+POST /api/v1/performance/picture
+POST /api/v1/performance/sampling
+POST /api/v1/performance/recording
+POST /api/v1/performance/recording/stop
+GET /api/v1/performance/recordings
+GET /api/v1/performance/recordings/<id>
+DELETE /api/v1/performance/recordings/<id>
+DELETE /api/v1/performance
 GET /api/v1/processes
 POST /api/v1/processes/<pid>/kill
 POST /api/v1/processes/kill-orphans
@@ -68,6 +80,30 @@ or `server.host` is refused too, so a DNS-rebinding page whose name resolves to
 127.0.0.1 is not this server either. The viewer runs under a Content Security
 Policy that allows only its own files from `/assets/`; nothing under `web/` may
 be inline script or `<style>`.
+
+A server streaming a physical iPhone or iPad ([physical devices](physical-devices.md))
+says so in `/config` — `"physical": true` and the device's `model` — and answers
+`501` with `{"error": "… works on a simulator only: <device> is a physical
+device. …"}` to what only a simulator does: `POST /api/v1/input/paste-image`,
+`/api/v1/photos`, `GET`/`POST /api/v1/device`, `GET /api/v1/app`, `POST
+/api/v1/app/reveal`, `POST`/`DELETE /api/v1/camera`, `POST
+/api/v1/camera/webcam`, `/logs/capture`, `/tests/start`, `/tests/run`,
+`/recording`, and `POST`/`DELETE /api/v1/network/condition`. `POST
+/api/v1/app/install` and `/app/launch` go through `devicectl` (a build signed
+for the device); a launch on the device carries the loggers' variables with
+the server's network address and `SIMTOOL_PROXY_URL` when the server is open
+to the network, and `OS_ACTIVITY_DT_MODE`, so its console — OSLog mirrored
+onto it — goes to the Logs (`GET /api/v1/logs/capture`). `POST /api/v1/input`
+takes taps, long presses, swipes, drags, scrolls, flings, `type`, `rotate`,
+`launch`, `relaunch`, `terminate` (of the app this server launched) and the
+`home`, `lock` and `siri` buttons; `shake`, `pose`, `paste`, the keyboard
+switches and `app-switcher` answer `400` with the same sentence. Opened to the
+network, such a server's door also answers `CONNECT host:port` — an HTTP proxy
+for the app it launched, with `Proxy-Authorization: Basic` carrying the token
+from `SIMTOOL_PROXY_URL` (`407` without it, `403` for this Mac's loopback,
+`502` when the Mac cannot reach the host; any other server answers `405`). The input socket replays a finger once it lifts; the stream,
+the accessibility tree and `GET /api/v1/screenshot` (without a bezel) work as
+on a simulator.
 
 `/api/v1/status` names the device and its screen, the stream's metrics, whether
 the simulator is on (`power`) and `mac`: the Mac the server runs on, its local
@@ -138,6 +174,52 @@ batches — and is `null` while they have not moved.
 `processes/<pid>/kill` stops one as `simtool kill <pid>` does — 403 for a
 PID that is not SimTool's, and 409 for the server's own PID unless the body is
 `{"confirm": true}`, when it answers first and then stops.
+
+`performance` is a physical device's work, a sample a second, read through
+SimTool's AXe (`axe device-metrics`) from the device's Instruments hub — once
+sampling is started (`performance/sampling`, below) and until it is paused, or
+while a recording runs; asking reads nothing. It answers `supported` (false for a simulator, with
+the reason in `message`), `state` (`idle`, `starting`, `running`, `retrying`
+after the device locked or dropped off — it is read again shortly — or
+`unavailable`), `device` (`name`, `transport`: `wired` or `localNetwork`), `app`
+(`bundleId`, `pid` — the app launched on the device, or the served one),
+`sources`, `intervalSeconds`, `capacity` (the samples kept: 30 minutes), `seq`
+(the newest sample's number), `samples` after `after` (all kept without it) and
+`marks`. A sample has `seq`, `time` (Unix seconds) and what reported in time:
+`cpu` (`load`, percent of one core summed over the device's `cores`), `gpu`
+(`device`, `renderer`, `tiler`, percent), `fps` (frames Core Animation put on the
+screen), `processes` (the busiest others: `pid`, `name`, `cpu`, `memory` in
+bytes, `power` — the device's power score) and `app` (the same, with `energy`:
+Xcode's energy impact `total`, `cpu`, `gpu`, `display`, `networking`,
+`location`, `overhead` in the device's relative units, and `thermalState`).
+`performance/marks` sets a mark — `{"label": "…", "time": <Unix seconds>}`, now
+without a `time` — answered as `{"mark": {"id", "time", "label"}}`, and
+`DELETE /api/v1/performance/marks/<id>` takes one away (404 for an unknown id);
+every answer of `performance` lists them all. `performance/picture` with `{"paused":
+true}` pauses the device's picture so that it does not capture and encode its
+screen while it is measured — the viewers keep the last frame, the activity feed
+says who paused it, the samples get a *Picture off* mark — and `{"paused":
+false}` turns it on again; it answers `{"paused"}`, and every answer of
+`performance` carries `picturePaused` (409 for a simulator). The event stream's
+`device` topic carries `picturePaused` too. `performance/sampling` with `{"on":
+true}` starts reading the device, watched or not, until `{"on": false}` or the
+server stops — a server starts with it paused; it answers `{"on"}`, and every
+answer of `performance` carries `sampling`. `performance/recording` starts a
+recording — `{"name": "…"}`, or none for *Recording N* — and answers `{"recording":
+{"id", "name", "startedAt"}}`, which every answer of `performance` carries while
+it runs (409 when one runs already, or for a simulator); the server reads the
+device until `performance/recording/stop`, watched or not, which keeps it in the
+project's `.simtool/performance/<id>.json` and answers it. `performance/recordings`
+lists the project's recordings, newest first, on any server — each `id`, `name`,
+`startedAt`, `endedAt`, `device` (`name`, `model`, `osVersion`, `transport`),
+`app`, `picturePaused` (as it started), `intervalSeconds`, `summary`, `segments`
+(one from the start and one from each mark: `label`, `start`, `end`, `summary`)
+and `marks`; `performance/recordings/<id>` is one with its `samples`, and DELETE
+removes it (404 for an unknown id). A `summary` has `seconds`, `samples` and, for
+what was read, `fps`, `gpu` (percent), `cpu` and `appCPU` (percent of all the
+device's cores), `appEnergy` and `appMemoryMB` — each `count`, `avg`, `min`, `p5`,
+`p50`, `p95`, `max`; `DELETE /api/v1/performance` forgets the
+samples and marks (the numbering goes on).
 
 `tests/<session-id>/evidence/<file>` serves a recorded run's evidence — only
 the files its session lists (`network.jsonl`, `logs.jsonl`, `state.jsonl`,
@@ -386,10 +468,25 @@ downloaded again. Each server keeps its two newest in
 `~/Library/Caches/SimTool/builds/<simulator>/`. The activity feed shows the job
 as one `install` entry whose detail follows its progress.
 
-`POST /api/v1/app/launch` (`{"bundleId", "arguments", "environment"}`)
+`POST /api/v1/app/launch` (`{"bundleId", "profile", "arguments", "environment"}`)
 launches an installed app — terminating it first if it runs — with the
 server's loggers, camera and network conditions, and answers its `pid`; the app
-comes back that way when the simulator does.
+comes back that way when the simulator does. `profile` names a launch profile
+of the project config: its arguments and environment come first, `${VAR}`
+filled from the server's environment — and `${SIMTOOL_PROXY_URL}` from the
+server's own proxy, so a profile with `SIMTOOL_PROXY_URL: "${SIMTOOL_PROXY_URL}"`
+asks for it and is refused by a server that has none (a physical device served
+without `--network`, a simulator); a profile that does not exist, or a variable
+nothing defines, is refused (400) before anything launches — then the
+request's own, and its `deeplink` is opened once the app runs. Each launch is
+kept in the project's `.simtool/launch-history/<device>.json`: the profile by
+name and what the request added, never the profile's own values.
+`GET /api/v1/apps` lists the device's apps for the viewer's apps menu — a
+simulator's user apps, a physical device's installed ones — as `apps`, launched
+through SimTool most recently first, then those that run, then by name: each
+`bundleId`, `name`, `version`, `running`, `lastLaunchedAt` and `recent` (its
+last ways of launching, newest first, each once: `profile`, `arguments`,
+`environment`, `launchedAt`); with `servedApp` and the project's `profiles`.
 `POST /api/v1/app/launched` (`{"bundleId", "arguments", "environment", "pid"}`)
 tells the server about a launch made outside it — `simtool app launch` and
 test runs send it — so that, if the simulator goes off and on again, the server

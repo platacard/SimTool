@@ -108,6 +108,7 @@ extension SimulatorInputClient {
     /// Simulator.app's App Switcher: Home pressed twice in quick succession, as
     /// on a phone with a Home button.
     public static func openAppSwitcher(deviceUDID: String) async throws -> ProcessOutput {
+        try requireSimulator("The app switcher button", deviceUDID: deviceUDID)
         try await SimulatorDirectInputClient.shared.pressHome(times: 2, deviceUDID: deviceUDID)
         return ProcessOutput(status: 0)
     }
@@ -116,6 +117,7 @@ extension SimulatorInputClient {
     /// as the Eject key of a hardware keyboard: iOS shows the software keyboard
     /// a hardware keyboard keeps hidden, or hides it again.
     public static func toggleSoftwareKeyboard(deviceUDID: String) async throws -> ProcessOutput {
+        try requireSimulator("Showing or hiding the software keyboard", deviceUDID: deviceUDID)
         try await SimulatorDirectInputClient.shared.toggleSoftwareKeyboard(deviceUDID: deviceUDID)
         return ProcessOutput(status: 0)
     }
@@ -125,6 +127,7 @@ extension SimulatorInputClient {
     /// hardware keyboard connected one press may change nothing visible — so a
     /// second press follows when the first did not do it.
     public static func setSoftwareKeyboard(visible: Bool, deviceUDID: String) async throws -> ProcessOutput {
+        try requireSimulator("Showing or hiding the software keyboard", deviceUDID: deviceUDID)
         let shown = visible ? "shown" : "hidden"
         if try await softwareKeyboardOnScreen(deviceUDID: deviceUDID) == visible {
             return ProcessOutput(status: 0, stdout: Data("The software keyboard is already \(shown).".utf8))
@@ -152,6 +155,7 @@ extension SimulatorInputClient {
     /// typing as coming from a hardware keyboard and keeps the software one out
     /// of the way; disconnected, the software keyboard comes up for every field.
     public static func setHardwareKeyboard(connected: Bool, deviceUDID: String) async throws -> ProcessOutput {
+        try requireSimulator("Connecting the hardware keyboard", deviceUDID: deviceUDID)
         if connected {
             // Apps hide the software keyboard only while the keyboard daemon's
             // automatic minimization is on, and a new simulator leaves it unset

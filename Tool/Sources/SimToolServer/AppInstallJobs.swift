@@ -25,8 +25,19 @@ struct AppInstallLaunch: Codable, Equatable, Sendable {
 /// `POST /api/v1/app/launch`: launches an installed app — again, if it runs.
 struct AppLaunchRequest: Decodable {
     var bundleId: String
+    /// A launch profile from the project config: its arguments and environment come first — `${VAR}`
+    /// filled from the server's environment — then the request's own.
+    var profile: String?
     var arguments: [String]?
     var environment: [String: String]?
+}
+
+/// `GET /api/v1/apps`: what the apps menu offers — the device's apps, most recently launched through
+/// SimTool first, and the project's launch profiles.
+struct InstalledAppsPayload: Encodable {
+    var servedApp: String?
+    var apps: [InstalledApp]
+    var profiles: [LaunchProfile]
 }
 
 /// One install from a URL, as `GET /api/v1/app/install` answers it.
