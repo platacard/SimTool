@@ -1,0 +1,526 @@
+diff --git a/Sources/AXe/Commands/TouchStream.swift b/Sources/AXe/Commands/TouchStream.swift
+new file mode 100644
+index 0000000..3b1df1b
+--- /dev/null
++++ b/Sources/AXe/Commands/TouchStream.swift
+@@ -0,0 +1,392 @@
++import ArgumentParser
++import CoreGraphics
++import Darwin
++import Foundation
++
++/// `axe touch-stream`: a physical device's touches and keys as they happen, one line at a time on
++/// standard input, for a client that relays a person's finger — a remote screen. A contact goes down,
++/// moves and lifts in lines of their own, each sent to the device as it arrives, where `touch`, `swipe`
++/// and `draw` send a whole gesture once it is known. The input lease is held from the first line until
++/// the stream has been quiet for `--idle-release` seconds with no finger down, so other AXe commands
++/// reach the device between bursts.
++struct TouchStream: AsyncParsableCommand {
++    static let configuration = CommandConfiguration(
++        commandName: "touch-stream",
++        abstract: "Relay touches and keys to a physical device as they happen, one line each on standard input.",
++        discussion: """
++        Each line, coordinates in points in the current orientation:
++
++          down X Y [X2 Y2] [edge=left|top|bottom]   one finger (or two) goes down
++          move X Y [X2 Y2]                          it moves
++          up X Y [X2 Y2]                            it lifts
++          key USAGE [MODIFIER...]                   a key pressed and released, the modifiers held around it
++          release                                   end the input lease now, with no finger down
++
++        Prints {"event":"ready"} once, {"event":"opened","ms":…} and {"event":"released"} around each lease,
++        and {"event":"error","line":N,"code":…,"message":…} for a line that failed. A failed line ends the
++        lease, lifting any finger it left down. The end of input does the same and exits.
++
++        A finger down with no line for --still-interval is reported held still, as a screen reports one:
++        moves a point across its way and back. iOS keeps a scroll's speed through a pause without moves,
++        so without them a finger that stops before it lifts flings the content on. Lines that pile up
++        behind a slow call (a lease opening) are played at the pace they came, a moment late: the
++        gesture stays the one the finger made.
++
++        Examples:
++          printf 'down 200 600\\nmove 200 500\\nmove 200 400\\nup 200 400\\n' | axe touch-stream --udid <UDID>
++        """
++    )
++
++    @Option(name: .customLong("udid"), help: "UDID of the physical device.")
++    var udid: String
++
++    @Option(name: .customLong("idle-release"), help: "Seconds without input, no finger down, before the lease ends (default 1).")
++    var idleRelease: Double = 1
++
++    @Option(name: .customLong("still-interval"), help: "Seconds between the moves that report a finger held still (default 0.015; 0 sends none).")
++    var stillInterval: Double = 0.015
++
++    @Flag(name: .customLong("trace"), help: "Print {\"event\":\"done\",\"line\":N,\"waitedMs\":…,\"tookMs\":…} for every line.")
++    var trace = false
++
++    func validate() throws {
++        guard idleRelease.isFinite, (0.05...50).contains(idleRelease) else {
++            throw ValidationError("--idle-release must be between 0.05 and 50 seconds")
++        }
++        guard stillInterval.isFinite, stillInterval == 0 || (0.01...1).contains(stillInterval) else {
++            throw ValidationError("--still-interval must be 0 or between 0.01 and 1 second")
++        }
++    }
++
++    @MainActor
++    func run() async throws {
++        guard let device = try await AutomationTarget.physicalInputDevice(udid: udid) else {
++            throw AutomationTarget.unsupportedOnDevice("touch-stream drives a physical device; \(udid) is not one.")
++        }
++        let input = TouchStreamInput()
++        Self.emit(["event": "ready"])
++        let state = TouchStreamState()
++        state.trace = trace
++        while true {
++            // Without a lease: wait for the next line that needs one.
++            guard let first = await state.nextLine(from: input, waiting: nil) else { return }
++            if case .release = first.line { continue }
++            let started = DispatchTime.now().uptimeNanoseconds
++            do {
++                let ended = try await PhysicalDeviceInput.withSession(for: device) { session in
++                    let display = try await session.display()
++                    Self.emit(["event": "opened", "ms": Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)])
++                    return try await Self.lease(session, display: display, first: first, input: input, state: state,
++                        idleRelease: idleRelease, stillInterval: stillInterval)
++                }
++                Self.emit(["event": "released"])
++                if ended { return }
++            } catch {
++                state.held = nil
++                Self.report(error, line: state.failedLine ?? first.number)
++                state.failedLine = nil
++            }
++        }
++    }
++
++    /// One lease: the lines that come while it is held. True when the input ended.
++    @MainActor
++    private static func lease(_ session: PhysicalDeviceInput, display: PhysicalDeviceDisplay,
++                              first: TouchStreamState.Numbered, input: TouchStreamInput, state: TouchStreamState,
++                              idleRelease: Double, stillInterval: Double) async throws -> Bool {
++        var next: TouchStreamState.Numbered? = first
++        while true {
++            if let current = next {
++                state.failedLine = current.number
++                if case let .touch(phase, _, _) = current.line {
++                    if phase == .down {
++                        // How far behind the finger the device is — a lease opening — kept for its gesture.
++                        state.lag = DispatchTime.now().uptimeNanoseconds &- min(current.received, DispatchTime.now().uptimeNanoseconds)
++                    } else {
++                        try await pace(until: current.received &+ state.lag, session: session, display: display,
++                            state: state, stillInterval: stillInterval)
++                    }
++                }
++                let began = DispatchTime.now().uptimeNanoseconds
++                switch current.line {
++                case let .touch(phase, points, edge):
++                    try await touch(phase, points, edge, on: session, display: display, state: state)
++                case let .key(code, modifiers):
++                    guard state.held == nil else {
++                        throw CLIOutputFailure(code: "invalidArguments", message: "A key cannot go with a finger down.")
++                    }
++                    let steps = modifiers.map { PhysicalKeyStep(code: $0, pressed: true, delayAfter: 0) }
++                        + [PhysicalKeyStep(code: code, pressed: true, delayAfter: 0.02), PhysicalKeyStep(code: code, pressed: false, delayAfter: 0)]
++                        + modifiers.reversed().map { PhysicalKeyStep(code: $0, pressed: false, delayAfter: 0) }
++                    try await session.keys(steps)
++                case .release:
++                    guard state.held == nil else {
++                        throw CLIOutputFailure(code: "invalidArguments", message: "The lease cannot end with a finger down.")
++                    }
++                    state.failedLine = nil
++                    return false
++                case .idle:
++                    break
++                }
++                state.failedLine = nil
++                if state.trace {
++                    let done = DispatchTime.now().uptimeNanoseconds
++                    TouchStream.emit(["event": "done", "line": current.number,
++                                      "waitedMs": Double(began - current.received) / 1_000_000,
++                                      "tookMs": Double(done - began) / 1_000_000])
++                }
++            }
++            // A finger down holds the lease: reported still while no line comes, or kept alive under the
++            // broker's idle limit.
++            let wait = state.held == nil ? idleRelease : stillInterval > 0 ? stillInterval : 20
++            guard let line = await state.nextLine(from: input, waiting: wait) else { return true }
++            if case .idle = line.line {
++                if state.held == nil { return false }
++                if stillInterval > 0, state.held != nil {
++                    try await still(session: session, display: display, state: state)
++                } else {
++                    try await session.keepAlive()
++                }
++                next = nil
++            } else {
++                next = line
++            }
++        }
++    }
++
++    /// Reports the finger held still once.
++    @MainActor
++    private static func still(session: PhysicalDeviceInput, display: PhysicalDeviceDisplay, state: TouchStreamState) async throws {
++        guard let held = state.held else { return }
++        let points = TouchStream.stillPoints(held.points, from: held.previous, step: state.stillStep,
++            width: try display.width, height: try display.height)
++        state.stillStep += 1
++        try await session.perform([PhysicalTouchStep(points: points, phase: .move, edge: held.edge)],
++            on: display, allowPartial: true)
++    }
++
++    /// Waits for a line that came while the device was behind the finger until its turn, `due` (uptime
++    /// nanoseconds): the gesture keeps the pace it was made at. A pause of the finger is reported still.
++    @MainActor
++    private static func pace(until due: UInt64, session: PhysicalDeviceInput, display: PhysicalDeviceDisplay,
++                             state: TouchStreamState, stillInterval: Double) async throws {
++        while true {
++            let now = DispatchTime.now().uptimeNanoseconds
++            guard due > now else { return }
++            let remaining = Double(due - now) / 1_000_000_000
++            if stillInterval > 0, state.held != nil, remaining > stillInterval {
++                try await Task.sleep(for: .seconds(stillInterval))
++                try await still(session: session, display: display, state: state)
++            } else {
++                try await Task.sleep(for: .seconds(remaining))
++            }
++        }
++    }
++
++    @MainActor
++    private static func touch(_ phase: PhysicalTouchPhase, _ points: [CGPoint], _ edge: PhysicalTouchEdge?,
++                              on session: PhysicalDeviceInput, display: PhysicalDeviceDisplay,
++                              state: TouchStreamState) async throws {
++        let clamped = try points.map { point in
++            CGPoint(x: min(max(point.x, 0), try display.width), y: min(max(point.y, 0), try display.height))
++        }
++        switch phase {
++        case .down:
++            guard state.held == nil else {
++                throw CLIOutputFailure(code: "invalidArguments", message: "A finger is already down: lift it first.")
++            }
++            let edge = edge ?? .none
++            try await session.perform([PhysicalTouchStep(points: clamped, phase: .down, edge: edge)], on: display, allowPartial: true)
++            state.held = TouchStreamState.Held(points: clamped, previous: clamped, edge: edge)
++            state.stillStep = 0
++        case .move, .up:
++            guard var held = state.held, held.points.count == clamped.count else {
++                throw CLIOutputFailure(code: "invalidArguments", message: "No finger is down with \(clamped.count) point(s).")
++            }
++            try await session.perform([PhysicalTouchStep(points: clamped, phase: phase, edge: held.edge)], on: display, allowPartial: true)
++            if phase == .up {
++                state.held = nil
++            } else if zip(clamped, held.points).contains(where: { hypot($0.x - $1.x, $0.y - $1.y) >= 0.5 }) {
++                held.previous = held.points
++                held.points = clamped
++                state.held = held
++                state.stillStep = 0
++            }
++        }
++    }
++
++    /// A finger held still at `points`, the `step`th report: every other one a point across the way it last
++    /// went (from `previous`), along x when it has not gone anywhere, kept on the screen.
++    static func stillPoints(_ points: [CGPoint], from previous: [CGPoint], step: Int, width: Double, height: Double) -> [CGPoint] {
++        guard step.isMultiple(of: 2) else { return points }
++        return zip(points, previous).map { point, before in
++            let dx = point.x - before.x, dy = point.y - before.y, way = hypot(dx, dy)
++            var across = way > 0 ? CGPoint(x: -dy / way, y: dx / way) : CGPoint(x: 1, y: 0)
++            let inside = { (p: CGPoint) in p.x >= 0 && p.y >= 0 && p.x <= width && p.y <= height }
++            if !inside(CGPoint(x: point.x + across.x, y: point.y + across.y)) { across = CGPoint(x: -across.x, y: -across.y) }
++            return CGPoint(x: point.x + across.x, y: point.y + across.y)
++        }
++    }
++
++    static func emit(_ object: [String: Any]) {
++        guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
++        data.append(0x0A)
++        FileHandle.standardOutput.write(data)
++    }
++
++    static func report(_ error: Error, line: Int) {
++        let failure = CLIErrorMapping.failure(for: error)
++        emit(["event": "error", "line": line, "code": failure.code, "message": failure.message])
++    }
++}
++
++/// What a line of `touch-stream` asks for.
++enum TouchStreamLine: Equatable {
++    case touch(PhysicalTouchPhase, [CGPoint], PhysicalTouchEdge?)
++    case key(UInt64, [UInt64])
++    case release
++    /// No line within the wait: the stream is quiet.
++    case idle
++
++    /// Nil for a blank line or a `#` comment.
++    static func parse(_ text: String) throws -> TouchStreamLine? {
++        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
++        guard let verb = words.first, !verb.hasPrefix("#") else { return nil }
++        switch verb {
++        case "down", "move", "up":
++            let phase: PhysicalTouchPhase = verb == "down" ? .down : verb == "move" ? .move : .up
++            var edge: PhysicalTouchEdge?
++            var numbers: [Double] = []
++            for word in words.dropFirst() {
++                if word.hasPrefix("edge=") {
++                    guard phase == .down, let named = PhysicalTouchEdge(rawValue: String(word.dropFirst(5))) else {
++                        throw invalid("An edge goes with down: edge=left, edge=top or edge=bottom.")
++                    }
++                    edge = named
++                } else if let number = Double(word), number.isFinite {
++                    numbers.append(number)
++                } else {
++                    throw invalid("\(word) is not a coordinate.")
++                }
++            }
++            guard numbers.count == 2 || numbers.count == 4 else {
++                throw invalid("\(verb) takes X Y, or X Y X2 Y2 for two fingers.")
++            }
++            let points = stride(from: 0, to: numbers.count, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
++            if points.count == 2, points[0] == points[1] { throw invalid("Two fingers cannot share a point.") }
++            return .touch(phase, points, edge)
++        case "key":
++            let codes = try words.dropFirst().map { word -> UInt64 in
++                guard let code = UInt64(word), code <= 255 else { throw invalid("\(word) is not a HID key usage (0 to 255).") }
++                return code
++            }
++            guard let key = codes.first else { throw invalid("key takes a HID usage, then any modifiers.") }
++            return .key(key, Array(codes.dropFirst()))
++        case "release":
++            guard words.count == 1 else { throw invalid("release takes nothing.") }
++            return .release
++        default:
++            throw invalid("Unknown line \(verb): down, move, up, key or release.")
++        }
++    }
++
++    private static func invalid(_ message: String) -> CLIOutputFailure {
++        CLIOutputFailure(code: "invalidArguments", message: message)
++    }
++}
++
++/// The stream's place: lines read so far, and the finger the device holds.
++@MainActor
++final class TouchStreamState {
++    struct Numbered {
++        let number: Int
++        let line: TouchStreamLine
++        /// When the line was read off standard input (uptime nanoseconds).
++        var received: UInt64 = DispatchTime.now().uptimeNanoseconds
++    }
++
++    /// The finger the device holds: where it is, where it was before its last move, its edge.
++    struct Held {
++        var points: [CGPoint]
++        var previous: [CGPoint]
++        let edge: PhysicalTouchEdge
++    }
++
++    private var count = 0
++    var trace = false
++    var held: Held?
++    /// Reports of the finger held still since it last moved.
++    var stillStep = 0
++    var failedLine: Int?
++
++    /// How far behind the finger the device is in this gesture, in nanoseconds.
++    var lag: UInt64 = 0
++
++    /// The next line that asks for something — a line that does not parse is reported and passed over —
++    /// `.idle` after `waiting` seconds without one, or nil at the end of input.
++    func nextLine(from input: TouchStreamInput, waiting: Double?) async -> Numbered? {
++        while true {
++            switch await input.next(waiting: waiting) {
++            case .end:
++                return nil
++            case .quiet:
++                return Numbered(number: count, line: .idle)
++            case let .line(text, read):
++                count += 1
++                do {
++                    guard let line = try TouchStreamLine.parse(text) else { continue }
++                    return Numbered(number: count, line: line, received: read)
++                } catch {
++                    TouchStream.report(error, line: count)
++                }
++            }
++        }
++    }
++}
++
++/// Standard input, line by line, read on a thread of its own so a wait can end without one.
++final class TouchStreamInput: @unchecked Sendable {
++    enum Next { case line(String, UInt64), quiet, end }
++
++    private let lock = NSLock()
++    private let arrived = DispatchSemaphore(value: 0)
++    private var lines: [(String, UInt64)] = []
++    private var ended = false
++
++    init() {
++        let thread = Thread { [self] in
++            while let line = readLine() {
++                let read = DispatchTime.now().uptimeNanoseconds
++                lock.withLock { lines.append((line, read)) }
++                arrived.signal()
++            }
++            lock.withLock { ended = true }
++            arrived.signal()
++        }
++        thread.start()
++    }
++
++    func next(waiting: Double?) async -> Next {
++        await withCheckedContinuation { continuation in
++            DispatchQueue.global(qos: .userInteractive).async {
++                continuation.resume(returning: self.take(waiting: waiting))
++            }
++        }
++    }
++
++    private func take(waiting: Double?) -> Next {
++        let deadline = waiting.map { DispatchTime.now() + $0 }
++        while true {
++            let ready: Next? = lock.withLock {
++                if !lines.isEmpty { let (text, read) = lines.removeFirst(); return .line(text, read) }
++                return ended ? .end : nil
++            }
++            if let ready { return ready }
++            if let deadline {
++                if arrived.wait(timeout: deadline) == .timedOut { return .quiet }
++            } else {
++                arrived.wait()
++            }
++        }
++    }
++}
+diff --git a/Sources/AXe/Device/PhysicalDeviceBrokerOwner.swift b/Sources/AXe/Device/PhysicalDeviceBrokerOwner.swift
+index 633f3bb..6f80f27 100644
+--- a/Sources/AXe/Device/PhysicalDeviceBrokerOwner.swift
++++ b/Sources/AXe/Device/PhysicalDeviceBrokerOwner.swift
+@@ -51,6 +51,8 @@ actor PhysicalDeviceBrokerOwner {
+     private var input: PhysicalDeviceInputOwner?
+     private var accessibility: DeviceAccessibilitySession?
+     private var lockRecheck = PhysicalLockRecheck()
++    /// The screen as last read, and when: a touch going down on it a moment later needs no read of its own.
++    private var lastDisplay: (display: PhysicalDeviceDisplay, at: ContinuousClock.Instant)?
+ 
+     init(udid: String) {
+         self.udid = udid
+@@ -114,10 +116,25 @@ actor PhysicalDeviceBrokerOwner {
+         case .keepAlive:
+             return .done
+         case .display:
+-            return .display(try await input.display())
++            let display = try await input.display()
++            lastDisplay = (display, .now)
++            return .display(display)
+         case let .touch(steps, display, allowPartial, deadlineUptime):
+-            if let display, try await input.display() != display {
+-                throw CLIOutputFailure(code: "screenChanged", message: "The physical display changed before the broker received the touch.")
++            if let display {
++                // A move or a lift of the touch held on this display needs no fresh read of the screen: one read
++                // a move would hold a relayed finger (`touch-stream`) a round trip to the device behind.
++                var continuing = false
++                if !steps.contains(where: { $0.phase == .down }) { continuing = await input.holdsContact(on: display) }
++                // A touch on the screen read within the last second — a relayed finger's first, as its lease
++                // opens — needs no second read either.
++                let fresh = lastDisplay.map { $0.display == display && $0.at.duration(to: .now) < .seconds(1) } ?? false
++                if !continuing, !fresh {
++                    let current = try await input.display()
++                    lastDisplay = (current, .now)
++                    if current != display {
++                        throw CLIOutputFailure(code: "screenChanged", message: "The physical display changed before the broker received the touch.")
++                    }
++                }
+             }
+             let deadline: ContinuousClock.Instant?
+             if let deadlineUptime {
+diff --git a/Sources/AXe/Device/PhysicalDeviceInputOwner.swift b/Sources/AXe/Device/PhysicalDeviceInputOwner.swift
+index 47b9a90..234feb8 100644
+--- a/Sources/AXe/Device/PhysicalDeviceInputOwner.swift
++++ b/Sources/AXe/Device/PhysicalDeviceInputOwner.swift
+@@ -89,6 +89,12 @@ actor PhysicalDeviceInputOwner {
+             && device.identifier == deviceIdentifier && device.coreDeviceVersion == coreDeviceVersion
+     }
+ 
++    /// Whether the touch held now went down on `display`: a move or a lift of it continues a contact whose
++    /// screen was read when it went down, and `perform` refuses one on any other.
++    func holdsContact(on display: PhysicalDeviceDisplay) -> Bool {
++        contact?.display == display
++    }
++
+     func display(timeout: TimeInterval = 8) async throws -> PhysicalDeviceDisplay {
+         try begin()
+         defer { busy = false }
+diff --git a/Sources/AXe/main.swift b/Sources/AXe/main.swift
+index 6caba3f..61859c3 100644
+--- a/Sources/AXe/main.swift
++++ b/Sources/AXe/main.swift
+@@ -47,6 +47,7 @@ struct Axe: AsyncParsableCommand {
+             KeySequence.self,
+             KeyCombo.self,
+             Touch.self,
++            TouchStream.self,
+             Gesture.self,
+             StreamVideo.self,
+             RecordVideo.self,
+diff --git a/Tests/TouchStreamTests.swift b/Tests/TouchStreamTests.swift
+new file mode 100644
+index 0000000..85b90ca
+--- /dev/null
++++ b/Tests/TouchStreamTests.swift
+@@ -0,0 +1,51 @@
++import CoreGraphics
++import Testing
++@testable import AXe
++
++@Suite("touch-stream lines")
++struct TouchStreamTests {
++    @Test("a finger down, moving and lifting, in points")
++    func oneFinger() throws {
++        #expect(try TouchStreamLine.parse("down 200 600") == .touch(.down, [CGPoint(x: 200, y: 600)], nil))
++        #expect(try TouchStreamLine.parse("move 200.5 512.25") == .touch(.move, [CGPoint(x: 200.5, y: 512.25)], nil))
++        #expect(try TouchStreamLine.parse("up 200 400") == .touch(.up, [CGPoint(x: 200, y: 400)], nil))
++    }
++
++    @Test("two fingers, and a finger from an edge of the screen")
++    func twoFingersAndAnEdge() throws {
++        #expect(try TouchStreamLine.parse("down 100 300 300 500") == .touch(.down, [CGPoint(x: 100, y: 300), CGPoint(x: 300, y: 500)], nil))
++        #expect(try TouchStreamLine.parse("down 210 911 edge=bottom") == .touch(.down, [CGPoint(x: 210, y: 911)], .bottom))
++        #expect(throws: CLIOutputFailure.self) { try TouchStreamLine.parse("move 210 800 edge=bottom") }
++        #expect(throws: CLIOutputFailure.self) { try TouchStreamLine.parse("down 1 1 edge=right") }
++        #expect(throws: CLIOutputFailure.self) { try TouchStreamLine.parse("down 100 300 100 300") }
++    }
++
++    @Test("a key with its modifiers, and the end of a lease")
++    func keysAndRelease() throws {
++        #expect(try TouchStreamLine.parse("key 4") == .key(4, []))
++        #expect(try TouchStreamLine.parse("key 25 227") == .key(25, [227]))
++        #expect(try TouchStreamLine.parse("release") == .release)
++        #expect(throws: CLIOutputFailure.self) { try TouchStreamLine.parse("key 300") }
++        #expect(throws: CLIOutputFailure.self) { try TouchStreamLine.parse("key") }
++    }
++
++    @Test("blank lines and comments ask for nothing; anything else is refused")
++    func nothingOrRefused() throws {
++        #expect(try TouchStreamLine.parse("") == nil)
++        #expect(try TouchStreamLine.parse("   ") == nil)
++        #expect(try TouchStreamLine.parse("# a note") == nil)
++        #expect(throws: CLIOutputFailure.self) { try TouchStreamLine.parse("tap 1 2") }
++        #expect(throws: CLIOutputFailure.self) { try TouchStreamLine.parse("down 1") }
++        #expect(throws: CLIOutputFailure.self) { try TouchStreamLine.parse("down x y") }
++    }
++
++    @Test("a finger held still steps a point across its way and back, kept on the screen")
++    func stillFinger() {
++        let up = [CGPoint(x: 210, y: 400)], before = [CGPoint(x: 210, y: 420)]
++        #expect(TouchStream.stillPoints(up, from: before, step: 0, width: 420, height: 912) == [CGPoint(x: 211, y: 400)])
++        #expect(TouchStream.stillPoints(up, from: before, step: 1, width: 420, height: 912) == up)
++        #expect(TouchStream.stillPoints([CGPoint(x: 420, y: 5)], from: [CGPoint(x: 420, y: 5)], step: 0, width: 420, height: 912) == [CGPoint(x: 419, y: 5)])
++        let two = TouchStream.stillPoints([CGPoint(x: 100, y: 300), CGPoint(x: 300, y: 300)], from: [CGPoint(x: 80, y: 300), CGPoint(x: 320, y: 300)], step: 0, width: 420, height: 912)
++        #expect(two == [CGPoint(x: 100, y: 301), CGPoint(x: 300, y: 299)])
++    }
++}

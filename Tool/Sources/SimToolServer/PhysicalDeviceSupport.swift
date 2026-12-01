@@ -104,23 +104,28 @@ final class PhysicalDisplayMonitor: @unchecked Sendable {
     }
 }
 
-/// The viewer's finger and keys on a physical device. A device takes a
-/// gesture as one AXe command, so the finger is gathered from down to up and
-/// replayed as drawn once it lifts (`PhysicalDeviceInput.liveGesture`); a key
-/// is pressed as it goes down, with the modifiers held then. Two-finger
-/// gestures are not replayed.
+/// The viewer's finger and keys on a physical device. Through SimTool's AXe
+/// the finger goes to the device as it moves — down, each move, up — one
+/// fingers or two (`PhysicalTouchStream`). An AXe without that takes a gesture
+/// as one command, so the finger is gathered from down to up and replayed as
+/// drawn once it lifts (`PhysicalDeviceInput.liveGesture`), one finger only.
+/// A key is pressed as it goes down, with the modifiers held then.
 actor PhysicalLiveInput {
     private let udid: String
+    private let stream: PhysicalTouchStream?
     private let screen: @Sendable () -> SimulatorScreenSize?
     private var samples: [(point: TouchPoint, time: Double)] = []
     private var startedAt: Date?
     private var size: SimulatorScreenSize?
     private var modifiers: [UInt32] = []
     private var twoFingersSaid = false
+    /// The fingers this gesture holds down through the stream, as last sent.
+    private var streamed: [TouchPoint]?
 
     /// `screen` is the screen in points as the server last read it; nil asks CoreDevice.
-    init(udid: String, screen: @escaping @Sendable () -> SimulatorScreenSize?) {
+    init(udid: String, stream: PhysicalTouchStream? = nil, screen: @escaping @Sendable () -> SimulatorScreenSize?) {
         self.udid = udid
+        self.stream = stream
         self.screen = screen
     }
 
@@ -132,6 +137,46 @@ actor PhysicalLiveInput {
     }
 
     private func handle(_ touch: LiveTouchEvent) async {
+        if touch.phase == .down {
+            streamed = nil
+            if let known = screen() {
+                size = known
+            } else {
+                size = try? await PhysicalDevices.screenSize(udid: udid)
+            }
+            if let stream, let size, await stream.ensureRunning() {
+                let points = PhysicalTouchStream.points(touch, screen: size)
+                let edge = PhysicalTouchStream.edge(for: points[0], screen: size)
+                if stream.send(PhysicalTouchStream.line(.down, points, edge: edge)) {
+                    streamed = points
+                    return
+                }
+            }
+        } else if let held = streamed {
+            await stream(touch, holding: held)
+            return
+        }
+        await replayed(touch)
+    }
+
+    /// A move or a lift of the finger the stream holds. A finger that joins or leaves lifts the touch and
+    /// puts it down again with the fingers there are now.
+    private func stream(_ touch: LiveTouchEvent, holding held: [TouchPoint]) async {
+        guard let stream, let size else { return }
+        let points = PhysicalTouchStream.points(touch, screen: size)
+        var sent = true
+        if points.count != held.count {
+            sent = stream.send(PhysicalTouchStream.line(.up, held))
+            if touch.phase == .move { sent = sent && stream.send(PhysicalTouchStream.line(.down, points)) }
+        } else {
+            sent = stream.send(PhysicalTouchStream.line(touch.phase, points))
+        }
+        streamed = touch.phase == .up || !sent ? nil : points
+        if !sent { DebugLog.error("device", "the touch stream stopped: the rest of this gesture did not reach the device") }
+    }
+
+    /// The finger gathered from down to up and played once it lifts.
+    private func replayed(_ touch: LiveTouchEvent) async {
         if touch.second != nil {
             if !twoFingersSaid {
                 twoFingersSaid = true
@@ -143,11 +188,6 @@ actor PhysicalLiveInput {
         }
         switch touch.phase {
         case .down:
-            if let known = screen() {
-                size = known
-            } else {
-                size = try? await PhysicalDevices.screenSize(udid: udid)
-            }
             startedAt = Date()
             samples = []
             append(touch.first)
@@ -184,6 +224,10 @@ actor PhysicalLiveInput {
             return
         }
         guard key.isDown else { return }
+        if streamed == nil, let stream, await stream.ensureRunning(),
+           stream.send(PhysicalTouchStream.keyLine(usage: usage, modifiers: modifiers)) {
+            return
+        }
         do {
             try await PhysicalDeviceInput.key(usage, modifiers: modifiers, deviceUDID: udid)
         } catch {

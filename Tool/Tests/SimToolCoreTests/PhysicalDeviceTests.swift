@@ -331,3 +331,60 @@ final class PhysicalDeviceInputTests: XCTestCase {
         XCTAssertEqual(PhysicalDeviceInput.advice(for: AxeFailure(code: "deviceLocked", message: "The device is locked."), deviceUDID: "X"), "The device is locked. Unlock the device and try again.")
     }
 }
+
+/// The lines the viewer's finger becomes for `axe touch-stream`.
+final class PhysicalTouchStreamTests: XCTestCase {
+    let screen = SimulatorScreenSize(width: 420, height: 912, scale: 3)
+
+    func testAFingerIsItsPointsOnTheScreen() {
+        let touch = LiveTouchEvent(phase: .down, first: TouchRatio(x: 0.5, y: 0.72))
+        let points = PhysicalTouchStream.points(touch, screen: screen)
+        XCTAssertEqual(PhysicalTouchStream.line(.down, points), "down 210 656.6")
+        XCTAssertEqual(PhysicalTouchStream.line(.move, [TouchPoint(x: 210, y: 500.04)]), "move 210 500")
+        XCTAssertEqual(PhysicalTouchStream.line(.up, [TouchPoint(x: 0, y: 912)]), "up 0 912")
+    }
+
+    func testTwoFingersAreOneLine() {
+        let touch = LiveTouchEvent(phase: .move, first: TouchRatio(x: 0.25, y: 0.5), second: TouchRatio(x: 0.75, y: 0.5))
+        XCTAssertEqual(PhysicalTouchStream.line(.move, PhysicalTouchStream.points(touch, screen: screen)), "move 105 456 315 456")
+    }
+
+    func testAFingerFromTheBottomOrTheLeftComesFromThatEdge() {
+        XCTAssertEqual(PhysicalTouchStream.edge(for: TouchPoint(x: 210, y: 910), screen: screen), "bottom")
+        XCTAssertEqual(PhysicalTouchStream.edge(for: TouchPoint(x: 3, y: 400), screen: screen), "left")
+        XCTAssertNil(PhysicalTouchStream.edge(for: TouchPoint(x: 210, y: 2), screen: screen), "a swipe from the top needs none")
+        XCTAssertNil(PhysicalTouchStream.edge(for: TouchPoint(x: 210, y: 456), screen: screen))
+        XCTAssertEqual(PhysicalTouchStream.line(.down, [TouchPoint(x: 210, y: 910)], edge: "bottom"), "down 210 910 edge=bottom")
+    }
+
+    func testAKeyWithItsModifiers() {
+        XCTAssertEqual(PhysicalTouchStream.keyLine(usage: 4, modifiers: []), "key 4")
+        XCTAssertEqual(PhysicalTouchStream.keyLine(usage: 25, modifiers: [227]), "key 25 227")
+    }
+
+    func testAnotherCommandHoldingTheDeviceIsWaitedOut() async throws {
+        XCTAssertTrue(AxeClient.isBusy(AxeFailure(code: "busy", message: "Another AXe command owns this physical device.")))
+        XCTAssertTrue(AxeClient.isBusy(AxeFailure(code: nil, message: "Another AXe command owns this physical device.")))
+        XCTAssertFalse(AxeClient.isBusy(AxeFailure(code: "deviceLocked", message: "Unlock the device")))
+        let tries = Counter()
+        let answer = try await AxeClient.waitingOutBusy { () async throws -> String in
+            if tries.next() < 3 { throw AxeFailure(code: "busy", message: "Another AXe command owns this physical device.") }
+            return "done"
+        }
+        XCTAssertEqual(answer, "done")
+        XCTAssertEqual(tries.value, 4, "three times busy, then the answer")
+        do {
+            _ = try await AxeClient.waitingOutBusy { () async throws -> String in throw AxeFailure(code: "deviceLocked", message: "Unlock the device") }
+            XCTFail("another failure is not waited out")
+        } catch let failure as AxeFailure {
+            XCTAssertEqual(failure.code, "deviceLocked")
+        }
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func next() -> Int { lock.withLock { defer { count += 1 }; return count } }
+    }
+}

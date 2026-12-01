@@ -152,9 +152,35 @@ public enum AxeClient {
         }
     }
 
+    /// How long a command waits out another that holds a physical device's
+    /// input — the viewer's finger through the touch stream holds it while it
+    /// moves and a second after.
+    static let busyWait: TimeInterval = 4
+
+    /// AXe's answer while another AXe command owns the device's input.
+    public static func isBusy(_ failure: AxeFailure) -> Bool {
+        failure.code == "busy" || failure.message.contains("owns this physical device")
+    }
+
+    /// `attempt`, again every 150 ms while the device is busy, for up to `busyWait`.
+    static func waitingOutBusy<T>(_ attempt: () async throws -> T) async throws -> T {
+        let deadline = Date().addingTimeInterval(busyWait)
+        while true {
+            do {
+                return try await attempt()
+            } catch let failure as AxeFailure where isBusy(failure) && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+            }
+        }
+    }
+
     /// Runs `axe` with plain output. A failure throws AXe's own sentence,
     /// without the `Error:` prefix and the usage lines that follow it.
     public static func run(_ arguments: [String], stdin: Data? = nil, timeoutSeconds: TimeInterval? = nil) async throws -> ProcessOutput {
+        try await waitingOutBusy { try await runOnce(arguments, stdin: stdin, timeoutSeconds: timeoutSeconds) }
+    }
+
+    private static func runOnce(_ arguments: [String], stdin: Data?, timeoutSeconds: TimeInterval?) async throws -> ProcessOutput {
         let output = try await ProcessRunner.run(
             executable: try await url(),
             arguments: arguments,
@@ -171,6 +197,10 @@ public enum AxeClient {
     /// failure throws its typed code and message.
     @discardableResult
     public static func runJSON(_ arguments: [String], stdin: Data? = nil, timeoutSeconds: TimeInterval? = nil) async throws -> JSONValue? {
+        try await waitingOutBusy { try await runJSONOnce(arguments, stdin: stdin, timeoutSeconds: timeoutSeconds) }
+    }
+
+    private static func runJSONOnce(_ arguments: [String], stdin: Data?, timeoutSeconds: TimeInterval?) async throws -> JSONValue? {
         let output = try await ProcessRunner.run(
             executable: try await url(),
             arguments: ["--output", "json"] + arguments,

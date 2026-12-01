@@ -148,6 +148,8 @@ public final class StreamServer: @unchecked Sendable {
     private let deviceVideo = DeviceVideoCapture()
     /// A physical device's screen: its size in points and how it is turned.
     private var physicalDisplay: PhysicalDisplayMonitor?
+    /// The viewer's finger on a physical device as it moves, through AXe.
+    private var physicalTouch: PhysicalTouchStream?
     /// The app launched on a physical device, and its console.
     private let deviceApp = DeviceAppConsole()
     /// The token of the proxy an app on a physical device goes through
@@ -415,7 +417,13 @@ public final class StreamServer: @unchecked Sendable {
         }
         let udid = config.device.udid
         let monitor = PhysicalDisplayMonitor(udid: udid) { [weak self] display in self?.physicalDisplayChanged(display) }
-        stateLock.withLock { physicalDisplay = monitor }
+        let touch = PhysicalTouchStream(udid: udid)
+        stateLock.withLock {
+            physicalDisplay = monitor
+            physicalTouch = touch
+        }
+        // Started now, so the first touch does not wait for AXe.
+        Task { _ = await touch.ensureRunning() }
         DebugLog.info("device", "streaming \(config.device.name), a physical device, through AXe")
         deviceVideo.start(deviceUDID: udid, preferNative: PhysicalDevices.isHardwareUDID(udid), onFrame: frameHandler)
         monitor.start()
@@ -615,17 +623,19 @@ public final class StreamServer: @unchecked Sendable {
     /// connections, the screen and fold monitors, the 3D preview, a webcam
     /// feed, the log capture, an agent's test session and the input helpers.
     private func detachDevice() {
-        let (display, fold, orientation, preview, physical) = stateLock.withLock {
+        let (display, fold, orientation, preview, physical, touch) = stateLock.withLock {
             defer {
                 displayMonitor = nil
                 foldMonitor = nil
                 orientationMonitor = nil
                 duo3D = nil
                 physicalDisplay = nil
+                physicalTouch = nil
             }
-            return (displayMonitor, foldMonitor, orientationMonitor, duo3D, physicalDisplay)
+            return (displayMonitor, foldMonitor, orientationMonitor, duo3D, physicalDisplay, physicalTouch)
         }
         physical?.stop()
+        touch?.stop()
         deviceVideo.stop()
         display?.stop()
         fold?.stop()
@@ -1828,9 +1838,9 @@ public final class StreamServer: @unchecked Sendable {
         // One consumer per viewer keeps its events in order; the helper starts
         // now so the first touch does not wait for it.
         if config.device.isPhysical {
-            // A physical device takes each gesture whole, through AXe.
-            let monitor = stateLock.withLock { physicalDisplay }
-            let device = PhysicalLiveInput(udid: udid) { monitor?.current?.points }
+            // A physical device takes the finger through AXe: as it moves with SimTool's own.
+            let (monitor, touch) = stateLock.withLock { (physicalDisplay, physicalTouch) }
+            let device = PhysicalLiveInput(udid: udid, stream: touch) { monitor?.current?.points }
             Task {
                 for await event in events { await device.handle(event) }
             }

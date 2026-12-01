@@ -19,8 +19,19 @@ says which one runs.
   AXe's build of its IDB frameworks puts its products where its install step looks for them
   (`SYMROOT`/`OBJROOT` under its derived data), whatever Xcode's own build-location settings
   are on the Mac that builds it.
+- [`0003-touch-stream.patch`](patches/0003-touch-stream.patch) — `axe touch-stream`: a physical
+  device's touches and keys as they happen, a line each on standard input (`down`/`move`/`up X Y
+  [X2 Y2]`, `key`), each sent as it comes, where AXe's other commands send a gesture once it is
+  whole. SimTool's server keeps one per device for the viewer's finger. The lease is held only
+  while input comes; a finger held still is reported still (a point across and back every 15 ms —
+  iOS keeps a scroll's speed through a pause without moves); lines that piled up behind a slow call
+  (a lease opening) are played at the pace they came, a moment late. With it, the broker no longer
+  reads the screen again for a move or a lift of a touch held on it, nor for a touch on a screen it
+  read within the last second — one round trip to the device per move held a relayed finger behind.
+- [`0004-device-sockets-without-nagle.patch`](patches/0004-device-sockets-without-nagle.patch) —
+  `TCP_NODELAY` on AXe's connections to a device: each HID event is a small frame of its own.
 
-Both are AXe's to take; once a release of AXe carries one, drop it here.
+They are AXe's to take; once a release of AXe carries one, drop it here.
 
 ## Building it
 
