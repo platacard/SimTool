@@ -148,6 +148,14 @@ public final class StreamServer: @unchecked Sendable {
     private let deviceVideo = DeviceVideoCapture()
     /// A physical device's screen: its size in points and how it is turned.
     private var physicalDisplay: PhysicalDisplayMonitor?
+    /// The app launched on a physical device, and its console.
+    private let deviceApp = DeviceAppConsole()
+    /// The token of the proxy an app on a physical device goes through
+    /// (`DoorTunnelPolicy`): a server open to the network that streams one.
+    private let proxyToken: String?
+    private let tunnelLock = NSLock()
+    private var tunnelledTo: Set<String> = []
+    private var networkNoteSaid = false
     /// The shared stream's encoder, for readers that name no stream of their own.
     private let h264Encoder: H264Encoder
     private let directInput = SimulatorDirectInputClient.shared
@@ -257,6 +265,7 @@ public final class StreamServer: @unchecked Sendable {
     ///   - resources: how the process list measures the Mac's memory and CPU.
     public init(config: StreamServerConfig, processes: SimToolProcessControl = SimToolProcessControl(), resources: ResourceMonitor = ResourceMonitor()) {
         self.config = config
+        self.proxyToken = config.device.isPhysical && config.network != nil ? DoorTunnelPolicy.token() : nil
         self.resources = resources
         let stream = config.streamSettings
         self.h264Encoder = H264Encoder(fps: stream.fps, bitrate: stream.bitrate, maxDimension: stream.maxDimension)
@@ -440,6 +449,7 @@ public final class StreamServer: @unchecked Sendable {
                 localPort: UInt16(try server.port()),
                 networkPort: UInt16(try networkServer.port()),
                 identity: network.identity,
+                tunnel: proxyTunnelPolicy(),
                 landing: { host in
                     let url = host.flatMap { policy.isAllowedHost($0) ? "https://\($0)/" : nil } ?? fallback
                     return NetworkPages.landing(secureURL: url, offersAuthority: network.identity.authority != nil)
@@ -580,6 +590,7 @@ public final class StreamServer: @unchecked Sendable {
     }
 
     public func stop() {
+        deviceApp.stop()
         // The emulated network goes with the server that set it.
         if !config.device.isPhysical { SimulatorNetworkConditioner.off(deviceUDID: config.device.udid) }
         detachDevice()
@@ -797,6 +808,7 @@ public final class StreamServer: @unchecked Sendable {
     /// the server's own (the loggers), and the camera and network conditions
     /// as they are now.
     private func launchApp(_ record: AppLaunchRecord) async throws -> ProcessOutput {
+        if config.device.isPhysical { return try await launchOnDevice(record) }
         let udid = config.device.udid
         let environment = SimToolLaunchEnvironment.forApp(deviceUDID: udid, merging: launchEnvironment(of: record.bundleId, merging: record.environment))
         let output = try await ProcessRunner.run(
@@ -809,6 +821,79 @@ public final class StreamServer: @unchecked Sendable {
             throw SimToolError("simctl launch \(record.bundleId) failed: \(output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return output
+    }
+
+    // MARK: - an app on a physical device
+
+    /// Where an app on a physical device reaches this server: its HTTPS
+    /// address on the network. Nil while the server is not open to it — the
+    /// device's loopback is its own.
+    var deviceFacingURL: String? {
+        guard let first = config.network?.urls(port: config.port).first else { return nil }
+        return first.hasSuffix("/") ? String(first.dropLast()) : first
+    }
+
+    /// The proxy an app on the device goes through, with the token in it:
+    /// `https://simtool:<token>@<this Mac>:<port>`.
+    var proxyURL: String? {
+        guard let proxyToken, let base = deviceFacingURL, var components = URLComponents(string: base) else { return nil }
+        components.user = "simtool"
+        components.password = proxyToken
+        return components.string
+    }
+
+    private func proxyTunnelPolicy() -> DoorTunnelPolicy? {
+        guard let proxyToken else { return nil }
+        return DoorTunnelPolicy(token: proxyToken) { [weak self] host, port in self?.noteTunnel(to: host, port: port) }
+    }
+
+    /// Said once per destination: what the app reaches through this Mac.
+    private func noteTunnel(to host: String, port: UInt16) {
+        let first = tunnelLock.withLock { tunnelledTo.insert("\(host):\(port)").inserted }
+        if first { DebugLog.info("proxy", "the app on \(config.device.name) reaches \(host):\(port) through this Mac") }
+    }
+
+    /// The variables an app launched on the device gets: the loggers, armed
+    /// to report to this server over the network, and the proxy — under the
+    /// launch's own.
+    func deviceLaunchEnvironment(merging own: [String: String] = [:]) -> [String: String] {
+        // The unified log mirrored to stderr, as Xcode runs an app: a device's
+        // OSLog reaches the Mac through the console only.
+        var environment = ["OS_ACTIVITY_DT_MODE": "YES"]
+        if let url = deviceFacingURL {
+            environment.merge(config.appLoggers.launchEnvironment(serverURL: url)) { $1 }
+            if let proxyURL { environment[PhysicalDevices.proxyEnvironmentKey] = proxyURL }
+        }
+        return environment.merging(own) { $1 }
+    }
+
+    /// Launches the app on the device through devicectl, its console's lines
+    /// into the Logs.
+    private func launchOnDevice(_ record: AppLaunchRecord) async throws -> ProcessOutput {
+        if config.network == nil {
+            let say = tunnelLock.withLock { () -> Bool in
+                defer { networkNoteSaid = true }
+                return !networkNoteSaid
+            }
+            if say { DebugLog.info("device", "\(record.bundleId) is launched without SimTool's loggers and proxy: an app on a device reaches this server over the network only — start serve with --network") }
+        }
+        let app = record.bundleId
+        try await deviceApp.launch(
+            bundleId: app,
+            deviceUDID: config.device.udid,
+            arguments: record.arguments,
+            environment: deviceLaunchEnvironment(merging: record.environment)
+        ) { [weak self] text in self?.recordConsoleLine(text, app: app) }
+        return ProcessOutput(status: 0, stdout: Data("Launched \(app) on \(config.device.name)".utf8))
+    }
+
+    /// A line the app on the device printed, as a simulator's stdout line.
+    private func recordConsoleLine(_ text: String, app: String) {
+        inspectorEvents.publish { changes in
+            let draft = DeviceConsoleLine.draft(text, app: app)
+            let entry = self.logEntries.append(draft, launchId: self.launches.currentLaunchId())
+            changes.emit(.logs, LogsTopicPayload(entries: [entry], droppedCount: self.logEntries.droppedCount()))
+        }
     }
 
     /// The variables a launch of `bundleId` gets from the server, under the
@@ -2159,12 +2244,12 @@ public final class StreamServer: @unchecked Sendable {
                 step { $0.state = .unpacking }
                 let unpacked = try await SimulatorAppArchive.unpackApp(from: archive, named: job.app, into: scratch.appendingPathComponent("unpacked", isDirectory: true))
                 try? FileManager.default.removeItem(at: archive)
-                // A bundle for the simulator before it is kept.
-                _ = try SimulatorAppInstaller.info(of: unpacked)
+                // A bundle for this device's kind before it is kept.
+                _ = try SimulatorAppInstaller.info(of: unpacked, forDevice: config.device.isPhysical)
                 bundle = try downloadCache.store(unpacked, for: key, validators: fetched)
                 step { $0.state = .installing }
             }
-            let info = try SimulatorAppInstaller.info(of: bundle)
+            let info = try SimulatorAppInstaller.info(of: bundle, forDevice: config.device.isPhysical)
             step { $0.bundleId = info.bundleId; $0.name = info.name; $0.version = info.version; $0.build = info.build }
             let udid = config.device.udid
             if clean {
@@ -2754,6 +2839,24 @@ public final class StreamServer: @unchecked Sendable {
         let udid = config.device.udid, name = config.device.name
         if let refusal = PhysicalDeviceRoutes.refusal(action: action, device: name) { throw refusal }
         switch action {
+        case "launch", "relaunch":
+            guard let bundleId = input.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? servedApp.current else {
+                throw SimToolError("Launch requires an app bundle id: start the server with --app or pass name")
+            }
+            // A relaunch as the app was last launched; a launch plain, as on a simulator.
+            let record = action == "relaunch" ? (appRelaunch.launch(of: bundleId) ?? AppLaunchRecord(bundleId: bundleId)) : AppLaunchRecord(bundleId: bundleId)
+            _ = try await launchRecorded(record)
+            return ProcessOutput(status: 0, stdout: Data("Launched \(bundleId) on \(name)".utf8))
+        case "terminate":
+            guard let bundleId = input.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? servedApp.current else {
+                throw SimToolError("Terminate requires an app bundle id: start the server with --app or pass name")
+            }
+            guard deviceApp.running == bundleId else {
+                throw SimToolError("\(bundleId) was not launched by this server on \(name): only an app SimTool launched on a physical device is ended by it")
+            }
+            deviceApp.stop()
+            appRelaunch.terminated(bundleId: bundleId)
+            return ProcessOutput(status: 0)
         case "button":
             guard let button = input.name else { throw SimToolError("Button input requires name") }
             if button.lowercased() == "app-switcher" { throw PhysicalDevices.unsupported("The app switcher button", device: name) }

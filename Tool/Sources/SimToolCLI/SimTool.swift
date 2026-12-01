@@ -2420,6 +2420,9 @@ struct Serve: AsyncParsableCommand {
             // booted or shut down by SimTool — `--asleep` and `--idle-timeout`
             // have nothing to do for it.
             try await AxeClient.requireSupported(for: "Streaming a physical iPhone or iPad")
+            if !parameters.network, !(app ?? "").isEmpty {
+                FileHandle.standardError.write(Data("An app on a physical device reaches this server over the network only: without --network its network calls and state are not seen, and it gets no proxy to the Mac's VPN.\n".utf8))
+            }
             booted = physical
         } else if asleep, case let resolved = try await SimulatorDeviceClient.resolve(parameters.device), resolved.state == "Shutdown" {
             // Off it stays, until it is used.

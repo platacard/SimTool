@@ -42,11 +42,15 @@ final class NetworkDoor: @unchecked Sendable {
     private let loopEnded = DispatchSemaphore(value: 0)
     private var secure: NWListener?
     private var securePort: UInt16 = 0
-    /// Connections from the network open now. A few viewers use a few dozen;
-    /// past `networkConnectionLimit` a new one is closed at once, so nobody
-    /// on the network can tie up the server's threads and descriptors.
+    /// Connections from the network open now. A few viewers use a few dozen,
+    /// an app on a device tunnelling through the proxy a connection per
+    /// backend service; past `networkConnectionLimit` a new one is closed at
+    /// once, so nobody on the network can tie up the server's threads and
+    /// descriptors.
     private var networkConnections = 0
-    static let networkConnectionLimit = 48
+    static let networkConnectionLimit = 160
+    /// Whom the door tunnels for: the app the server launched on a device.
+    private let tunnel: DoorTunnelPolicy?
     /// How long a TLS client may take to finish its handshake.
     static let handshakeTimeout: TimeInterval = 10
 
@@ -56,7 +60,8 @@ final class NetworkDoor: @unchecked Sendable {
     ///   - networkPort: the server for the network, on 127.0.0.1.
     ///   - landing: the page a plain request from the network gets, for the
     ///     Host it named.
-    init(port: UInt16, localPort: UInt16, networkPort: UInt16, identity: NetworkServerIdentity, landing: @escaping @Sendable (_ host: String?) -> String) {
+    init(port: UInt16, localPort: UInt16, networkPort: UInt16, identity: NetworkServerIdentity, tunnel: DoorTunnelPolicy? = nil, landing: @escaping @Sendable (_ host: String?) -> String) {
+        self.tunnel = tunnel
         self.port = port
         self.localPort = localPort
         self.networkPort = networkPort
@@ -81,7 +86,7 @@ final class NetworkDoor: @unchecked Sendable {
         let secure = try NWListener(using: parameters)
         secure.newConnectionHandler = { [weak self] connection in
             guard let self else { return connection.cancel() }
-            DoorFront(client: connection, port: self.networkPort, queue: self.queue).start()
+            DoorFront(client: connection, port: self.networkPort, queue: self.queue, tunnel: self.tunnel).start()
         }
         securePort = try Self.open(secure, queue: queue)
         self.secure = secure

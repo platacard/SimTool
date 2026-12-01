@@ -19,8 +19,6 @@ enum PhysicalDeviceRoutes {
         "POST /api/v1/device": "Changing the device's settings",
         "GET /api/v1/app": "The app card",
         "POST /api/v1/app/reveal": "Showing the app in the Finder",
-        "POST /api/v1/app/install": "Installing a build",
-        "POST /api/v1/app/launch": "Launching an app",
         "POST /api/v1/camera": "The camera",
         "POST /api/v1/camera/webcam": "The camera",
         "DELETE /api/v1/camera": "The camera",
@@ -38,8 +36,6 @@ enum PhysicalDeviceRoutes {
         let what: String? = switch action {
         case "pose": "Folding"
         case "shake": "Shake"
-        case "terminate": "Ending an app"
-        case "launch", "relaunch": "Launching an app"
         case "paste": "Paste"
         case "software-keyboard": "Showing or hiding the software keyboard"
         case "hardware-keyboard": "Connecting the hardware keyboard"

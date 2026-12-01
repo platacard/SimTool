@@ -76,11 +76,17 @@ enum DoorRequestPlan: Equatable {
     /// A request with a body of `bodyLength` bytes (0 without one); the
     /// connection stays open after its response unless `closeAfter`.
     case forward(bodyLength: Int64, closeAfter: Bool)
+    /// A CONNECT through the proxy (`DoorTunnelPolicy`): the rest of the
+    /// connection goes to `host:port` and back as it is.
+    case tunnel(host: String, port: UInt16)
+    /// A CONNECT without the server's token: 407, asking for it.
+    case refuseProxyAuthentication
 
-    static func plan(_ head: HTTPMessageHead, bodyLimit: Int64) -> DoorRequestPlan {
+    static func plan(_ head: HTTPMessageHead, bodyLimit: Int64, tunnel: DoorTunnelPolicy? = nil) -> DoorRequestPlan {
         guard head.startLine.count == 3, head.startLine[2].hasPrefix("HTTP/1.") else {
             return .refuse(status: 400, phrase: "Bad Request", reason: "Not an HTTP/1.1 request")
         }
+        if head.startLine[0] == "CONNECT" { return tunnelPlan(head, policy: tunnel) }
         if head.has("Transfer-Encoding") {
             // The server reads a body by its length only.
             return .refuse(status: 411, phrase: "Length Required", reason: "Send the body with a Content-Length")
@@ -164,6 +170,8 @@ final class DoorFront: @unchecked Sendable {
     private let client: NWConnection
     private let port: UInt16
     private let queue: DispatchQueue
+    /// Whom the door tunnels for, when the server is a proxy.
+    private let tunnel: DoorTunnelPolicy?
     /// Bytes from the client not yet passed on.
     private var buffer = Data()
     private var upstream: NWConnection?
@@ -175,10 +183,11 @@ final class DoorFront: @unchecked Sendable {
     private var closed = false
     private var timer: DispatchWorkItem?
 
-    init(client: NWConnection, port: UInt16, queue: DispatchQueue) {
+    init(client: NWConnection, port: UInt16, queue: DispatchQueue, tunnel: DoorTunnelPolicy? = nil) {
         self.client = client
         self.port = port
         self.queue = queue
+        self.tunnel = tunnel
     }
 
     /// The server is reached only once the client finished its TLS
@@ -258,9 +267,13 @@ final class DoorFront: @unchecked Sendable {
         guard let head = HTTPMessageHead.parse(bytes) else {
             return refuse(400, "Bad Request", "The request head does not read")
         }
-        switch DoorRequestPlan.plan(head, bodyLimit: Self.bodyLimit) {
+        switch DoorRequestPlan.plan(head, bodyLimit: Self.bodyLimit, tunnel: tunnel) {
         case let .refuse(status, phrase, reason):
             refuse(status, phrase, reason)
+        case .refuseProxyAuthentication:
+            refuse(407, "Proxy Authentication Required", "The proxy takes the token SimTool gave the app it launched", headers: [("Proxy-Authenticate", "Basic realm=\"SimTool\"")])
+        case let .tunnel(host, port):
+            openTunnel(to: host, port: port)
         case .upgrade:
             phase = .passthrough
             connectUpstream { [self] up in
@@ -296,6 +309,46 @@ final class DoorFront: @unchecked Sendable {
         if clientDone { return close() }
         bodyContinuation = { [self] in sendBody(remaining: remaining, to: up, then: done) }
         readClient()
+    }
+
+    // MARK: - A tunnel
+
+    /// Connects to `host:port` from this Mac — its routes, its VPN — says so
+    /// to the client and passes both ways through as they come.
+    private func openTunnel(to host: String, port: UInt16) {
+        disarm()
+        phase = .passthrough
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.connectionTimeout = 15
+        let up = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? .https, using: NWParameters(tls: nil, tcp: tcp))
+        upstream = up
+        var started = false
+        up.stateUpdateHandler = { [self] state in
+            switch state {
+            case .ready:
+                guard !started else { return }
+                started = true
+                tunnel?.opened(host, port)
+                send(Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8), to: client) { [self] in
+                    let early = buffer
+                    buffer.removeAll()
+                    send(early, to: up) { [self] in
+                        pump(from: up, to: client)
+                        if !receiving { pump(from: client, to: up) }
+                    }
+                }
+            case let .waiting(error), let .failed(error):
+                guard upstream === up, !started else { return }
+                started = true
+                refuse(502, "Bad Gateway", "This Mac could not reach \(host):\(port): \(error.localizedDescription)")
+            case .cancelled:
+                if started, upstream === up { close() }
+            default:
+                break
+            }
+        }
+        up.start(queue: queue)
     }
 
     // MARK: - The answer
@@ -408,9 +461,10 @@ final class DoorFront: @unchecked Sendable {
         finish(client)
     }
 
-    private func refuse(_ status: Int, _ phrase: String, _ reason: String) {
+    private func refuse(_ status: Int, _ phrase: String, _ reason: String, headers: [(String, String)] = []) {
         let body = (try? JSONSerialization.data(withJSONObject: ["error": reason])) ?? Data()
-        let head = "HTTP/1.1 \(status) \(phrase)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        let extra = headers.map { "\($0.0): \($0.1)\r\n" }.joined()
+        let head = "HTTP/1.1 \(status) \(phrase)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\(extra)\r\n"
         if let up = upstream {
             up.stateUpdateHandler = nil
             up.cancel()

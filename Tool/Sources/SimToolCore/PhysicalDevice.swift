@@ -30,6 +30,12 @@ public enum PhysicalDevices {
     /// what a device refuses. A development aid, not a feature.
     public static let axeDrivenEnvironmentKey = "SIMTOOL_DRIVE_WITH_AXE"
 
+    /// What an app SimTool launches on a physical device finds its proxy in:
+    /// `https://simtool:<token>@<this Mac>:<port>`, an HTTP CONNECT proxy
+    /// behind TLS that reaches what the Mac reaches — its VPN included. An app
+    /// opts in by routing its connections through it (a debug build).
+    public static let proxyEnvironmentKey = "SIMTOOL_PROXY_URL"
+
     /// Whether `udid` names a physical device: anything that is not a
     /// simulator's UUID, or a simulator `SIMTOOL_DRIVE_WITH_AXE` names.
     public static func isPhysical(udid: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {

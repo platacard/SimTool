@@ -224,6 +224,22 @@ final class PhysicalDeviceInputTests: XCTestCase {
         XCTAssertTrue(PhysicalDeviceInput.notTurned(.landscapeLeft, screen: upright).hasPrefix("The device did not turn landscape left: its screen stays portrait."))
     }
 
+    func testALaunchOnADeviceCarriesItsVariablesArgumentsAndLink() throws {
+        let args = PhysicalDeviceApps.launchArguments(
+            bundleId: "com.example.app",
+            deviceUDID: "00008150-000A1B2C3D4E5F60",
+            arguments: ["-Environment", "stable"],
+            environment: ["SIMTOOL_SERVER_URL": "https://mac.local:3200", "SIMTOOL_NETWORK_LOGGER": "1"],
+            url: "example://home",
+            console: true
+        )
+        XCTAssertEqual(Array(args.prefix(8)), ["devicectl", "device", "process", "launch", "--device", "00008150-000A1B2C3D4E5F60", "--terminate-existing", "--console"])
+        let json = try XCTUnwrap(args.firstIndex(of: "--environment-variables").map { args[$0 + 1] })
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: String], ["SIMTOOL_SERVER_URL": "https://mac.local:3200", "SIMTOOL_NETWORK_LOGGER": "1"])
+        XCTAssertEqual(Array(args.suffix(5)), ["example://home", "com.example.app", "--", "-Environment", "stable"])
+        XCTAssertEqual(PhysicalDeviceApps.launchArguments(bundleId: "a.b", deviceUDID: "U").suffix(2), ["--terminate-existing", "a.b"])
+    }
+
     func testAnUnreachableDeviceIsToldWhatToCheck() {
         let advice = PhysicalDeviceInput.advice(for: AxeFailure(code: "deviceNotConnected", message: "CoreDevice has no active connection."), deviceUDID: "00008150-000A1B2C3D4E5F60")
         XCTAssertEqual(advice, "CoreDevice has no active connection. `axe doctor --udid 00008150-000A1B2C3D4E5F60` checks pairing, Developer Mode, the connection and the lock.")

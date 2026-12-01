@@ -100,8 +100,14 @@ extension AgentSkill {
           `input` (tap, long-press, swipe, scroll, fling, drag, type, button, rotate)
           and `ax` go through AXe 2, each gesture as one command and `type` in US key
           positions (a non-Latin keyboard in use on the device turns Latin text into
-          its letters); everything else — paste, apps, logs, settings, tests — answers
-          that it works on a simulator only. The device must be unlocked; when a
+          its letters). `simtool app install <app> --device` and the server's
+          `POST /api/v1/app/launch` install and launch a build signed for the device;
+          with `serve --network` the app's loggers report over the network (the
+          device must trust SimTool's certificate) and it gets `SIMTOOL_PROXY_URL`, a
+          proxy through the Mac and its VPN. Logs carry its console with OSLog
+          mirrored onto it (no levels, no subsystems);
+          everything else — paste, settings, tests — answers that it works on a
+          simulator only. The device must be unlocked; when a
           command cannot reach it, `axe doctor --udid <udid>` says why.
         - **Build settings**: if the project only builds with extra xcodebuild
           settings (e.g. `MACOSX_DEPLOYMENT_TARGET=15.0` for a macro whose generated

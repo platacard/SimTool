@@ -47,7 +47,79 @@ the server leaves the device as it is.
 | **Buttons** | Home, Lock and Siri. Lock locks the device: a person has to unlock it again. |
 | **Rotation** | Rotate left / right in the viewer, `simtool input rotate`, the Device tab's orientation, through AXe — Orientation Lock must be off. iOS on a device follows its own motion sensors and may not keep a turn asked for in software (an iPhone Air with iOS 27.2.1 held upright did not turn, in any app): SimTool checks the screen afterwards and says so instead of reporting a turn that did not happen. For a device turned by hand SimTool reads its orientation every two seconds and turns the picture and the touches by it. |
 | **CLI** | `simtool input tap / long-press / swipe / scroll / fling / drag / type / button / rotate` and `simtool ax tree / find` with `--device`. `type` sends US key positions, up to 256 bytes a command (SimTool splits longer text); focus the field first. The device reads the keys with its own hardware keyboard layout: with a non-Latin keyboard in use (Russian, say) Latin text arrives as that layout's letters — `simtool axe` typed as `ышьещщд фчу` — so make an English keyboard the device's own before typing Latin text. |
-| **Accessibility and screenshots** | The Accessibility tab, `simtool ax`, `GET /api/v1/ax/tree` and `GET /api/v1/screenshot`. A device reads its tree in about a second, plus 44 ms an element; a modal alert hides the tree until it is closed on the device. |
+| **Accessibility and screenshots** | The Accessibility tab, `simtool ax`, `GET /api/v1/ax/tree` and `GET /api/v1/screenshot`. A device reads its tree in about a second, plus 44 ms an element, and AXe gives up after 20 seconds (`treeUnavailable`): a busy screen — an app's home with dozens of widgets — or a web page in Safari may not read at all, where a simulator's does; a modal alert hides the tree until it is closed on the device. |
+
+## Your app on the device
+
+A device takes a build for `iphoneos`, signed with a development (or ad hoc)
+profile that names it — `xcodebuild … -destination 'generic/platform=iOS'`;
+`simtool app build` builds for simulators. Install it, then launch it through
+the server:
+
+```sh
+simtool app install ./DerivedData/Build/Products/Debug-iphoneos/MyApp.app --device "My iPhone"
+simtool serve --device "My iPhone" --app com.example.myapp --network
+curl -X POST http://127.0.0.1:3200/api/v1/app/launch \
+  -H 'Content-Type: application/json' -d '{"bundleId":"com.example.myapp","arguments":["-SkipOnboarding"]}'
+```
+
+The viewer's Launch and Relaunch, `POST /api/v1/app/launch` and a build
+installed from a URL with `launch` start it through `devicectl`, with the
+launch's arguments and variables, and end the one that ran.
+
+**Network and State need `--network`.** The loggers report to the server's
+address: on a simulator that is the Mac's loopback, on a device its own. Served
+with `--network`, SimTool hands an app it launches on a device the server's
+HTTPS address on the network instead (`SIMTOOL_SERVER_URL`), and the app's calls
+and state show as they do from a simulator — the same SDK, the same tabs. The
+device has to be on the Mac's network and trust SimTool's certificate, once:
+open the `http://` address `serve` prints in Safari on the device, install the
+profile, and turn it on under Settings → General → About → Certificate Trust
+Settings. Without it the app's posts fail TLS and the tabs stay empty.
+
+**Logs carry the app's console and its OSLog.** `devicectl` runs the app with
+its console attached, and SimTool launches it with `OS_ACTIVITY_DT_MODE`, as
+Xcode does, so the unified log (`os.Logger`, `os_log`) is mirrored onto the
+console too. Every line goes to the Logs tab: a line with a category is an
+OSLog entry — its time, process, pid and category read from it — any other is
+stdout. Two things a simulator's log has are not on the console: the level
+(every entry reads Default) and the subsystem. Only the app SimTool launched is
+heard, from its launch on.
+
+### The Mac's network, VPN included, for the app
+
+Backends a company reaches only over its VPN are out of reach for a device
+without that VPN. The server then offers the app a way through the Mac: an
+HTTP CONNECT proxy behind its TLS, on its own port, given to the app it
+launches as `SIMTOOL_PROXY_URL` — `https://simtool:<token>@<this Mac>:<port>`.
+A connection through it leaves from the Mac, by the Mac's routes and VPN; TLS
+to the backend runs inside the tunnel, so the proxy sees the host and port
+only. Only the token opens it — a new one each time the server starts, unless
+`SIMTOOL_PROXY_TOKEN` pins one (16 or more letters, digits, `-` or `_`) — and
+this Mac's own loopback is not a destination. SimTool's log names each host the
+app reached through it.
+
+An app opts in, in its debug build, by routing its Network.framework
+connections — URLSession, and SwiftNIO on Network.framework, gRPC and Connect
+included — through it before its first connection (iOS 17):
+
+```swift
+#if DEBUG
+import Network
+
+if let raw = ProcessInfo.processInfo.environment["SIMTOOL_PROXY_URL"],
+   let url = URL(string: raw), let host = url.host,
+   let port = url.port.flatMap({ NWEndpoint.Port(rawValue: UInt16($0)) }) {
+    var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .init(host), port: port), tlsOptions: .init())
+    if let user = url.user, let password = url.password { proxy.applyCredential(username: user, password: password) }
+    proxy.excludedDomains = [host]  // SimTool's own server: reached directly
+    NWParameters.PrivacyContext.default.proxyConfigurations = [proxy]
+}
+#endif
+```
+
+The proxy's TLS is checked against SimTool's certificate, which the device
+already trusts for the loggers.
 
 ## What only a simulator does
 
@@ -56,10 +128,11 @@ a simulator's — `… works on a simulator only: <device> is a physical device`
 and never fail half-way: paste and pasting images, the software- and
 hardware-keyboard switches, the app switcher button, shake, folding, device
 settings (appearance, text size, accessibility, status bar, location, biometrics,
-push, permissions, keychain), the camera, network conditions, apps (install,
-launch, terminate, the app card), log capture, screen recordings, test runs and
-test sessions. The viewer hides the buttons for them; the Device tab keeps the
-stream settings and the orientation.
+push, permissions, keychain), the camera, network conditions, the app card,
+log capture of an app SimTool did not launch, screen recordings, test runs and
+test sessions. The
+viewer hides the buttons for them; the Device tab keeps the stream settings
+and the orientation.
 
 ## When something goes wrong
 

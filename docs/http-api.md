@@ -74,14 +74,22 @@ says so in `/config` — `"physical": true` and the device's `model` — and ans
 `501` with `{"error": "… works on a simulator only: <device> is a physical
 device. …"}` to what only a simulator does: `POST /api/v1/input/paste-image`,
 `/api/v1/photos`, `GET`/`POST /api/v1/device`, `GET /api/v1/app`, `POST
-/api/v1/app/reveal`, `/app/install`, `/app/launch`, `POST`/`DELETE
-/api/v1/camera`, `POST /api/v1/camera/webcam`, `/logs/capture`,
-`/tests/start`, `/tests/run`, `/recording`, and `POST`/`DELETE
-/api/v1/network/condition`. `POST /api/v1/input` takes taps, long presses,
-swipes, drags, scrolls, flings, `type`, `rotate` and the `home`, `lock` and
-`siri` buttons, through AXe; `shake`, `pose`, `paste`, `launch`,
-`terminate`, the keyboard switches and `app-switcher` answer `400` with the
-same sentence. The input socket replays a finger once it lifts; the stream,
+/api/v1/app/reveal`, `POST`/`DELETE /api/v1/camera`, `POST
+/api/v1/camera/webcam`, `/logs/capture`, `/tests/start`, `/tests/run`,
+`/recording`, and `POST`/`DELETE /api/v1/network/condition`. `POST
+/api/v1/app/install` and `/app/launch` go through `devicectl` (a build signed
+for the device); a launch on the device carries the loggers' variables with
+the server's network address and `SIMTOOL_PROXY_URL` when the server is open
+to the network, and `OS_ACTIVITY_DT_MODE`, so its console — OSLog mirrored
+onto it — goes to the Logs (`GET /api/v1/logs/capture`). `POST /api/v1/input`
+takes taps, long presses, swipes, drags, scrolls, flings, `type`, `rotate`,
+`launch`, `relaunch`, `terminate` (of the app this server launched) and the
+`home`, `lock` and `siri` buttons; `shake`, `pose`, `paste`, the keyboard
+switches and `app-switcher` answer `400` with the same sentence. Opened to the
+network, such a server's door also answers `CONNECT host:port` — an HTTP proxy
+for the app it launched, with `Proxy-Authorization: Basic` carrying the token
+from `SIMTOOL_PROXY_URL` (`407` without it, `403` for this Mac's loopback,
+`502` when the Mac cannot reach the host; any other server answers `405`). The input socket replays a finger once it lifts; the stream,
 the accessibility tree and `GET /api/v1/screenshot` (without a bezel) work as
 on a simulator.
 
