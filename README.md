@@ -73,7 +73,7 @@ simtool test run .simtool/tests/login.yml
 
 ## In your app
 
-Link the libraries in debug builds, pinned to the release of your CLI:
+Link the libraries in debug builds (iOS 17 or later), pinned to the release of your CLI:
 
 ```swift
 .package(url: "https://github.com/platacard/SimTool.git", exact: "1.2.1"),

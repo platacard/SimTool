@@ -38,7 +38,7 @@ let frameworkRpathFlags = frameworkSearchDirs.flatMap { ["-Xlinker", "-rpath", "
 // loggers from the root package via a path dependency.
 let package = Package(
     name: "SimToolTool",
-    platforms: [.macOS(.v14), .iOS(.v15)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .executable(name: "simtool", targets: ["SimToolCLI"]),
         .library(name: "SimToolClient", targets: ["SimToolClient"]),

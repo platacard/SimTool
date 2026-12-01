@@ -99,22 +99,18 @@ only. Only the token opens it — a new one each time the server starts, unless
 this Mac's own loopback is not a destination. SimTool's log names each host the
 app reached through it.
 
-An app opts in, in its debug build, by routing its Network.framework
-connections — URLSession, and SwiftNIO on Network.framework, gRPC and Connect
-included — through it before its first connection (iOS 17):
+An app opts in, in its debug build, with the network logger SDK: one call
+before its first connection routes its Network.framework connections —
+URLSession, and SwiftNIO on Network.framework, gRPC and Connect included —
+through the proxy; hosts it reaches directly, or the only hosts it routes, and
+where it logs are its own to pass ([the network logger
+SDK](network-logger.md#on-a-physical-device)):
 
 ```swift
 #if DEBUG
-import Network
+import SimToolNetworkLogger
 
-if let raw = ProcessInfo.processInfo.environment["SIMTOOL_PROXY_URL"],
-   let url = URL(string: raw), let host = url.host,
-   let port = url.port.flatMap({ NWEndpoint.Port(rawValue: UInt16($0)) }) {
-    var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .init(host), port: port), tlsOptions: .init())
-    if let user = url.user, let password = url.password { proxy.applyCredential(username: user, password: password) }
-    proxy.excludedDomains = [host]  // SimTool's own server: reached directly
-    NWParameters.PrivacyContext.default.proxyConfigurations = [proxy]
-}
+SimToolProxy.routeConnections(log: { logger.info("\($0)") })
 #endif
 ```
 

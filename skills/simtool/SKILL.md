@@ -98,7 +98,8 @@ workspace.
   `POST /api/v1/app/launch` install and launch a build signed for the device;
   with `serve --network` the app's loggers report over the network (the
   device must trust SimTool's certificate) and it gets `SIMTOOL_PROXY_URL`, a
-  proxy through the Mac and its VPN. Logs carry its console with OSLog
+  proxy through the Mac and its VPN, which the app takes with
+  `SimToolProxy.routeConnections()` from the network logger SDK. Logs carry its console with OSLog
   mirrored onto it (no levels, no subsystems);
   everything else — paste, settings, tests — answers that it works on a
   simulator only. The device must be unlocked; when a

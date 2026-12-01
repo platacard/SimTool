@@ -1,4 +1,5 @@
 import Foundation
+import SimToolNetworkLogger
 
 /// A simulator, or an iPhone or iPad connected to this Mac — by cable or over
 /// the network, paired in Xcode — that SimTool drives through AXe.
@@ -34,7 +35,8 @@ public enum PhysicalDevices {
     /// `https://simtool:<token>@<this Mac>:<port>`, an HTTP CONNECT proxy
     /// behind TLS that reaches what the Mac reaches — its VPN included. An app
     /// opts in by routing its connections through it (a debug build).
-    public static let proxyEnvironmentKey = "SIMTOOL_PROXY_URL"
+    /// The SDK reads it: `SimToolProxy.routeConnections()`.
+    public static let proxyEnvironmentKey = SimToolProxy.environmentKey
 
     /// Whether `udid` names a physical device: anything that is not a
     /// simulator's UUID, or a simulator `SIMTOOL_DRIVE_WITH_AXE` names.
