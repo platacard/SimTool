@@ -42,7 +42,13 @@ public enum PhysicalDeviceInput {
     /// A finger the viewer moved, replayed once it lifted: where it went and
     /// when, from its first sample. A finger that barely moved is a tap — a
     /// long press when it stayed down; one that rested before it moved is a
-    /// drag; any other path is drawn through its points in the time it took.
+    /// drag. Any other path is replayed faster than it was moved, since the
+    /// device sees nothing of it until the finger lifts: one lifted in motion
+    /// is a swipe from where it went down to where it lifted at the speed it
+    /// lifted with, so the content lands where the finger left it and keeps
+    /// going as it would; one that came to rest is drawn through its points
+    /// at `restingReplaySpeed`, kept still on the spot before it lifts
+    /// (`stillTail`), so the content stops where the finger stopped.
     public static func liveGesture(_ samples: [(point: TouchPoint, time: Double)], screen: SimulatorScreenSize) -> [String]? {
         guard let first = samples.first, let last = samples.last else { return nil }
         let slop = 8.0
@@ -63,9 +69,19 @@ public enum PhysicalDeviceInput {
                 hold: 0.05
             ))
         }
-        // Every point on the screen, and at most 200 of them: AXe takes up to a thousand.
+        // Every point on the screen: AXe refuses a stroke that leaves it.
         let inset = { (value: Double, limit: Double) in min(max(value, 0.5), max(0.5, limit - 0.5)) }
         var points = samples.map { TouchPoint(x: inset($0.point.x, screen.width), y: inset($0.point.y, screen.height)) }
+        let lift = liftSpeed(samples)
+        if lift >= flingSpeed, let start = points.first, let end = points.last, start.distance(to: end) >= slop {
+            // A straight line from down to lift: a scroll follows the finger's
+            // displacement, and a fling the speed it lifts with — AXe's swipe
+            // keeps one speed and lifts in motion.
+            let duration = min(max(0.05, total), max(0.05, start.distance(to: end) / lift))
+            return ["swipe", "--start-x", number(start.x), "--start-y", number(start.y),
+                    "--end-x", number(end.x), "--end-y", number(end.y), "--duration", seconds(duration)]
+        }
+        // At most 200 points: AXe takes up to a thousand.
         if points.count > 200 {
             let stride = Double(points.count - 1) / 199
             points = (0..<200).map { points[Int((Double($0) * stride).rounded())] }
@@ -75,7 +91,65 @@ public enum PhysicalDeviceInput {
             deduplicated.append(point)
         }
         if deduplicated.count < 2 { deduplicated.append(points.last!) }
-        return ["draw"] + deduplicated.map { "\(number($0.x)),\(number($0.y))" } + ["--duration", String(format: "%.2f", min(30, max(0.05, total)))]
+        let stroke = deduplicated + stillTail(after: deduplicated, screen: screen)
+        // AXe moves along a stroke at one speed, its time spread by length.
+        let length = zip(stroke, stroke.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        return ["draw"] + stroke.map { "\(number($0.x)),\(number($0.y))" } + ["--duration", seconds(max(0.1, length / restingReplaySpeed))]
+    }
+
+    /// The end of a stroke that came to rest: the finger kept on the spot for
+    /// `stillBeforeLift`, stepping a point across its way and back. A scroll
+    /// view keeps the speed of a finger that stopped only as long as AXe's
+    /// stroke rests before it lifts (50 ms): measured on an iPhone with iOS
+    /// 27.2, a 280-point scroll drawn at 1000 points a second carried on to
+    /// 640 points, and the same stroke ending in 64 of these steps or more
+    /// stopped at 250 — as one drawn at the finger's own 280 points a second
+    /// did not (390).
+    static func stillTail(after stroke: [TouchPoint], screen: SimulatorScreenSize) -> [TouchPoint] {
+        guard let end = stroke.last else { return [] }
+        // Across the way the finger last went; along x for a finger that did not go anywhere.
+        let from = stroke.last { $0.distance(to: end) >= 2 } ?? end
+        let way = from.distance(to: end)
+        var step = way > 0 ? TouchPoint(x: (from.y - end.y) / way, y: (end.x - from.x) / way) : TouchPoint(x: 1, y: 0)
+        let aside = { TouchPoint(x: end.x + step.x, y: end.y + step.y) }
+        if !(0.5...max(0.5, screen.width - 0.5)).contains(aside().x) || !(0.5...max(0.5, screen.height - 0.5)).contains(aside().y) {
+            step = TouchPoint(x: -step.x, y: -step.y)
+        }
+        let steps = Int((restingReplaySpeed * stillBeforeLift).rounded())
+        return (0..<steps).map { $0.isMultiple(of: 2) ? aside() : end }
+    }
+
+    /// How long the replayed finger stays on the spot before it lifts.
+    static let stillBeforeLift = 0.12
+
+    /// Points a second from which a finger lifting is a fling: below it, the
+    /// finger as good as stopped, and iOS's scroll views barely carry on.
+    static let flingSpeed = 250.0
+
+    /// Points a second a finger that came to rest is replayed at: a quick
+    /// scroll's own speed. Faster, a scroll starts later on its way — at 1000,
+    /// 250 of 280 points scrolled (269 at 280 points a second).
+    static let restingReplaySpeed = 1000.0
+
+    /// How fast the finger moved as it lifted: from where it was 80 ms before
+    /// (between the samples around then), or from where it went down when it
+    /// was down for less. A finger that stopped before lifting — no moves in
+    /// its last 80 ms — lifted at 0.
+    static func liftSpeed(_ samples: [(point: TouchPoint, time: Double)]) -> Double {
+        guard let last = samples.last, let first = samples.first else { return 0 }
+        let window = 0.08
+        let then = last.time - window
+        guard then > first.time else {
+            let elapsed = last.time - first.time
+            return elapsed > 0 ? first.point.distance(to: last.point) / elapsed : 0
+        }
+        let after = samples.firstIndex { $0.time >= then } ?? samples.count - 1
+        let before = samples[max(0, after - 1)], next = samples[after]
+        let span = next.time - before.time
+        let fraction = span > 0 ? (then - before.time) / span : 1
+        let position = TouchPoint(x: before.point.x + (next.point.x - before.point.x) * fraction,
+                                  y: before.point.y + (next.point.y - before.point.y) * fraction)
+        return position.distance(to: last.point) / window
     }
 
     /// Plays the viewer's finger (`liveGesture`).

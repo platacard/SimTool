@@ -183,17 +183,59 @@ final class PhysicalDeviceInputTests: XCTestCase {
         XCTAssertEqual(PhysicalDeviceInput.liveGesture(samples, screen: screen)?.suffix(4), ["--hold", "0.60", "--duration", "0.50"])
     }
 
-    func testAnyOtherFingerIsDrawnAsItMovedOnTheScreen() throws {
+    /// A slow scroll then a flick: 300 points over a second, 200 more in a tenth.
+    private var slowThenFlicked: [(point: TouchPoint, time: Double)] {
         var samples: [(point: TouchPoint, time: Double)] = []
-        for index in 0...300 { samples.append((TouchPoint(x: 200, y: 800 - Double(index) * 2), Double(index) / 600)) }
-        samples.append((TouchPoint(x: 500, y: -20), 0.51))
+        for index in 0...60 { samples.append((TouchPoint(x: 200, y: 800 - Double(index) * 5), Double(index) / 60)) }
+        for index in 1...6 { samples.append((TouchPoint(x: 200, y: 500 - Double(index) * 200 / 6), 1 + Double(index) / 60)) }
+        return samples
+    }
+
+    func testAFingerLiftedInMotionIsASwipeAtTheSpeedItLifted() {
+        // Down to lift in a straight line, at the flick's 2000 points a second: a
+        // quarter of a second, not the 1.1 the finger took.
+        XCTAssertEqual(PhysicalDeviceInput.liveGesture(slowThenFlicked, screen: screen),
+                       ["swipe", "--start-x", "200", "--start-y", "800", "--end-x", "200", "--end-y", "300", "--duration", "0.25"])
+        XCTAssertEqual(PhysicalDeviceInput.liftSpeed(slowThenFlicked), 2000, accuracy: 1)
+    }
+
+    func testASwipeStaysOnTheScreen() {
+        let samples: [(point: TouchPoint, time: Double)] = [(TouchPoint(x: 200, y: 400), 0), (TouchPoint(x: 300, y: 200), 0.1), (TouchPoint(x: 500, y: -20), 0.2)]
+        XCTAssertEqual(PhysicalDeviceInput.liveGesture(samples, screen: screen)?.prefix(9),
+                       ["swipe", "--start-x", "200", "--start-y", "400", "--end-x", "401.5", "--end-y", "0.5"])
+    }
+
+    func testAFingerThatCameToRestIsDrawnThroughItsPointsQuicklyAndKeptStill() throws {
+        // 600 points in two seconds, then still for a quarter of one before it lifts.
+        var samples: [(point: TouchPoint, time: Double)] = []
+        for index in 0...300 { samples.append((TouchPoint(x: 200, y: 800 - Double(index) * 2), Double(index) / 150)) }
+        samples.append((TouchPoint(x: 200, y: 200), 2.25))
+        XCTAssertEqual(PhysicalDeviceInput.liftSpeed(samples), 0)
         let args = try XCTUnwrap(PhysicalDeviceInput.liveGesture(samples, screen: screen))
         XCTAssertEqual(args.first, "draw")
-        XCTAssertEqual(Array(args.suffix(2)), ["--duration", "0.51"])
-        let points = args.dropFirst().dropLast(2)
-        XCTAssertLessThanOrEqual(points.count, 200)
+        // 600 points of path and 120 of still steps at 1000 points a second, not 2.25 s.
+        XCTAssertEqual(Array(args.suffix(2)), ["--duration", "0.72"])
+        let points = Array(args.dropFirst().dropLast(2))
+        XCTAssertLessThanOrEqual(points.count, 200 + 120)
         XCTAssertEqual(points.first, "200,800")
-        XCTAssertEqual(points.last, "401.5,0.5", "kept on the screen")
+        let path = points.dropLast(120)
+        XCTAssertEqual(path.last, "200,200")
+        XCTAssertEqual(Set(points.suffix(120)), ["201,200", "200,200"], "a point across the way and back")
+        XCTAssertEqual(points.last, "200,200", "lifts where the finger stopped")
+    }
+
+    func testTheStillStepsStayOnTheScreen() {
+        let end = TouchPoint(x: 401.5, y: 300)
+        let tail = PhysicalDeviceInput.stillTail(after: [TouchPoint(x: 401.5, y: 500), end], screen: screen)
+        XCTAssertEqual(tail.count, 120)
+        XCTAssertEqual(tail.first, TouchPoint(x: 400.5, y: 300), "turned back inside")
+        XCTAssertEqual(tail.last, end)
+    }
+
+    func testAShortStrokeThatCameToRestStillStops() {
+        let samples: [(point: TouchPoint, time: Double)] = [(point, 0), (TouchPoint(x: 100, y: 230), 0.02), (TouchPoint(x: 100, y: 230), 0.09)]
+        XCTAssertLessThan(PhysicalDeviceInput.liftSpeed(samples), PhysicalDeviceInput.flingSpeed)
+        XCTAssertEqual(PhysicalDeviceInput.liveGesture(samples, screen: screen)?.suffix(2), ["--duration", "0.15"])
     }
 
     func testTextIsCutIntoPiecesADeviceTakesBetweenCharacters() {
