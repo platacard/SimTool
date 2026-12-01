@@ -93,7 +93,8 @@ workspace.
   `simtool devices --json`) is driven only when named with `--device`: `serve`,
   `input` (tap, long-press, swipe, scroll, fling, drag, type, button, rotate)
   and `ax` go through AXe 2, each gesture as one command and `type` in US key
-  positions; everything else — paste, apps, logs, settings, tests — answers
+  positions (a non-Latin keyboard in use on the device turns Latin text into
+  its letters); everything else — paste, apps, logs, settings, tests — answers
   that it works on a simulator only. The device must be unlocked; when a
   command cannot reach it, `axe doctor --udid <udid>` says why.
 - **Build settings**: if the project only builds with extra xcodebuild

@@ -147,10 +147,38 @@ public enum PhysicalDeviceInput {
             }
             target = named
         }
-        for turn in quarterTurns(from: now, to: target) {
+        let turns = quarterTurns(from: now, to: target)
+        guard !turns.isEmpty else { return target }
+        let before = try? await PhysicalDevices.display(udid: deviceUDID)
+        for turn in turns {
             try await send(["rotate", turn], deviceUDID: deviceUDID, timeoutSeconds: 30)
         }
-        return target
+        // AXe answers once the screen shows what the device reports — which a
+        // device that follows its own motion sensors may never change: the
+        // turn counts only when the screen turned.
+        var last = before
+        for attempt in 0..<6 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(400)) }
+            guard let screen = try? await PhysicalDevices.display(udid: deviceUDID) else { continue }
+            PhysicalDevices.noteDisplay(screen, udid: deviceUDID)
+            last = screen
+            if turned(from: before, to: screen, toward: target) { return target }
+        }
+        throw SimToolError(notTurned(target, screen: last))
+    }
+
+    /// Whether the screen now shows `target`: landscape for a landscape
+    /// orientation, and turned from where it was.
+    static func turned(from before: PhysicalDisplay?, to screen: PhysicalDisplay, toward target: SimulatorOrientation) -> Bool {
+        let wantsLandscape = target == .landscapeLeft || target == .landscapeRight
+        guard screen.isLandscape == wantsLandscape else { return false }
+        guard let before else { return true }
+        return screen.interfaceRotation != before.interfaceRotation
+    }
+
+    static func notTurned(_ target: SimulatorOrientation, screen: PhysicalDisplay?) -> String {
+        let shown = screen.map { $0.isLandscape ? "landscape" : ($0.interfaceRotation == 180 ? "upside down" : "portrait") } ?? "as it was"
+        return "The device did not turn \(target.title): its screen stays \(shown). iOS on a device follows its own motion sensors, so a turn asked for in software may not hold, and an app that does not support the orientation keeps its own; turn the device by hand. Orientation Lock must be off."
     }
 
     /// AXe's `rotate left` / `right` steps from one orientation to another.

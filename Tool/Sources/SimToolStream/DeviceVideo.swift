@@ -8,13 +8,18 @@ import SimToolCore
 import VideoToolbox
 
 /// Decodes H.264 access units into BGRA pixel buffers the stream's encoder
-/// takes, as a simulator's framebuffer gives them.
+/// takes, as a simulator's framebuffer gives them — cut to the picture the
+/// stream shows: a device codes its screen in whole macroblocks (an iPhone
+/// Air's 1260 × 2736 as 1264 × 2752) and says in the SPS what to crop.
 public final class H264AccessUnitDecoder: @unchecked Sendable {
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
     private var sps: Data?
     private var pps: Data?
     private var decoded: CVPixelBuffer?
+    /// The shown part of a decoded picture, top-left origin, in pixels.
+    private var visible: CGRect?
+    private let cropper = FrameCropper()
 
     public init() {}
 
@@ -64,8 +69,9 @@ public final class H264AccessUnitDecoder: @unchecked Sendable {
             try makeSession()
             return nil
         }
-        guard status == noErr else { return nil }
-        return decoded
+        guard status == noErr, let decoded else { return nil }
+        guard let visible, Int(visible.width) < CVPixelBufferGetWidth(decoded) || Int(visible.height) < CVPixelBufferGetHeight(decoded) else { return decoded }
+        return cropper.crop(decoded, to: visible)
     }
 
     private func makeSession() throws {
@@ -95,6 +101,50 @@ public final class H264AccessUnitDecoder: @unchecked Sendable {
         guard made == noErr, let created else { throw StreamFormatError("No H.264 decoder for the device's stream: \(made)") }
         format = description
         session = created
+        let aperture = CMVideoFormatDescriptionGetCleanAperture(description, originIsAtTopLeft: true).integral
+        let coded = CMVideoFormatDescriptionGetDimensions(description)
+        visible = aperture.width > 0 && aperture.height > 0 && (Int32(aperture.width) < coded.width || Int32(aperture.height) < coded.height) ? aperture : nil
+    }
+}
+
+/// Copies a part of a picture into a buffer of its own, from a pool of that size.
+final class FrameCropper: @unchecked Sendable {
+    private var pool: CVPixelBufferPool?
+    private var poolSize = (width: 0, height: 0)
+
+    /// `source`'s `rect` (top-left origin, pixels); `source` itself when the
+    /// rect does not fit in it.
+    func crop(_ source: CVPixelBuffer, to rect: CGRect) -> CVPixelBuffer? {
+        guard CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_32BGRA else { return source }
+        let width = Int(rect.width), height = Int(rect.height)
+        let left = max(0, Int(rect.minX)), top = max(0, Int(rect.minY))
+        guard width > 0, height > 0, left + width <= CVPixelBufferGetWidth(source), top + height <= CVPixelBufferGetHeight(source) else { return source }
+        if pool == nil || poolSize != (width, height) {
+            let attributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey: width,
+                kCVPixelBufferHeightKey: height,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            ]
+            pool = nil
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool)
+            poolSize = (width, height)
+        }
+        var made: CVPixelBuffer?
+        if let pool { CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &made) }
+        guard let destination = made ?? DeviceFrames.makeBuffer(width: width, height: height) else { return source }
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(destination, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(destination, [])
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+        guard let from = CVPixelBufferGetBaseAddress(source), let to = CVPixelBufferGetBaseAddress(destination) else { return source }
+        let fromRow = CVPixelBufferGetBytesPerRow(source), toRow = CVPixelBufferGetBytesPerRow(destination)
+        for row in 0..<height {
+            memcpy(to + row * toRow, from + (top + row) * fromRow + left * 4, width * 4)
+        }
+        return destination
     }
 }
 
@@ -182,6 +232,11 @@ public final class DeviceVideoCapture: @unchecked Sendable {
     private var generation = 0
     private var stopping = false
     private var rotation = 0
+    /// The panel in pixels, as the device reports it: a native picture is
+    /// coded in whole macroblocks without saying so — an iPhone Air's
+    /// 1260 × 2736 comes as 1264 × 2752, the screen at its top-left corner.
+    private var panel: (width: Int, height: Int)?
+    private let cropper = FrameCropper()
     private var lastFrame: CVPixelBuffer?
     private var lastFrameAt = Date.distantPast
     private var idleTimer: DispatchSourceTimer?
@@ -246,6 +301,12 @@ public final class DeviceVideoCapture: @unchecked Sendable {
             return rotation != turn
         }
         if changed { refreshLastFrame() }
+    }
+
+    /// The panel's own size in pixels (`nativeSize`), which the native
+    /// picture is cut to.
+    public func setPanel(width: Int, height: Int) {
+        lock.withLock { panel = width > 0 && height > 0 ? (width, height) : nil }
     }
 
     private func refreshLastFrame() {
@@ -409,8 +470,15 @@ public final class DeviceVideoCapture: @unchecked Sendable {
     }
 
     private func offer(_ picture: CVPixelBuffer, upright: Bool) {
-        let turn = upright ? 0 : lock.withLock { rotation }
-        guard let frame = DeviceFrames.rotated(picture, clockwise: turn) else { return }
+        let (turn, panel) = upright ? (0, nil) : lock.withLock { (rotation, self.panel) }
+        var shown = picture
+        if let panel {
+            let width = CVPixelBufferGetWidth(picture), height = CVPixelBufferGetHeight(picture)
+            if (panel.width < width && panel.height <= height) || (panel.width <= width && panel.height < height) {
+                shown = cropper.crop(picture, to: CGRect(x: 0, y: 0, width: panel.width, height: panel.height)) ?? picture
+            }
+        }
+        guard let frame = DeviceFrames.rotated(shown, clockwise: turn) else { return }
         let deliver = lock.withLock { () -> ((CVPixelBuffer, CMTime, Bool) -> Void)? in
             deliveredSinceLaunch = true
             lastFrame = frame

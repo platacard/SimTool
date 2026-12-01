@@ -67,7 +67,9 @@ public enum SimulatorDeviceClient {
 
     /// The physical device `value` names, or nil when it names a simulator.
     /// A hardware UDID is a device whether AXe lists it or not; a name is
-    /// looked up among the devices once no simulator carries it.
+    /// looked up among the devices when it selects no one simulator — none
+    /// carries it, or several do and none is booted (`iPhone Air` is a
+    /// simulator's name as well as part of `Alex’s iPhone Air`).
     public static func physicalDevice(_ value: String?, simulators: [SimulatorDevice]? = nil) async throws -> SimulatorDevice? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("booted") != .orderedSame else { return nil }
@@ -86,12 +88,21 @@ public enum SimulatorDeviceClient {
         }
         if known == nil { known = try await listDevices() }
         let simulators = known ?? []
-        let namesSimulator = simulators.contains {
-            $0.udid.caseInsensitiveCompare(trimmed) == .orderedSame || $0.name.localizedCaseInsensitiveContains(trimmed)
+        let simulatorError: Error
+        do {
+            _ = try selectDevice(trimmed, from: simulators)
+            return nil
+        } catch {
+            simulatorError = error
         }
-        guard !namesSimulator else { return nil }
         guard let listed = try? await PhysicalDevices.listDevices() else { return nil }
-        return PhysicalDevices.select(trimmed, from: listed)
+        if let device = PhysicalDevices.select(trimmed, from: listed) { return device }
+        // Neither picks one: say what each side has under that name.
+        let devices = listed.filter { $0.name.localizedCaseInsensitiveContains(trimmed) || PhysicalDevices.normalizedName($0.name).localizedCaseInsensitiveContains(PhysicalDevices.normalizedName(trimmed)) }
+        guard !devices.isEmpty else { throw simulatorError }
+        let named = simulators.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
+        let all = (named + devices).map { "\($0.name) (\($0.udid))" }.joined(separator: ", ")
+        throw SimToolError("'\(trimmed)' names several simulators and devices: \(all). Use a UDID or the device's full name.")
     }
 
     /// Resolves the device a command should drive: the explicit selector if the

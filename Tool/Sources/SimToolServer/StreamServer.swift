@@ -415,7 +415,10 @@ public final class StreamServer: @unchecked Sendable {
     /// A physical device turned, or its screen was read for the first time:
     /// its native picture is turned upright, and touches map onto the new size.
     private func physicalDisplayChanged(_ display: PhysicalDisplay) {
-        if PhysicalDevices.isHardwareUDID(config.device.udid) { deviceVideo.setRotation(display.frameRotation) }
+        if PhysicalDevices.isHardwareUDID(config.device.udid) {
+            deviceVideo.setPanel(width: display.nativeWidth, height: display.nativeHeight)
+            deviceVideo.setRotation(display.frameRotation)
+        }
         let points = display.points
         DebugLog.write("device", "screen \(Int(points.width.rounded()))×\(Int(points.height.rounded())) pt, the interface turned \(display.interfaceRotation)°")
     }

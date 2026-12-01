@@ -95,14 +95,35 @@ final class DeviceVideoTests: XCTestCase {
         XCTAssertTrue(DeviceFrames.rotated(source, clockwise: 0) === source)
     }
 
+    // A device codes its screen in whole macroblocks without saying so in the
+    // SPS: the screen is the top-left part, the rest black.
+    func testCutsAPictureToTheScreenAtItsTopLeft() throws {
+        let source = try XCTUnwrap(DeviceFrames.makeBuffer(width: 8, height: 6))
+        CVPixelBufferLockBaseAddress(source, [])
+        let base = CVPixelBufferGetBaseAddress(source)!.assumingMemoryBound(to: UInt8.self)
+        let row = CVPixelBufferGetBytesPerRow(source)
+        for y in 0..<6 { for x in 0..<8 { (base + y * row + x * 4)[2] = UInt8(y * 10 + x) } }
+        CVPixelBufferUnlockBaseAddress(source, [])
+        let cut = try XCTUnwrap(FrameCropper().crop(source, to: CGRect(x: 0, y: 0, width: 5, height: 4)))
+        XCTAssertEqual(CVPixelBufferGetWidth(cut), 5)
+        XCTAssertEqual(CVPixelBufferGetHeight(cut), 4)
+        CVPixelBufferLockBaseAddress(cut, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(cut, .readOnly) }
+        let out = CVPixelBufferGetBaseAddress(cut)!.assumingMemoryBound(to: UInt8.self)
+        XCTAssertEqual((out + 3 * CVPixelBufferGetBytesPerRow(cut) + 4 * 4)[2], 34)
+        XCTAssertTrue(FrameCropper().crop(source, to: CGRect(x: 0, y: 0, width: 9, height: 4)) === source, "a rect that does not fit leaves the picture")
+    }
+
     /// The H.264 SimTool's own encoder makes, written as Annex B the way AXe
-    /// writes a device's, read back into pictures of the size it was made at.
+    /// writes a device's, read back into pictures of the size it was made at —
+    /// a size that is not whole macroblocks, as an iPhone's screen is not, so
+    /// the decoder has to crop what the SPS says is padding.
     func testDecodesAnAnnexBStreamBackIntoPictures() throws {
         let encoder = H264Encoder(fps: 30, bitrate: 2_000_000, maxDimension: 0)
         let lock = NSLock()
         var encoded: [H264Encoder.Encoded] = []
         encoder.onEncoded = { frame in lock.withLock { encoded.append(frame) } }
-        let picture = try XCTUnwrap(DeviceFrames.makeBuffer(width: 320, height: 640))
+        let picture = try XCTUnwrap(DeviceFrames.makeBuffer(width: 322, height: 646))
         for index in 0..<4 {
             let done = expectation(description: "frame \(index)")
             encoder.encode(picture, forceKeyframe: index == 0) { done.fulfill() }
@@ -131,8 +152,8 @@ final class DeviceVideoTests: XCTestCase {
         }
         if let last = assembler.flush(), let image = try decoder.decode(last) { decoded.append(image) }
         XCTAssertEqual(decoded.count, frames.count)
-        XCTAssertEqual(decoded.first.map(CVPixelBufferGetWidth), 320)
-        XCTAssertEqual(decoded.first.map(CVPixelBufferGetHeight), 640)
+        XCTAssertEqual(decoded.map(CVPixelBufferGetWidth), Array(repeating: 322, count: decoded.count))
+        XCTAssertEqual(decoded.map(CVPixelBufferGetHeight), Array(repeating: 646, count: decoded.count))
         XCTAssertEqual(decoded.first.map(CVPixelBufferGetPixelFormatType), kCVPixelFormatType_32BGRA)
     }
 

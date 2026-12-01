@@ -213,6 +213,17 @@ final class PhysicalDeviceInputTests: XCTestCase {
         XCTAssertEqual(PhysicalDeviceInput.quarterTurns(from: .landscapeLeft, to: .landscapeLeft), [])
     }
 
+    // AXe's rotate answers on a device that stayed upright: only the screen says it turned.
+    func testATurnCountsOnlyWhenTheScreenTurned() {
+        let upright = PhysicalDisplay(nativeWidth: 1260, nativeHeight: 2736, scale: 3)
+        let sideways = PhysicalDisplay(nativeWidth: 1260, nativeHeight: 2736, scale: 3, currentOrientation: 90)
+        XCTAssertTrue(PhysicalDeviceInput.turned(from: upright, to: sideways, toward: .landscapeLeft))
+        XCTAssertFalse(PhysicalDeviceInput.turned(from: upright, to: upright, toward: .landscapeLeft))
+        XCTAssertFalse(PhysicalDeviceInput.turned(from: sideways, to: sideways, toward: .landscapeRight), "still the same landscape")
+        XCTAssertTrue(PhysicalDeviceInput.turned(from: sideways, to: upright, toward: .portrait))
+        XCTAssertTrue(PhysicalDeviceInput.notTurned(.landscapeLeft, screen: upright).hasPrefix("The device did not turn landscape left: its screen stays portrait."))
+    }
+
     func testAnUnreachableDeviceIsToldWhatToCheck() {
         let advice = PhysicalDeviceInput.advice(for: AxeFailure(code: "deviceNotConnected", message: "CoreDevice has no active connection."), deviceUDID: "00008150-000A1B2C3D4E5F60")
         XCTAssertEqual(advice, "CoreDevice has no active connection. `axe doctor --udid 00008150-000A1B2C3D4E5F60` checks pairing, Developer Mode, the connection and the lock.")
