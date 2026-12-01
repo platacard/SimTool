@@ -28,6 +28,7 @@ struct SimTool: AsyncParsableCommand {
             Ps.self,
             Reap.self,
             Doctor.self,
+            AxeCommand.self,
             Input.self,
             AX.self,
             Logs.self,
@@ -244,13 +245,12 @@ struct Doctor: AsyncParsableCommand {
 
     func run() async throws {
         async let simctl = check(executable: "/usr/bin/xcrun", arguments: ["--find", "simctl"])
-        async let axe = check(executable: "/usr/bin/which", arguments: ["axe"])
         let developerDir = DeveloperFrameworks.developerDir()
-        let axePath = await axe
-        let axeVersion = axePath.available ? try? await AxeClient.version() : nil
+        let axeLocation = try? await AxeClient.locate()
+        let axeVersion = axeLocation != nil ? try? await AxeClient.version() : nil
         var checks = [
             ToolCheck(name: "simctl", available: await simctl.available, detail: await simctl.detail),
-            Self.axeCheck(path: axePath.available ? axePath.detail : nil, version: axeVersion),
+            Self.axeCheck(axeLocation, version: axeVersion),
             framework(named: "CoreSimulator", developerDir: developerDir),
             framework(named: "SimulatorKit", developerDir: developerDir),
         ]
@@ -272,19 +272,26 @@ struct Doctor: AsyncParsableCommand {
         }
     }
 
-    /// AXe: where it is, and whether it is the release SimTool expects — 2 or
+    /// AXe: which one SimTool runs — its own, the one `SIMTOOL_AXE` names, or
+    /// the one in PATH — and whether it is the release SimTool expects: 2 or
     /// later, which a physical device needs; a simulator still works with 1.x.
-    static func axeCheck(path: String?, version: AxeVersion?) -> ToolCheck {
-        guard let path else {
-            return ToolCheck(name: "axe", available: false, detail: "not in PATH — the accessibility tree, typing, and every physical device need it. \(AxeClient.installHint)")
+    static func axeCheck(_ location: AxeClient.Location?, version: AxeVersion?) -> ToolCheck {
+        guard let location else {
+            return ToolCheck(name: "axe", available: false, detail: "not found — the accessibility tree, typing, and every physical device need it. \(AxeClient.installHint)")
+        }
+        let path = location.url.path
+        let which = switch location.source {
+        case .bundled: "SimTool's own"
+        case .environment: AxeClient.environmentKey
+        case .path: "PATH"
         }
         guard let version else {
-            return ToolCheck(name: "axe", available: false, detail: "\(path): `axe --version` did not answer", status: "broken")
+            return ToolCheck(name: "axe", available: false, detail: "\(path) (\(which)): `axe --version` did not answer", status: "broken")
         }
         guard version >= AxeVersion.supported else {
-            return ToolCheck(name: "axe", available: false, detail: "AXe \(version) at \(path): SimTool expects AXe \(AxeVersion.supported.major) or later, and a physical device needs it — brew upgrade axe", status: "outdated")
+            return ToolCheck(name: "axe", available: false, detail: "AXe \(version) at \(path) (\(which)): SimTool expects AXe \(AxeVersion.supported.major) or later, and a physical device needs it — brew upgrade axe", status: "outdated")
         }
-        return ToolCheck(name: "axe", available: true, detail: "AXe \(version) at \(path)")
+        return ToolCheck(name: "axe", available: true, detail: "AXe \(version) at \(path) (\(which))")
     }
 
     /// The physical devices AXe can drive, as one line.
@@ -296,7 +303,7 @@ struct Doctor: AsyncParsableCommand {
             return ToolCheck(name: "physical devices", available: true, detail: "None paired: pair an iPhone or iPad in Xcode and turn on Developer Mode.", status: "none")
         }
         let listed = devices.map { "\($0.name) (\($0.model ?? "device"), \($0.state))" }.joined(separator: ", ")
-        return ToolCheck(name: "physical devices", available: true, detail: listed + ". `axe doctor --udid <udid>` checks one.", status: "\(devices.count) paired")
+        return ToolCheck(name: "physical devices", available: true, detail: listed + ". `simtool axe doctor --udid <udid>` checks one.", status: "\(devices.count) paired")
     }
 
     /// What answered about the app's network logger: nothing (no server of this

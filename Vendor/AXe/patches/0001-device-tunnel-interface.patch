@@ -1,0 +1,108 @@
+diff --git a/Sources/AXe/Device/DeviceServiceDirectory.swift b/Sources/AXe/Device/DeviceServiceDirectory.swift
+index b0d5d6b..32fd13d 100644
+--- a/Sources/AXe/Device/DeviceServiceDirectory.swift
++++ b/Sources/AXe/Device/DeviceServiceDirectory.swift
+@@ -300,7 +300,7 @@ struct DeviceTunnelAddress {
+     private let address: in6_addr
+     private let scopeID: UInt32
+ 
+-    init(_ host: String) throws {
++    init(_ host: String, localInterfaces: () -> [LocalIPv6Interface] = DeviceTunnelAddress.localIPv6Interfaces) throws {
+         let parts = host.split(separator: "%", omittingEmptySubsequences: false)
+         guard parts.count <= 2, let hostPart = parts.first,
+             let address = Self.parseIPv6(hostPart)
+@@ -313,7 +313,10 @@ struct DeviceTunnelAddress {
+             scopeID = UInt32(scope) ?? if_nametoindex(scope)
+             guard scopeID != 0 else { throw DeviceServiceError.invalidTunnelAddress }
+         } else {
+-            scopeID = 0
++            // CoreDevice names the tunnel without its interface. Over a cable the tunnel's utun also has a plain
++            // route; over Wi-Fi it has only one scoped to the interface, so an unscoped connect fails with
++            // EHOSTUNREACH ("No route to host"). Scope the address to the utun that holds the Mac's end.
++            scopeID = Self.tunnelInterfaceIndex(for: address, among: localInterfaces())
+         }
+ 
+         self.host = host
+@@ -321,6 +324,40 @@ struct DeviceTunnelAddress {
+         self.scopeID = scopeID
+     }
+ 
++    /// An IPv6 address of one of this Mac's interfaces.
++    struct LocalIPv6Interface {
++        let name: String
++        let index: UInt32
++        let address: in6_addr
++    }
++
++    /// The utun holding another address in the tunnel's /64 — the Mac's end of a CoreDevice tunnel, which
++    /// is a unique local address (fc00::/7) — or 0 when there is none.
++    static func tunnelInterfaceIndex(for address: in6_addr, among interfaces: [LocalIPv6Interface]) -> UInt32 {
++        let bytes = withUnsafeBytes(of: address) { Array($0) }
++        guard bytes[0] & 0xFE == 0xFC else { return 0 }
++        return interfaces.first { candidate in
++            let other = withUnsafeBytes(of: candidate.address) { Array($0) }
++            return candidate.name.hasPrefix("utun") && candidate.index != 0
++                && other.prefix(8) == bytes.prefix(8) && other != bytes
++        }?.index ?? 0
++    }
++
++    static func localIPv6Interfaces() -> [LocalIPv6Interface] {
++        var head: UnsafeMutablePointer<ifaddrs>?
++        guard getifaddrs(&head) == 0, let first = head else { return [] }
++        defer { freeifaddrs(head) }
++        var result: [LocalIPv6Interface] = []
++        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
++            guard let socketAddress = entry.pointee.ifa_addr,
++                  socketAddress.pointee.sa_family == sa_family_t(AF_INET6) else { continue }
++            let name = String(cString: entry.pointee.ifa_name)
++            let address = socketAddress.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
++            result.append(LocalIPv6Interface(name: name, index: if_nametoindex(name), address: address))
++        }
++        return result
++    }
++
+     func socketAddress(port: UInt16) -> sockaddr_in6 {
+         var socketAddress = sockaddr_in6()
+         socketAddress.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+diff --git a/Tests/DeviceServiceDirectoryTests.swift b/Tests/DeviceServiceDirectoryTests.swift
+index 792f03a..ad3f4af 100644
+--- a/Tests/DeviceServiceDirectoryTests.swift
++++ b/Tests/DeviceServiceDirectoryTests.swift
+@@ -150,3 +150,37 @@ struct DeviceServicePortStoreTests {
+         #expect(store.port(udid: "00008103-000000000000801E", tunnel: try DeviceTunnelAddress("fd77:197:3d4d::1")) == nil)
+     }
+ }
++
++@Suite("CoreDevice tunnel interface")
++struct DeviceTunnelInterfaceTests {
++    static func interface(_ name: String, _ index: UInt32, _ text: String) -> DeviceTunnelAddress.LocalIPv6Interface {
++        var address = in6_addr()
++        _ = inet_pton(AF_INET6, text, &address)
++        return DeviceTunnelAddress.LocalIPv6Interface(name: name, index: index, address: address)
++    }
++
++    static let interfaces = [
++        interface("en0", 4, "fd77:197:3d4d::5"),
++        interface("utun3", 20, "fd00:1::2"),
++        interface("utun9", 32, "fd77:197:3d4d::2"),
++    ]
++
++    @Test("a tunnel address without an interface takes the utun holding the Mac's end of the tunnel")
++    func scopedToTheTunnel() throws {
++        let tunnel = try DeviceTunnelAddress("fd77:197:3d4d::1", localInterfaces: { Self.interfaces })
++        #expect(tunnel.socketAddress(port: 1).sin6_scope_id == 32)
++    }
++
++    @Test("a named interface is kept")
++    func namedScopeKept() throws {
++        let tunnel = try DeviceTunnelAddress("fd77:197:3d4d::1%20", localInterfaces: { Self.interfaces })
++        #expect(tunnel.socketAddress(port: 1).sin6_scope_id == 20)
++    }
++
++    @Test("no utun on the tunnel's prefix, or an address that is not unique local, stays unscoped")
++    func unscopedOtherwise() throws {
++        #expect(try DeviceTunnelAddress("fd99:1:2::1", localInterfaces: { Self.interfaces }).socketAddress(port: 1).sin6_scope_id == 0)
++        let global = [Self.interface("utun9", 32, "2001:db8::2")]
++        #expect(try DeviceTunnelAddress("2001:db8::1", localInterfaces: { global }).socketAddress(port: 1).sin6_scope_id == 0)
++    }
++}

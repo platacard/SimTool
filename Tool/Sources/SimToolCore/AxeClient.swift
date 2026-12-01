@@ -54,19 +54,80 @@ public struct AxeFailure: Error, LocalizedError, Equatable, Sendable {
 /// Runs the `axe` CLI (https://github.com/cameroncooke/AXe): the
 /// accessibility tree and typing on a simulator, and on a physical iPhone or
 /// iPad every touch, key, button and its picture as well.
+///
+/// A release of SimTool carries its own AXe — AXe's release with SimTool's
+/// patches (`Vendor/AXe`), at `libexec/axe/axe` beside `bin/simtool` — and
+/// runs it. `SIMTOOL_AXE` names another; a build without one takes `axe`
+/// from PATH.
 public enum AxeClient {
-    public static let installHint = "Install AXe 2 or later: brew tap cameroncooke/axe && brew install axe (https://github.com/cameroncooke/AXe)"
+    /// The variable that names the AXe to run, ahead of SimTool's own.
+    public static let environmentKey = "SIMTOOL_AXE"
 
-    public static func url() async throws -> URL {
-        let output = try await ProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/which"), arguments: ["axe"])
-        if output.status == 0 {
-            let path = output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !path.isEmpty { return URL(fileURLWithPath: path) }
+    public static let installHint = "A release of SimTool carries its own AXe; this build has none. Build it with Scripts/build-axe.sh and set SIMTOOL_AXE to it, or put AXe 2 or later in PATH: brew tap cameroncooke/axe && brew install axe (https://github.com/cameroncooke/AXe)"
+
+    /// The AXe SimTool runs, and where it was found.
+    public struct Location: Equatable, Sendable {
+        public enum Source: String, Sendable {
+            /// `SIMTOOL_AXE`.
+            case environment
+            /// SimTool's own, beside it.
+            case bundled
+            /// `axe` from PATH.
+            case path
         }
-        for path in ["/opt/homebrew/bin/axe", "/usr/local/bin/axe"] where FileManager.default.isExecutableFile(atPath: path) {
-            return URL(fileURLWithPath: path)
+
+        public var url: URL
+        public var source: Source
+
+        public init(url: URL, source: Source) {
+            self.url = url
+            self.source = source
+        }
+    }
+
+    /// Where SimTool's own AXe lies for the `simtool` at `executable`: its
+    /// symlinks followed, as Homebrew links it, `../libexec/axe/axe` from its `bin`.
+    public static func bundledURL(executable: URL) -> URL {
+        executable.resolvingSymlinksInPath()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("libexec/axe/axe")
+    }
+
+    /// The AXe to run: the one `SIMTOOL_AXE` names, SimTool's own, or the one in PATH.
+    public static func locate(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        executable: URL? = Bundle.main.executableURL,
+        isExecutable: @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
+        searchPath: @Sendable () async -> String? = { await pathAxe() }
+    ) async throws -> Location {
+        if let named = environment[environmentKey], !named.isEmpty {
+            guard isExecutable(named) else {
+                throw SimToolError("\(environmentKey) names \(named), which is not an executable AXe.")
+            }
+            return Location(url: URL(fileURLWithPath: named), source: .environment)
+        }
+        if let executable {
+            let bundled = bundledURL(executable: executable)
+            if isExecutable(bundled.path) { return Location(url: bundled, source: .bundled) }
+        }
+        if let found = await searchPath() {
+            return Location(url: URL(fileURLWithPath: found), source: .path)
         }
         throw SimToolError("AXe is not installed or not in PATH. \(installHint)")
+    }
+
+    public static func url() async throws -> URL {
+        try await locate().url
+    }
+
+    /// `axe` in PATH, or where Homebrew puts it.
+    public static func pathAxe() async -> String? {
+        if let output = try? await ProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/which"), arguments: ["axe"]), output.status == 0 {
+            let path = output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !path.isEmpty { return path }
+        }
+        return ["/opt/homebrew/bin/axe", "/usr/local/bin/axe"].first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     private static let versionCache = VersionCache()
@@ -87,7 +148,7 @@ public enum AxeClient {
     public static func requireSupported(for purpose: String) async throws {
         let installed = try await version()
         guard installed >= AxeVersion.supported else {
-            throw SimToolError("\(purpose) needs AXe \(AxeVersion.supported.major) or later, and AXe \(installed) is installed. Upgrade it: brew upgrade axe")
+            throw SimToolError("\(purpose) needs AXe \(AxeVersion.supported.major) or later, and AXe \(installed) is installed. Upgrade it (brew upgrade axe), or run SimTool's own: a release carries it.")
         }
     }
 

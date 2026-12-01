@@ -41,6 +41,49 @@ final class AxeClientTests: XCTestCase {
         XCTAssertEqual(AxeClient.message(fromStderr: "something broke\n"), "something broke")
         XCTAssertNil(AxeClient.message(fromStderr: "\n"))
     }
+
+    func testSimToolsOwnAXeReportsItsReleaseAndPatches() {
+        XCTAssertEqual(AxeVersion("2.2.0-simtool.1"), AxeVersion(major: 2, minor: 2, patch: 0))
+    }
+
+    func testTheAXeNamedComesFirstThenSimToolsOwnThenPath() async throws {
+        let simtool = URL(fileURLWithPath: "/opt/simtool/bin/simtool")
+        let own = "/opt/simtool/libexec/axe/axe"
+        let everywhere: @Sendable (String) -> Bool = { _ in true }
+        let named = try await AxeClient.locate(environment: ["SIMTOOL_AXE": "/tmp/axe"], executable: simtool, isExecutable: everywhere, searchPath: { "/opt/homebrew/bin/axe" })
+        XCTAssertEqual(named, AxeClient.Location(url: URL(fileURLWithPath: "/tmp/axe"), source: .environment))
+        let bundled = try await AxeClient.locate(environment: [:], executable: simtool, isExecutable: { $0 == own }, searchPath: { "/opt/homebrew/bin/axe" })
+        XCTAssertEqual(bundled, AxeClient.Location(url: URL(fileURLWithPath: own), source: .bundled))
+        let inPath = try await AxeClient.locate(environment: [:], executable: simtool, isExecutable: { _ in false }, searchPath: { "/opt/homebrew/bin/axe" })
+        XCTAssertEqual(inPath.source, .path)
+        do {
+            _ = try await AxeClient.locate(environment: [:], executable: simtool, isExecutable: { _ in false }, searchPath: { nil })
+            XCTFail("no AXe anywhere")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Scripts/build-axe.sh"))
+        }
+        do {
+            _ = try await AxeClient.locate(environment: ["SIMTOOL_AXE": "/nowhere/axe"], executable: simtool, isExecutable: { $0 == own }, searchPath: { nil })
+            XCTFail("a SIMTOOL_AXE that is no AXe is said, not passed over")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("/nowhere/axe"))
+        }
+    }
+
+    func testSimToolsOwnAXeIsFoundFromTheLinkHomebrewMakes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("simtool-axe-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keg = root.appendingPathComponent("Cellar/simtool/1.3.0")
+        try FileManager.default.createDirectory(at: keg.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: keg.appendingPathComponent("libexec/axe"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: keg.appendingPathComponent("bin/simtool").path, contents: Data())
+        FileManager.default.createFile(atPath: keg.appendingPathComponent("libexec/axe/axe").path, contents: Data())
+        let link = root.appendingPathComponent("bin/simtool")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: keg.appendingPathComponent("bin/simtool"))
+        XCTAssertEqual(AxeClient.bundledURL(executable: link).standardizedFileURL.path,
+                       keg.appendingPathComponent("libexec/axe/axe").resolvingSymlinksInPath().standardizedFileURL.path)
+    }
 }
 
 final class PhysicalDevicesTests: XCTestCase {
@@ -284,7 +327,7 @@ final class PhysicalDeviceInputTests: XCTestCase {
 
     func testAnUnreachableDeviceIsToldWhatToCheck() {
         let advice = PhysicalDeviceInput.advice(for: AxeFailure(code: "deviceNotConnected", message: "CoreDevice has no active connection."), deviceUDID: "00008150-000A1B2C3D4E5F60")
-        XCTAssertEqual(advice, "CoreDevice has no active connection. `axe doctor --udid 00008150-000A1B2C3D4E5F60` checks pairing, Developer Mode, the connection and the lock.")
+        XCTAssertEqual(advice, "CoreDevice has no active connection. `simtool axe doctor --udid 00008150-000A1B2C3D4E5F60` checks pairing, Developer Mode, the connection and the lock.")
         XCTAssertEqual(PhysicalDeviceInput.advice(for: AxeFailure(code: "deviceLocked", message: "The device is locked."), deviceUDID: "X"), "The device is locked. Unlock the device and try again.")
     }
 }

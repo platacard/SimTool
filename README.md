@@ -29,15 +29,14 @@ SimTool runs a local server beside a simulator and gives you:
 
 ## Install
 
-Apple silicon (arm64), macOS 14 or newer, Xcode with simulator runtimes, and
-[AXe](https://github.com/cameroncooke/AXe) 2 for the accessibility tree, typing
-and physical devices.
+Apple silicon (arm64), macOS 14 or newer, and Xcode with simulator runtimes.
+SimTool carries its own [AXe](https://github.com/cameroncooke/AXe), which drives
+the accessibility tree, typing and physical devices.
 
 ```sh
 brew tap platacard/simtool
 brew trust platacard/simtool
 brew install simtool
-brew tap cameroncooke/axe && brew install axe   # or: brew upgrade axe
 simtool doctor
 ```
 

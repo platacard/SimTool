@@ -60,7 +60,21 @@ Runtime prerequisites:
 - macOS 14 or newer.
 - Xcode or Command Line Tools with installed simulator runtimes.
 - `xcode-select` pointing at the selected developer directory.
-- [AXe](https://github.com/cameroncooke/AXe) 2 or later (`brew tap cameroncooke/axe && brew install axe`, or `brew upgrade axe` from 1.x) for the accessibility tree (`ax`, targets by `id`/`label`), `input type` and `input button`, and for every physical iPhone or iPad ([physical devices](physical-devices.md)). A simulator still works with AXe 1.8, which `simtool doctor` reports as outdated.
+
+SimTool carries its own [AXe](https://github.com/cameroncooke/AXe) — AXe's
+release with SimTool's patches ([`Vendor/AXe`](../Vendor/AXe/README.md)), in
+`libexec/axe` beside `bin/simtool` — for the accessibility tree (`ax`, targets
+by `id`/`label`), `input type` and `input button`, and for every physical iPhone
+or iPad ([physical devices](physical-devices.md)). Nothing to install for it:
+`simtool doctor` names the AXe it runs, and `simtool axe …` runs it
+(`simtool axe doctor --udid <udid>`). `SIMTOOL_AXE` names another AXe to run
+instead. AXe is free software under the GNU GPL v3, a program of its own beside
+SimTool; its licence is in `libexec/axe/LICENSE`.
+
+A build from source (below) has no AXe of its own: it takes `axe` from PATH
+(AXe 2 or later: `brew tap cameroncooke/axe && brew install axe`; a simulator
+still works with 1.8, which `simtool doctor` reports as outdated), or the one
+`Scripts/build-axe.sh` builds, through `SIMTOOL_AXE`.
 
 Source fallback for development:
 

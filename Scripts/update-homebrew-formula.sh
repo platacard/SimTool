@@ -93,6 +93,8 @@ class Simtool < Formula
 
   def install
     bin.install "bin/simtool"
+    # SimTool's own AXe, which it runs from libexec/axe.
+    libexec.install "libexec/axe" if File.directory?("libexec/axe")
     prefix.install "README.md" if File.exist?("README.md")
   end
 
@@ -100,8 +102,8 @@ class Simtool < Formula
     <<~EOS
       SimTool requires local Apple simulator tooling.
       Install Xcode or Command Line Tools, select it with xcode-select, and install simulator runtimes.
-      AXe 2 or later (brew install cameroncooke/axe/axe) drives the accessibility tree,
-      typing and buttons, and every physical iPhone or iPad; simulators stream without it.
+      SimTool carries its own AXe, which drives the accessibility tree, typing and buttons,
+      and every physical iPhone or iPad. AXe is GPL-3.0 software: #{libexec}/axe/LICENSE.
       Run: simtool doctor
     EOS
   end

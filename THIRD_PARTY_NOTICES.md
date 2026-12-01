@@ -74,3 +74,18 @@ Swift Argument Parser is provided by Apple and licensed under the Apache
 License, Version 2.0:
 
 https://github.com/apple/swift-argument-parser
+
+## AXe
+
+A release of SimTool carries [AXe](https://github.com/cameroncooke/AXe) by Cameron
+Cooke, in `libexec/axe`, which SimTool runs as a program of its own for the
+accessibility tree, typing and buttons, and physical iPhones and iPads. AXe is
+licensed under the GNU General Public License, version 3; it is distributed
+beside SimTool, not combined with it, and SimTool's own code stays under the
+Apache License 2.0.
+
+SimTool's AXe is AXe's release pinned in `Vendor/AXe/axe.env` with the patches
+in `Vendor/AXe/patches` applied (they are under AXe's licence), built by
+`Scripts/build-axe.sh`. The archive carries AXe's `LICENSE`,
+`THIRD_PARTY_LICENSES` and, in `libexec/axe/source`, where its source is, the
+patches and the build script. See `Vendor/AXe/README.md`.

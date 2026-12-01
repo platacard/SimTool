@@ -138,7 +138,7 @@ public enum PhysicalDevices {
         )
         guard let data = try? Data(contentsOf: file), !data.isEmpty else {
             let said = (output.stderrString.isEmpty ? output.stdoutString : output.stderrString).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw SimToolError("Could not read the screen of \(udid) from devicectl" + (said.isEmpty ? "" : ": \(said)") + ". Is it connected and unlocked? `axe doctor --udid \(udid)` checks it.")
+            throw SimToolError("Could not read the screen of \(udid) from devicectl" + (said.isEmpty ? "" : ": \(said)") + ". Is it connected and unlocked? `simtool axe doctor --udid \(udid)` checks it.")
         }
         return try PhysicalDisplay(devicectlJSON: data)
     }

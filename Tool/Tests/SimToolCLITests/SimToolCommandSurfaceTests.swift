@@ -199,6 +199,16 @@ final class SimToolCommandSurfaceTests: XCTestCase {
         XCTAssertTrue(names.contains("checksum"))
     }
 
+    // `simtool axe …` runs SimTool's own AXe — not in PATH in a release — with
+    // AXe's arguments, options included, as given.
+    func testAxeRunsSimToolsOwnWithItsArgumentsAsGiven() throws {
+        let names = SimTool.configuration.subcommands.map { commandName(for: $0) }
+        XCTAssertTrue(names.contains("axe"))
+        XCTAssertEqual(try AxeCommand.parse(["doctor", "--udid", "00008150-000A1B2C3D4E5F60"]).arguments, ["doctor", "--udid", "00008150-000A1B2C3D4E5F60"])
+        XCTAssertEqual(try AxeCommand.parse(["--version"]).arguments, ["--version"])
+        XCTAssertEqual(try AxeCommand.parse(["--output", "json", "list-devices"]).arguments, ["--output", "json", "list-devices"])
+    }
+
     // `simtool ps` lists SimTool's processes; `simtool kill` takes a PID from
     // it as well as a session id, or stops every orphan.
     func testProcessesAreListedAndStoppedByPID() throws {

@@ -9,13 +9,13 @@ over the network.
 
 ## What it needs
 
-- **AXe 2 or later** — `brew tap cameroncooke/axe && brew install axe`, or
-  `brew upgrade axe`. `simtool doctor` names the installed version and the
-  devices AXe sees.
+- **AXe** — SimTool carries its own ([install](install.md)); `simtool doctor`
+  names it and the devices it sees. A device on the network needs SimTool's: it
+  reaches a device over Wi-Fi, where AXe's own release cannot (below).
 - **The device paired in Xcode**, with **Developer Mode** on, connected by cable
   or on the same network, and **unlocked**. Neither SimTool nor AXe pairs,
   enables Developer Mode, mounts the disk image or unlocks the device;
-  `axe doctor --udid <udid>` checks each of these and says what to do.
+  `simtool axe doctor --udid <udid>` checks each of these and says what to do.
 - Apple silicon and macOS 14, as for the rest of SimTool.
 
 ## Finding and streaming it
@@ -132,12 +132,19 @@ and the orientation.
 
 ## When something goes wrong
 
-- **`axe doctor --udid <udid>`** — pairing, Developer Mode, the connection, the
-  disk image, the lock and the screenshot service, each with its fix.
+- **`simtool axe doctor --udid <udid>`** — pairing, Developer Mode, the
+  connection, the disk image, the lock and the screenshot service, each with its
+  fix.
+- **"No route to host" from a device on Wi-Fi** — the tunnel macOS keeps to a
+  device on the network has a route bound to its own interface only, and AXe's
+  release (2.2) dials it without one; on a cable it reaches the device all the
+  same. SimTool's AXe dials through the tunnel's interface
+  ([`Vendor/AXe`](../Vendor/AXe/README.md)): the error means another AXe runs —
+  `simtool doctor` says which.
 - **"The CoreDevice service directory port was not found"** — this Mac hides
   network connections from AXe; the error ends with a line to paste in
-  Terminal (`axe device-port …`), which saves the port until the device's tunnel
-  is recreated.
+  Terminal (`axe device-port …`; with SimTool's AXe, `simtool axe device-port …`),
+  which saves the port until the device's tunnel is recreated.
 - **A gesture or a key did not land** — SimTool's own log (the Logs tab's
   SimTool source, or `serve --verbose`) carries AXe's reason: the device locked,
   the connection lost, the orientation still changing.
