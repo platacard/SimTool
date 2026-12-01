@@ -547,7 +547,7 @@ extension Input {
         @OptionGroup var common: CommonJSON
 
         func run() async throws {
-            let device = try await resolveDeviceToDrive(device)
+            let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             guard let orientation else {
                 let now = try await SimulatorOrientation.read(deviceUDID: device.udid)
                 if common.json { try printJSON(["orientation": now.rawValue]) } else { print(now.rawValue) }

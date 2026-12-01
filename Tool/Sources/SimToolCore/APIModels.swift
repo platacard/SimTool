@@ -204,6 +204,11 @@ public struct ServerConfigPayload: Codable, Equatable, Sendable {
     public var power: ServerPowerPayload?
     /// The server's door to the network, when it is open to it.
     public var network: ServerNetworkPayload?
+    /// True when the server streams a physical iPhone or iPad, driven through
+    /// AXe: what only a simulator does is refused.
+    public var physical: Bool?
+    /// A physical device's model, `iPhone Air`.
+    public var model: String?
 
     public init(
         device: String,
@@ -223,7 +228,9 @@ public struct ServerConfigPayload: Codable, Equatable, Sendable {
         fold: SimulatorFoldState? = nil,
         view3d: ServerView3DPayload? = nil,
         power: ServerPowerPayload? = nil,
-        network: ServerNetworkPayload? = nil
+        network: ServerNetworkPayload? = nil,
+        physical: Bool? = nil,
+        model: String? = nil
     ) {
         self.device = device
         self.udid = udid
@@ -243,6 +250,8 @@ public struct ServerConfigPayload: Codable, Equatable, Sendable {
         self.view3d = view3d
         self.power = power
         self.network = network
+        self.physical = physical
+        self.model = model
     }
 }
 

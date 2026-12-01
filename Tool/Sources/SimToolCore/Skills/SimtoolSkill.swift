@@ -95,6 +95,13 @@ extension AgentSkill {
           drives a simulator — `app launch`, `input`, `ax`, … — boots a shut-down one
           first and says so (see *Simulator lifecycle* below). List devices:
           `simtool devices --json`.
+        - **Physical device**: a paired iPhone or iPad (`"kind": "physical"` in
+          `simtool devices --json`) is driven only when named with `--device`: `serve`,
+          `input` (tap, long-press, swipe, scroll, fling, drag, type, button, rotate)
+          and `ax` go through AXe 2, each gesture as one command and `type` in US key
+          positions; everything else — paste, apps, logs, settings, tests — answers
+          that it works on a simulator only. The device must be unlocked; when a
+          command cannot reach it, `axe doctor --udid <udid>` says why.
         - **Build settings**: if the project only builds with extra xcodebuild
           settings (e.g. `MACOSX_DEPLOYMENT_TARGET=15.0` for a macro whose generated
           project misses it), put them under `build.settings` in `.simtool/config.yml`

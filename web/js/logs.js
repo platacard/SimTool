@@ -311,7 +311,8 @@ async function startLogsCapture() {
 // again; the stream and the poll share one request in flight.
 let logsCaptureRequest = null;
 function ensureLogsCapture() {
-  if (logs.captureStarted || !inspector.attachedApp) return Promise.resolve();
+  // A physical device's logs are not captured: simctl reads a simulator's.
+  if (logs.captureStarted || !inspector.attachedApp || deviceInfo.physical) return Promise.resolve();
   if (!logsCaptureRequest) logsCaptureRequest = startLogsCapture().finally(() => { logsCaptureRequest = null; });
   return logsCaptureRequest;
 }

@@ -60,7 +60,7 @@ Runtime prerequisites:
 - macOS 14 or newer.
 - Xcode or Command Line Tools with installed simulator runtimes.
 - `xcode-select` pointing at the selected developer directory.
-- AXe for accessibility automation commands such as `ax` and accessibility-based `input` actions.
+- [AXe](https://github.com/cameroncooke/AXe) 2 or later (`brew tap cameroncooke/axe && brew install axe`, or `brew upgrade axe` from 1.x) for the accessibility tree (`ax`, targets by `id`/`label`), `input type` and `input button`, and for every physical iPhone or iPad ([physical devices](physical-devices.md)). A simulator still works with AXe 1.8, which `simtool doctor` reports as outdated.
 
 Source fallback for development:
 

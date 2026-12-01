@@ -1,5 +1,11 @@
 # Automation from the CLI
 
+`input tap`, `long-press`, `swipe`, `scroll`, `fling`, `drag`, `type`, `button`
+and `rotate`, and `ax tree` / `ax find`, also take a physical iPhone or iPad as
+`--device` (its UDID or name, from `simtool devices`): they go through AXe 2,
+each gesture as one command. The other commands here are a simulator's and
+say so for a device — see [physical devices](physical-devices.md).
+
 ```sh
 swift run simtool input button home --json
 swift run simtool input button app-switcher --json   # Home pressed twice

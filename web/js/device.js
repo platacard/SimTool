@@ -1,7 +1,7 @@
 // Everything that acts on the device: the toolbar, the clipboard and Photos,
 // the live finger on the screen, wheel scrolling, and the Mac keyboard.
 
-const deviceInfo = { name: "", udid: "", app: "", runtime: "" };
+const deviceInfo = { name: "", udid: "", app: "", runtime: "", physical: false, model: "" };
 
 // ---- Toolbar actions: each one confirms what it did ----
 

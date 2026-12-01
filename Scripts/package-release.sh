@@ -83,7 +83,7 @@ Tested on macOS ${SIMTOOL_MIN_MACOS}+ with ${SIMTOOL_TESTED_XCODE}.
 Runtime prerequisites:
 - Xcode or Command Line Tools with simulator support.
 - Installed iOS simulator runtimes for simulator commands.
-- AXe is optional and required for accessibility automation commands.
+- AXe 2 or later for the accessibility tree, typing and buttons, and for physical iPhones and iPads (brew install cameroncooke/axe/axe).
 
 Archive: $(basename "$ARCHIVE_PATH")
 SHA-256: $(cut -d ' ' -f 1 "$CHECKSUM_PATH")

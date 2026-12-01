@@ -10,14 +10,33 @@ public struct SimulatorDevice: Codable, Equatable, Identifiable, Sendable {
     /// The device type, e.g. `com.apple.CoreSimulator.SimDeviceType.iPhone-Duo`:
     /// what decides how many screens it has (`SimulatorDisplayLayout`).
     public var deviceTypeIdentifier: String?
+    /// `physical` for a connected iPhone or iPad; nil — a simulator.
+    public var kind: DeviceKind?
+    /// A physical device's model, `iPhone Air`.
+    public var model: String?
+    /// How a physical device is reached: `usb`, `localNetwork`.
+    public var transport: String?
 
-    public init(udid: String, name: String, runtime: String, state: String, isAvailable: Bool, deviceTypeIdentifier: String? = nil) {
+    public init(
+        udid: String,
+        name: String,
+        runtime: String,
+        state: String,
+        isAvailable: Bool,
+        deviceTypeIdentifier: String? = nil,
+        kind: DeviceKind? = nil,
+        model: String? = nil,
+        transport: String? = nil
+    ) {
         self.udid = udid
         self.name = name
         self.runtime = runtime
         self.state = state
         self.isAvailable = isAvailable
         self.deviceTypeIdentifier = deviceTypeIdentifier
+        self.kind = kind
+        self.model = model
+        self.transport = transport
     }
 }
 
@@ -41,7 +60,38 @@ public enum SimulatorDeviceClient {
     }
 
     public static func resolve(_ value: String?) async throws -> SimulatorDevice {
-        try selectDevice(value, from: await listDevices())
+        let simulators = try await listDevices()
+        if let physical = try await physicalDevice(value, simulators: simulators) { return physical }
+        return try selectDevice(value, from: simulators)
+    }
+
+    /// The physical device `value` names, or nil when it names a simulator.
+    /// A hardware UDID is a device whether AXe lists it or not; a name is
+    /// looked up among the devices once no simulator carries it.
+    public static func physicalDevice(_ value: String?, simulators: [SimulatorDevice]? = nil) async throws -> SimulatorDevice? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("booted") != .orderedSame else { return nil }
+        var known = simulators
+        if PhysicalDevices.isPhysical(udid: trimmed) {
+            if !PhysicalDevices.isHardwareUDID(trimmed) {
+                if known == nil { known = try? await listDevices() }
+                if var simulator = known?.first(where: { $0.udid.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                    // A simulator SIMTOOL_DRIVE_WITH_AXE names: driven as a device.
+                    simulator.kind = .physical
+                    return simulator
+                }
+            }
+            let listed = (try? await PhysicalDevices.listDevices()) ?? []
+            return PhysicalDevices.select(trimmed, from: listed) ?? PhysicalDevices.unlisted(udid: trimmed)
+        }
+        if known == nil { known = try await listDevices() }
+        let simulators = known ?? []
+        let namesSimulator = simulators.contains {
+            $0.udid.caseInsensitiveCompare(trimmed) == .orderedSame || $0.name.localizedCaseInsensitiveContains(trimmed)
+        }
+        guard !namesSimulator else { return nil }
+        guard let listed = try? await PhysicalDevices.listDevices() else { return nil }
+        return PhysicalDevices.select(trimmed, from: listed)
     }
 
     /// Resolves the device a command should drive: the explicit selector if the
@@ -57,7 +107,11 @@ public enum SimulatorDeviceClient {
         _ value: String?,
         configuredSimulator: String?
     ) async throws -> SimulatorDevice {
-        try selectDevice(value, configured: configuredSimulator, from: await listDevices())
+        let simulators = try await listDevices()
+        let explicit = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let selector = explicit.isEmpty ? configuredSimulator : explicit
+        if let physical = try await physicalDevice(selector, simulators: simulators) { return physical }
+        return try selectDevice(value, configured: configuredSimulator, from: simulators)
     }
 
     static func selectDevice(
@@ -101,7 +155,7 @@ public enum SimulatorDeviceClient {
         let matches = devices.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
         if matches.count == 1 { return matches[0] }
         if let bootedMatch = matches.first(where: { $0.state == "Booted" }) { return bootedMatch }
-        if matches.isEmpty { throw SimToolError("Unknown simulator: \(trimmed)") }
+        if matches.isEmpty { throw SimToolError("Unknown simulator or device: \(trimmed). `simtool devices` lists both; a physical iPhone or iPad needs AXe 2 and pairing in Xcode.") }
         throw SimToolError("Ambiguous simulator name '\(trimmed)'. Use a UDID.")
     }
 

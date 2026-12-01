@@ -2210,7 +2210,7 @@ enum WebViewerAssets {
         // Everything that acts on the device: the toolbar, the clipboard and Photos,
         // the live finger on the screen, wheel scrolling, and the Mac keyboard.
 
-        const deviceInfo = { name: "", udid: "", app: "", runtime: "" };
+        const deviceInfo = { name: "", udid: "", app: "", runtime: "", physical: false, model: "" };
 
         // ---- Toolbar actions: each one confirms what it did ----
 
@@ -6241,7 +6241,8 @@ enum WebViewerAssets {
         // again; the stream and the poll share one request in flight.
         let logsCaptureRequest = null;
         function ensureLogsCapture() {
-          if (logs.captureStarted || !inspector.attachedApp) return Promise.resolve();
+          // A physical device's logs are not captured: simctl reads a simulator's.
+          if (logs.captureStarted || !inspector.attachedApp || deviceInfo.physical) return Promise.resolve();
           if (!logsCaptureRequest) logsCaptureRequest = startLogsCapture().finally(() => { logsCaptureRequest = null; });
           return logsCaptureRequest;
         }
@@ -6368,6 +6369,10 @@ enum WebViewerAssets {
           deviceInfo.name = config.device || "";
           deviceInfo.udid = config.udid || "";
           deviceInfo.runtime = config.runtime || "";
+          // A physical iPhone or iPad, driven through AXe: what only a simulator does is put away.
+          deviceInfo.physical = config.physical === true;
+          deviceInfo.model = config.model || "";
+          if (deviceInfo.physical) app.dataset.physical = "true"; else delete app.dataset.physical;
           attachApp(config.logApp || "");
           inspector.configKnown = true;
           tests.sessionsPath = config.testSessionsPath || "";
@@ -6377,8 +6382,10 @@ enum WebViewerAssets {
           showPace(screenState.pace);
           document.title = (deviceInfo.name ? deviceInfo.name + " — " : "") + "SimTool";
           // The device and the app are named once, in the status bar.
-          $("sbDevice").textContent = [deviceInfo.name, runtimeName(config.runtime)].filter(Boolean).join(" · ");
+          const model = deviceInfo.physical && deviceInfo.model !== deviceInfo.name ? deviceInfo.model : "";
+          $("sbDevice").textContent = [deviceInfo.name, model, runtimeName(config.runtime), deviceInfo.physical ? "physical device" : ""].filter(Boolean).join(" · ");
           $("sbUdid").textContent = deviceInfo.udid ? deviceInfo.udid.slice(0, 4) + "…" + deviceInfo.udid.slice(-4) : "";
+          $("sbUdid").dataset.tip = deviceInfo.physical ? "Copy the device UDID" : "Copy the simulator UDID";
           $("sbServer").textContent = location.host;
           $("sbVersion").textContent = config.version ? "simtool " + config.version : "";
           applyDisplays(config.displays, config.activeDisplay);
@@ -8427,6 +8434,13 @@ enum WebViewerAssets {
         ];
 
         async function loadDeviceSettings() {
+          // A physical device has the stream and its orientation here; the rest is a simulator's.
+          if (deviceInfo.physical) {
+            deviceSettings.loaded = true;
+            deviceSettings.error = "";
+            syncDeviceSettings();
+            return;
+          }
           loadAppCard();
           loadCamera();
           if (deviceSettings.loading) return deviceSettings.loading;
@@ -8688,6 +8702,8 @@ enum WebViewerAssets {
         const deviceRefresh = el("button", { class: "tb-btn", type: "button", "aria-label": "Read the settings from the device again", "data-tip": "Read the settings from the device again", html: icon("relaunch") });
         deviceRefresh.addEventListener("click", () => loadDeviceSettings());
         const deviceProblem = el("div", { class: "callout warn", hidden: true });
+        const devicePhysical = el("div", { class: "callout", hidden: true });
+        devicePhysical.innerHTML = "<span>A physical device, driven through AXe: the stream, touches, typing, keys, the Home, Lock and Siri buttons, turning it, the accessibility tree and screenshots. Settings, the camera, network conditions, apps, logs, recordings and test runs are a simulator's.</span>";
 
         const appearanceSeg = segmented("Appearance", [["light", "Light"], ["dark", "Dark"]], () => deviceSettings.data && deviceSettings.data.appearance, setAppearance);
         const textSizeSelect = select(TEXT_SIZES, "Text size");
@@ -8867,6 +8883,7 @@ enum WebViewerAssets {
         renderStreamSettings();
 
         const deviceBody = el("div", { class: "dev-body" },
+          devicePhysical,
           deviceProblem,
           devSection("stream", "Stream",
             settingRow("Frame rate", streamSelects.fps),
@@ -8944,7 +8961,8 @@ enum WebViewerAssets {
         // and the callout says why.
         function syncDeviceSettings() {
           const data = deviceSettings.data || {};
-          deviceRead.textContent = deviceSettings.error ? "Could not read the device" : deviceSettings.loaded ? "As the device reports it" : "Reading the device…";
+          devicePhysical.hidden = !deviceInfo.physical;
+          deviceRead.textContent = deviceInfo.physical ? "A physical device" : deviceSettings.error ? "Could not read the device" : deviceSettings.loaded ? "As the device reports it" : "Reading the device…";
           const problems = Object.entries(data.unavailable || {}).map(([name, reason]) => name + ": " + reason);
           if (deviceSettings.error) problems.unshift(deviceSettings.error);
           deviceProblem.hidden = !problems.length;
@@ -10887,6 +10905,11 @@ enum WebViewerAssets {
         .app.keys-on .screen { box-shadow: 0 0 0 1px var(--device-line), 0 0 0 4px var(--g0), 0 0 0 6px var(--course); }
         .app.keys-on.keys-paused .screen { box-shadow: 0 0 0 1px var(--device-line), 0 0 0 5px var(--g0), 0 0 0 6px var(--line-thin); outline: 2px dashed var(--course); outline-offset: 5px; }
         .placeholder { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--sp-4); text-align: center; color: var(--screen-ink); pointer-events: none; }
+        /* A physical device (AXe): no recordings, shake, fold, 3D or Start — those are a simulator's — and
+           of the Device tab only the stream and the orientation. */
+        .app[data-physical] #recordButton, .app[data-physical] #shakeButton, .app[data-physical] #foldGroup,
+        .app[data-physical] #view3dButton, .app[data-physical] #startDevice { display: none !important; }
+        .app[data-physical] #panel-device details.dev-sec:not([data-sec="stream"]):not([data-sec="orientation"]) { display: none; }
         /* The 3D preview is the whole device on the stage's colour: no bezel line, no
            rulers, no marks drawn in screen points — they would not land on it. */
         .app[data-view="3d"] .device-area { padding: 0; }

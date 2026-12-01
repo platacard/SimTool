@@ -9,6 +9,11 @@ swift run simtool devices --json
 swift run simtool serve --device <udid-or-name> --port 3200
 ```
 
+`--device` names a simulator — or a physical iPhone or iPad paired in Xcode,
+which SimTool streams and drives through AXe 2: see
+[physical devices](physical-devices.md) for what it does there and what stays a
+simulator's.
+
 Open `http://127.0.0.1:3200` after starting `serve` (the URL is printed on start),
 or pass `--web` to open the browser viewer automatically.
 

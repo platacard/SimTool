@@ -69,6 +69,22 @@ or `server.host` is refused too, so a DNS-rebinding page whose name resolves to
 Policy that allows only its own files from `/assets/`; nothing under `web/` may
 be inline script or `<style>`.
 
+A server streaming a physical iPhone or iPad ([physical devices](physical-devices.md))
+says so in `/config` — `"physical": true` and the device's `model` — and answers
+`501` with `{"error": "… works on a simulator only: <device> is a physical
+device. …"}` to what only a simulator does: `POST /api/v1/input/paste-image`,
+`/api/v1/photos`, `GET`/`POST /api/v1/device`, `GET /api/v1/app`, `POST
+/api/v1/app/reveal`, `/app/install`, `/app/launch`, `POST`/`DELETE
+/api/v1/camera`, `POST /api/v1/camera/webcam`, `/logs/capture`,
+`/tests/start`, `/tests/run`, `/recording`, and `POST`/`DELETE
+/api/v1/network/condition`. `POST /api/v1/input` takes taps, long presses,
+swipes, drags, scrolls, flings, `type`, `rotate` and the `home`, `lock` and
+`siri` buttons, through AXe; `shake`, `pose`, `paste`, `launch`,
+`terminate`, the keyboard switches and `app-switcher` answer `400` with the
+same sentence. The input socket replays a finger once it lifts; the stream,
+the accessibility tree and `GET /api/v1/screenshot` (without a bezel) work as
+on a simulator.
+
 `/api/v1/status` names the device and its screen, the stream's metrics, whether
 the simulator is on (`power`) and `mac`: the Mac the server runs on, its local
 host name without `.local` (`my-mac`), left out when the Mac has none.

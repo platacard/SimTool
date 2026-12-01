@@ -250,6 +250,11 @@ code { font: var(--fs-11)/1.4 var(--font-mono); }
 .app.keys-on .screen { box-shadow: 0 0 0 1px var(--device-line), 0 0 0 4px var(--g0), 0 0 0 6px var(--course); }
 .app.keys-on.keys-paused .screen { box-shadow: 0 0 0 1px var(--device-line), 0 0 0 5px var(--g0), 0 0 0 6px var(--line-thin); outline: 2px dashed var(--course); outline-offset: 5px; }
 .placeholder { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--sp-4); text-align: center; color: var(--screen-ink); pointer-events: none; }
+/* A physical device (AXe): no recordings, shake, fold, 3D or Start — those are a simulator's — and
+   of the Device tab only the stream and the orientation. */
+.app[data-physical] #recordButton, .app[data-physical] #shakeButton, .app[data-physical] #foldGroup,
+.app[data-physical] #view3dButton, .app[data-physical] #startDevice { display: none !important; }
+.app[data-physical] #panel-device details.dev-sec:not([data-sec="stream"]):not([data-sec="orientation"]) { display: none; }
 /* The 3D preview is the whole device on the stage's colour: no bezel line, no
    rulers, no marks drawn in screen points — they would not land on it. */
 .app[data-view="3d"] .device-area { padding: 0; }

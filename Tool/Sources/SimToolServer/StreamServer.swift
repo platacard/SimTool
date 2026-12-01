@@ -144,6 +144,10 @@ public final class StreamServer: @unchecked Sendable {
     private var testDefinitionsWatcher: TestDefinitionsWatcher?
     private let clientManager = ClientManager()
     private let frameCapture = FrameCapture()
+    /// A physical device's picture, through AXe — `frameCapture` for a simulator.
+    private let deviceVideo = DeviceVideoCapture()
+    /// A physical device's screen: its size in points and how it is turned.
+    private var physicalDisplay: PhysicalDisplayMonitor?
     /// The shared stream's encoder, for readers that name no stream of their own.
     private let h264Encoder: H264Encoder
     private let directInput = SimulatorDirectInputClient.shared
@@ -326,6 +330,10 @@ public final class StreamServer: @unchecked Sendable {
     private func admit(_ request: HttpRequest) -> HttpResponse? {
         let counted = ServerUsage.counts(method: request.method, path: request.path, headers: request.headers)
         if counted { usage.note() }
+        // A physical device has no simctl: what only a simulator does is turned down at the door.
+        if config.device.isPhysical, let refusal = PhysicalDeviceRoutes.refusal(method: request.method, path: request.path, device: config.device.name) {
+            return errorResponse(refusal, statusCode: 501, reason: "Not Implemented")
+        }
         guard !power.isOn, DevicePower.needsDevice(method: request.method, path: request.path, headers: request.headers) else { return nil }
         guard counted else {
             let current = power.current
@@ -371,7 +379,7 @@ public final class StreamServer: @unchecked Sendable {
         if let asleep { power.set(asleep) }
         // A server starts on the network as it is: a condition left by one
         // that died is not anyone's now.
-        SimulatorNetworkConditioner.off(deviceUDID: config.device.udid)
+        if !config.device.isPhysical { SimulatorNetworkConditioner.off(deviceUDID: config.device.udid) }
         // SimTool's own log reaches this server's viewers while it runs.
         if ownLogSink == nil { ownLogSink = DebugLog.addSink { [weak self] line in self?.recordOwnLine(line) } }
         installRoutes()
@@ -384,9 +392,32 @@ public final class StreamServer: @unchecked Sendable {
             try server.start(config.port, forceIPv4: true, priority: .userInteractive)
         }
         if config.captureEnabled, asleep == nil {
+            try startCapture()
+        }
+    }
+
+    /// Starts the picture and what follows the screens: a simulator's
+    /// framebuffer, or a physical device's stream through AXe.
+    private func startCapture() throws {
+        guard config.device.isPhysical else {
             try frameCapture.start(deviceUDID: config.device.udid, onFrame: frameHandler)
             Task { await self.loadDisplays() }
+            return
         }
+        let udid = config.device.udid
+        let monitor = PhysicalDisplayMonitor(udid: udid) { [weak self] display in self?.physicalDisplayChanged(display) }
+        stateLock.withLock { physicalDisplay = monitor }
+        DebugLog.info("device", "streaming \(config.device.name), a physical device, through AXe")
+        deviceVideo.start(deviceUDID: udid, preferNative: PhysicalDevices.isHardwareUDID(udid), onFrame: frameHandler)
+        monitor.start()
+    }
+
+    /// A physical device turned, or its screen was read for the first time:
+    /// its native picture is turned upright, and touches map onto the new size.
+    private func physicalDisplayChanged(_ display: PhysicalDisplay) {
+        if PhysicalDevices.isHardwareUDID(config.device.udid) { deviceVideo.setRotation(display.frameRotation) }
+        let points = display.points
+        DebugLog.write("device", "screen \(Int(points.width.rounded()))×\(Int(points.height.rounded())) pt, the interface turned \(display.interfaceRotation)°")
     }
 
     /// The server for this Mac and the one for the network on loopback ports
@@ -547,7 +578,7 @@ public final class StreamServer: @unchecked Sendable {
 
     public func stop() {
         // The emulated network goes with the server that set it.
-        SimulatorNetworkConditioner.off(deviceUDID: config.device.udid)
+        if !config.device.isPhysical { SimulatorNetworkConditioner.off(deviceUDID: config.device.udid) }
         detachDevice()
         inspectorEvents.closeAll()
         testDefinitionsWatcher?.stop()
@@ -570,15 +601,18 @@ public final class StreamServer: @unchecked Sendable {
     /// connections, the screen and fold monitors, the 3D preview, a webcam
     /// feed, the log capture, an agent's test session and the input helpers.
     private func detachDevice() {
-        let (display, fold, orientation, preview) = stateLock.withLock {
+        let (display, fold, orientation, preview, physical) = stateLock.withLock {
             defer {
                 displayMonitor = nil
                 foldMonitor = nil
                 orientationMonitor = nil
                 duo3D = nil
+                physicalDisplay = nil
             }
-            return (displayMonitor, foldMonitor, orientationMonitor, duo3D)
+            return (displayMonitor, foldMonitor, orientationMonitor, duo3D, physicalDisplay)
         }
+        physical?.stop()
+        deviceVideo.stop()
         display?.stop()
         fold?.stop()
         orientation?.stop()
@@ -627,8 +661,7 @@ public final class StreamServer: @unchecked Sendable {
             Task { await self.relaunchAfterWake(relaunch) }
         }
         guard config.captureEnabled else { return }
-        try frameCapture.start(deviceUDID: config.device.udid, onFrame: frameHandler)
-        Task { await self.loadDisplays() }
+        try startCapture()
     }
 
     /// Who starts the simulator again: the viewer's Start, a request that
@@ -1450,8 +1483,9 @@ public final class StreamServer: @unchecked Sendable {
             } catch {
                 return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
             }
-            // `bezel=1`: the device drawn around the screen, as Simulator shows it.
-            let bezel = request.queryFlag("bezel")
+            // `bezel=1`: the device drawn around the screen, as Simulator shows it
+            // (a simulator's: a physical device's picture comes as it is).
+            let bezel = request.queryFlag("bezel") && !self.config.device.isPhysical
             do {
                 let data = try self.waitForAsync {
                     let png = try await SimulatorScreenshotClient.png(deviceUDID: self.config.device.udid, display: display?.id, maxDimension: bezel ? nil : maxDimension, masked: bezel)
@@ -1705,12 +1739,21 @@ public final class StreamServer: @unchecked Sendable {
         let (events, continuation) = AsyncStream<LiveInputEvent>.makeStream()
         // One consumer per viewer keeps its events in order; the helper starts
         // now so the first touch does not wait for it.
-        Task {
-            try? await directInput.prepare(deviceUDID: udid)
-            for await event in events {
-                switch event {
-                case let .touch(touch): await directInput.stream(touch, deviceUDID: udid)
-                case let .key(key): await directInput.stream(key, deviceUDID: udid)
+        if config.device.isPhysical {
+            // A physical device takes each gesture whole, through AXe.
+            let monitor = stateLock.withLock { physicalDisplay }
+            let device = PhysicalLiveInput(udid: udid) { monitor?.current?.points }
+            Task {
+                for await event in events { await device.handle(event) }
+            }
+        } else {
+            Task {
+                try? await directInput.prepare(deviceUDID: udid)
+                for await event in events {
+                    switch event {
+                    case let .touch(touch): await directInput.stream(touch, deviceUDID: udid)
+                    case let .key(key): await directInput.stream(key, deviceUDID: udid)
+                    }
                 }
             }
         }
@@ -1792,7 +1835,9 @@ public final class StreamServer: @unchecked Sendable {
             fold: displays.fold,
             view3d: displays.isFoldable ? { let view = view3D(); return ServerView3DPayload(available: view.url != nil, reason: view.reason) }() : nil,
             power: power.current,
-            network: networkPayload()
+            network: networkPayload(),
+            physical: config.device.isPhysical ? true : nil,
+            model: config.device.model
         )
     }
 
@@ -2546,6 +2591,9 @@ public final class StreamServer: @unchecked Sendable {
             onStroke(stroke, try? await SimulatorInputClient.screenSize(deviceUDID: udid))
             return try await SimulatorInputClient.play(stroke, deviceUDID: udid)
         }
+        if config.device.isPhysical, let output = try await performOnPhysicalDevice(input: input, action: action) {
+            return output
+        }
         switch action {
         case "tap":
             if (input.x == nil) != (input.y == nil) {
@@ -2693,6 +2741,29 @@ public final class StreamServer: @unchecked Sendable {
             return try await SimulatorInputClient.button(name, deviceUDID: config.device.udid)
         default:
             throw SimToolError("Unsupported input action: \(action.isEmpty ? "<missing>" : action)")
+        }
+    }
+
+    /// What a physical device does differently: refuses what only a
+    /// simulator does, presses its own buttons, and turns through AXe. Nil
+    /// leaves the action to the common path, which branches on the device.
+    private func performOnPhysicalDevice(input: SimulatorInputPayload, action: String) async throws -> ProcessOutput? {
+        let udid = config.device.udid, name = config.device.name
+        if let refusal = PhysicalDeviceRoutes.refusal(action: action, device: name) { throw refusal }
+        switch action {
+        case "button":
+            guard let button = input.name else { throw SimToolError("Button input requires name") }
+            if button.lowercased() == "app-switcher" { throw PhysicalDevices.unsupported("The app switcher button", device: name) }
+            return try await PhysicalDeviceInput.button(button, deviceName: name, deviceUDID: udid)
+        case "rotate", "orientation":
+            guard let target = input.name, !target.isEmpty else {
+                throw SimToolError("Rotate input requires name: portrait, landscape-left, landscape-right, upside-down, left or right")
+            }
+            let reached = try await PhysicalDeviceInput.rotate(to: target, deviceUDID: udid)
+            await stateLock.withLock { physicalDisplay }?.refresh()
+            return ProcessOutput(status: 0, stdout: Data(reached.title.utf8))
+        default:
+            return nil
         }
     }
 

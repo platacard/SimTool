@@ -23,33 +23,6 @@ public struct LogTailPayload: Codable, Equatable, Sendable {
     }
 }
 
-public enum AxeClient {
-    public static func url() async throws -> URL {
-        let output = try await ProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/which"), arguments: ["axe"])
-        if output.status == 0 {
-            let path = output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !path.isEmpty { return URL(fileURLWithPath: path) }
-        }
-        for path in ["/opt/homebrew/bin/axe", "/usr/local/bin/axe"] where FileManager.default.isExecutableFile(atPath: path) {
-            return URL(fileURLWithPath: path)
-        }
-        throw SimToolError("AXe is not installed or not in PATH. Install https://github.com/cameroncooke/AXe")
-    }
-
-    public static func run(_ arguments: [String], stdin: Data? = nil, timeoutSeconds: TimeInterval? = nil) async throws -> ProcessOutput {
-        let output = try await ProcessRunner.run(
-            executable: try await url(),
-            arguments: arguments,
-            stdin: stdin,
-            timeoutSeconds: timeoutSeconds
-        )
-        guard output.status == 0 else {
-            throw SimToolError(output.stderrString.isEmpty ? "axe command failed" : output.stderrString)
-        }
-        return output
-    }
-}
-
 /// Device input. Every touch — tap, long press, swipe, drag, scroll, fling —
 /// is a timed path played by the one HID helper (`SimulatorDirectInputClient`),
 /// the same one the viewer's live finger uses, so touches never mix transports.
@@ -154,7 +127,7 @@ public enum SimulatorInputClient {
         x: Double? = nil,
         y: Double? = nil
     ) async throws -> TouchStroke {
-        let screen = try await SimulatorDirectInputClient.shared.screenSize(deviceUDID: deviceUDID)
+        let screen = try await screenSize(deviceUDID: deviceUDID)
         let start = try startPoint(x: x, y: y)
         return TouchGeometry.scroll(direction, distance: distance, from: start, on: screen)
     }
@@ -178,14 +151,15 @@ public enum SimulatorInputClient {
         x: Double? = nil,
         y: Double? = nil
     ) async throws -> TouchStroke {
-        let screen = try await SimulatorDirectInputClient.shared.screenSize(deviceUDID: deviceUDID)
+        let screen = try await screenSize(deviceUDID: deviceUDID)
         let start = try startPoint(x: x, y: y)
         return TouchGeometry.fling(direction, velocity: velocity, from: start, on: screen)
     }
 
     /// The screen in points.
     public static func screenSize(deviceUDID: String) async throws -> SimulatorScreenSize {
-        try await SimulatorDirectInputClient.shared.screenSize(deviceUDID: deviceUDID)
+        if PhysicalDevices.isPhysical(udid: deviceUDID) { return try await PhysicalDevices.screenSize(udid: deviceUDID) }
+        return try await SimulatorDirectInputClient.shared.screenSize(deviceUDID: deviceUDID)
     }
 
     /// Where a touch lands: the coordinates, or the frame center of the `id` or
@@ -206,8 +180,14 @@ public enum SimulatorInputClient {
         try await perform(stroke, deviceUDID: deviceUDID)
     }
 
+    /// A simulator's touch goes through SimTool's HID helper; a physical
+    /// device's through AXe, as one command.
     private static func perform(_ stroke: TouchStroke, deviceUDID: String) async throws -> ProcessOutput {
-        try await SimulatorDirectInputClient.shared.perform(stroke, deviceUDID: deviceUDID)
+        if PhysicalDevices.isPhysical(udid: deviceUDID) {
+            try await PhysicalDeviceInput.play(stroke, deviceUDID: deviceUDID)
+        } else {
+            try await SimulatorDirectInputClient.shared.perform(stroke, deviceUDID: deviceUDID)
+        }
         return ProcessOutput(status: 0)
     }
 
@@ -254,18 +234,34 @@ public enum SimulatorInputClient {
         throw SimToolError("No element matching \(id.map { "id \"\($0)\"" } ?? "label \"\(label ?? "")\"") with a frame on screen")
     }
 
+    /// Types through AXe: on a simulator with its own keyboard layout, on a
+    /// physical device with US key positions, 256 bytes a command.
     public static func typeText(_ text: String, deviceUDID: String) async throws -> ProcessOutput {
-        try await AxeClient.run(["type", "--stdin", "--udid", deviceUDID], stdin: Data(text.utf8))
+        if PhysicalDevices.isPhysical(udid: deviceUDID) { return try await PhysicalDeviceInput.typeText(text, deviceUDID: deviceUDID) }
+        return try await AxeClient.run(["type", "--stdin", "--udid", deviceUDID], stdin: Data(text.utf8))
     }
 
     public static func button(_ name: String, deviceUDID: String) async throws -> ProcessOutput {
-        try await AxeClient.run(["button", name, "--udid", deviceUDID])
+        if PhysicalDevices.isPhysical(udid: deviceUDID) {
+            return try await PhysicalDeviceInput.button(name, deviceName: "This device", deviceUDID: deviceUDID)
+        }
+        return try await AxeClient.run(["button", name, "--udid", deviceUDID])
+    }
+
+    /// Refuses what only a simulator does — the pasteboard, the software
+    /// keyboard's Eject key — on a physical device.
+    static func requireSimulator(_ what: String, deviceUDID: String) throws {
+        guard PhysicalDevices.isPhysical(udid: deviceUDID) else { return }
+        throw PhysicalDevices.unsupported(what, device: "This device")
     }
 }
 
 public enum SimulatorAccessibilityClient {
+    /// AXe's tree. On a physical device a read takes about a second, plus
+    /// 44 ms an element.
     public static func tree(deviceUDID: String) async throws -> Data {
-        let output = try await AxeClient.run(["describe-ui", "--udid", deviceUDID])
+        if PhysicalDevices.isPhysical(udid: deviceUDID) { try await AxeClient.requireSupported(for: "A physical iPhone or iPad") }
+        let output = try await AxeClient.run(["describe-ui", "--udid", deviceUDID], timeoutSeconds: 60)
         return output.stdout
     }
 
@@ -277,7 +273,7 @@ public enum SimulatorAccessibilityClient {
     }
 
     public static func find(needle: String, deviceUDID: String) async throws -> [String] {
-        let output = try await AxeClient.run(["describe-ui", "--udid", deviceUDID])
+        let output = try await AxeClient.run(["describe-ui", "--udid", deviceUDID], timeoutSeconds: 60)
         let lower = needle.lowercased()
         return output.stdoutString
             .split(separator: "\n", omittingEmptySubsequences: false)
@@ -514,6 +510,11 @@ public enum SimulatorScreenshotClient {
     /// `masked` blacks out what the device's glass hides — its rounded corners
     /// and the Dynamic Island — as a picture of the device shows them.
     public static func png(deviceUDID: String, display: String? = nil, maxDimension: Int? = nil, masked: Bool = false) async throws -> Data {
+        if PhysicalDevices.isPhysical(udid: deviceUDID) {
+            // AXe's screenshot of the device, upright as the interface is.
+            let data = try await PhysicalDeviceInput.screenshot(deviceUDID: deviceUDID)
+            return try maxDimension.map { try downscaled(pngData: data, maxDimension: $0) } ?? data
+        }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("simtool-screenshot-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: url) }

@@ -28,9 +28,9 @@ Users need:
 - Xcode or Command Line Tools with simulator support.
 - Installed iOS simulator runtimes for simulator commands.
 - `xcode-select` pointing at the selected developer directory.
-- AXe only for accessibility automation commands.
+- AXe 2 or later for the accessibility tree, typing and buttons, and for physical devices (AXe 1.x still drives a simulator).
 
-Homebrew does not install simulator runtimes or AXe automatically. Use `simtool doctor` after installation to inspect local dependencies.
+Homebrew does not install simulator runtimes or AXe automatically. Use `simtool doctor` after installation to inspect local dependencies: it names the AXe version and the physical devices AXe sees.
 
 ## First-Time GitHub Setup
 
