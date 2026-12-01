@@ -1,0 +1,1206 @@
+diff --git a/Sources/AXe/Commands/DeviceMetrics.swift b/Sources/AXe/Commands/DeviceMetrics.swift
+new file mode 100644
+--- /dev/null
++++ b/Sources/AXe/Commands/DeviceMetrics.swift
+@@ -0,0 +1,272 @@
++import ArgumentParser
++import Foundation
++
++/// `axe device-metrics`: what a physical device spends, a line a second — its CPU and GPU, the frames on
++/// its screen, the processes that cost the most, and one app's share with its energy impact — read
++/// through the Instruments hub the way Xcode's gauges read it. For a client that charts a device while
++/// a person uses it: a performance view of a remote screen.
++struct DeviceMetrics: AsyncParsableCommand {
++    static let configuration = CommandConfiguration(
++        commandName: "device-metrics",
++        abstract: "Report a physical device's CPU, GPU, frame rate and an app's energy impact, a line a second.",
++        discussion: """
++        Prints {"event":"ready","sources":[…]} once the device's Instruments hub answers, then a line for
++        each interval:
++
++          {"event":"sample","time":<unix s>,
++           "cpu":{"load":<% of one core, summed over cores>,"cores":N},
++           "gpu":{"device":%,"renderer":%,"tiler":%},"fps":<frames Core Animation showed>,
++           "processes":[{"pid","name","cpu","memory","power"}…],      the busiest, the app apart
++           "app":{"bundleId","pid","cpu","memory","power",
++                  "energy":{"total","cpu","gpu","display","networking","location","overhead","thermalState"}}}
++
++        A source that did not report in time is left out of a line. "power" is the process's power score
++        and "energy" Xcode's energy impact, both in the device's own relative units. The hub's own work
++        shows as the processes DTServiceHub and sysmond.
++
++        Standard input changes the app: a line `app <bundle id>`, or `app` for none. {"event":"app",
++        "bundleId":…,"pid":…} says when its process is found or changes. The end of input ends the command.
++
++        Example:
++          axe device-metrics --udid <UDID> --bundle-id com.example.app
++        """
++    )
++
++    @Option(name: .customLong("udid"), help: "UDID of the physical device.")
++    var udid: String
++
++    @Option(name: .customLong("bundle-id"), help: "The app whose process and energy impact to report.")
++    var bundleId: String?
++
++    @Option(name: .customLong("interval"), help: "Seconds between lines (default 1).")
++    var interval: Double = 1
++
++    @Option(name: .customLong("top"), help: "How many of the busiest processes each line lists (default 8).")
++    var top: Int = 8
++
++    func validate() throws {
++        guard interval.isFinite, (0.5...10).contains(interval) else {
++            throw ValidationError("--interval must be between 0.5 and 10 seconds")
++        }
++        guard (0...50).contains(top) else { throw ValidationError("--top must be between 0 and 50") }
++    }
++
++    func run() async throws {
++        do {
++            guard let listed = try await AutomationTarget.physicalDeviceRecord(udid: udid) else {
++                throw AutomationTarget.unsupportedOnDevice("device-metrics reads a physical device; \(udid) is not one.")
++            }
++            // The list leaves the tunnel out; the device's details name it (and bring a Wi-Fi tunnel up).
++            let device = try await CoreDeviceInventory.details(for: listed)
++            guard let address = device.tunnelAddress, let hardwareUDID = device.udid else {
++                throw CLIOutputFailure(code: "targetNotReady",
++                    message: "CoreDevice did not report the device's tunnel. Check the device in Xcode.")
++            }
++            let directory = try await DeviceServiceDirectory.connect(tunnelAddress: address, expectedUDID: hardwareUDID)
++            defer { directory.close() }
++            let input = DeviceMetricsInput(bundleId: bundleId)
++            input.startReading()
++            let interval = self.interval
++            let top = self.top
++            try await directory.withRawService(DeviceInstrumentsConnection.service, timeout: 10) { socket in
++                try DeviceMetricsLoop(socket: socket, input: input, interval: interval, top: top).run()
++            }
++        } catch {
++            let failure = CLIErrorMapping.failure(for: error)
++            Self.emit(["event": "error", "code": failure.code, "message": failure.message])
++            throw ExitCode.failure
++        }
++    }
++
++    static func emit(_ object: [String: Any]) {
++        guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
++        data.append(0x0A)
++        FileHandle.standardOutput.write(data)
++    }
++}
++
++/// The lines of `device-metrics`' standard input, read on a thread of their own.
++final class DeviceMetricsInput: @unchecked Sendable {
++    private let lock = NSLock()
++    private var bundleId: String?
++    private var changed = false
++    private var ended = false
++
++    init(bundleId: String?) {
++        self.bundleId = bundleId
++    }
++
++    var isClosed: Bool { lock.withLock { ended } }
++
++    /// The app asked for since the last call, if it changed.
++    func takeBundleChange() -> String?? {
++        lock.withLock {
++            guard changed else { return nil }
++            changed = false
++            return .some(bundleId)
++        }
++    }
++
++    var currentBundle: String? { lock.withLock { bundleId } }
++
++    func startReading() {
++        let thread = Thread { [self] in
++            while let line = readLine() {
++                if let request = Self.parse(line) { lock.withLock { bundleId = request; changed = true } }
++            }
++            lock.withLock { ended = true }
++        }
++        thread.stackSize = 1 << 18
++        thread.start()
++    }
++
++    /// `app <bundle id>` or `app`: the app to follow, or none (`.some(nil)`); nil for any other line.
++    static func parse(_ line: String) -> String?? {
++        let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
++        guard words.first == "app", words.count <= 2 else { return nil }
++        return .some(words.count == 2 ? words[1] : nil)
++    }
++}
++
++/// The work of `device-metrics` on its one connection to the hub: channels opened, samples taken.
++struct DeviceMetricsLoop {
++    let socket: DeviceTCPSocket
++    let input: DeviceMetricsInput
++    let interval: Double
++    let top: Int
++
++    private enum Pending {
++        case lookup(String)
++        case energy(Int)
++        case other
++    }
++
++    func run() throws {
++        let connection = try DeviceInstrumentsConnection(socket: socket)
++        let sysmon = try connection.openChannel("com.apple.instruments.server.services.sysmontap")
++        try connection.send("setConfig:", channel: sysmon, arguments: [.object([
++            "ur": NSNumber(value: Int(interval * 1000)),
++            "bm": NSNumber(value: 0),
++            "procAttrs": DeviceMetricsState.requestedProcessAttributes as NSArray,
++            "sysAttrs": ["threadCount"] as NSArray,
++            "cpuUsage": NSNumber(value: true),
++            "physFootprint": NSNumber(value: true),
++            "sampleInterval": NSNumber(value: Int64(interval * 1_000_000_000)),
++        ] as NSDictionary)])
++        try connection.send("start", channel: sysmon)
++        var sources = ["sysmontap"]
++
++        let graphics = try? connection.openChannel("com.apple.instruments.server.services.graphics.opengl")
++        var pending: [UInt32: (kind: Pending, sent: Date)] = [:]
++        if let graphics {
++            let id = try connection.send("startSamplingAtTimeInterval:", channel: graphics,
++                                         arguments: [.object(NSNumber(value: 0.0))], expectsReply: true)
++            pending[id] = (.other, Date())
++            sources.append("graphics")
++        }
++        let energy = try? connection.openChannel("com.apple.xcode.debug-gauge-data-providers.Energy")
++        if energy != nil { sources.append("energy") }
++        let processControl = try? connection.openChannel("com.apple.instruments.server.services.processcontrol")
++        DeviceMetrics.emit(["event": "ready", "sources": sources])
++
++        var state = DeviceMetricsState()
++        state.bundleId = input.currentBundle
++        var energyPid: Int?
++        var nextLookup = Date()
++        var nextEnergy = Date()
++        var nextLine = Date().addingTimeInterval(interval)
++        // The tap and the graphics service report every interval. A device whose tunnel went away (a phone on
++        // Wi-Fi that locked) sends nothing and closes nothing: silence this long means the connection is gone.
++        let silence = max(6, interval * 4)
++        var lastHeard = Date()
++
++        defer {
++            if let energyPid, let energy {
++                _ = try? connection.send("stopSamplingForPIDs:", channel: energy, arguments: [.object([energyPid] as NSArray)])
++            }
++            if let graphics { _ = try? connection.send("stopSampling", channel: graphics) }
++            _ = try? connection.send("stop", channel: sysmon)
++            connection.finish()
++        }
++
++        while !input.isClosed {
++            let now = Date()
++            pending = pending.filter { now.timeIntervalSince($0.value.sent) < 10 }
++            if let change = input.takeBundleChange() {
++                state.bundleId = change
++                if state.appPid != nil {
++                    state.appPid = nil
++                    DeviceMetrics.emit(["event": "app", "bundleId": change.map { $0 as Any } ?? NSNull(), "pid": NSNull()])
++                }
++                nextLookup = now
++            }
++            let lookupWaiting = pending.values.contains { if case .lookup = $0.kind { return true } else { return false } }
++            if let processControl, let bundle = state.bundleId, !lookupWaiting, now >= nextLookup {
++                let id = try connection.send("processIdentifierForBundleIdentifier:", channel: processControl,
++                                             arguments: [.object(bundle as NSString)], expectsReply: true)
++                pending[id] = (.lookup(bundle), now)
++                nextLookup = now.addingTimeInterval(state.appPid == nil ? 2 : 5)
++            }
++            let energyWaiting = pending.values.contains { if case .energy = $0.kind { return true } else { return false } }
++            if let energy, let pid = state.appPid, !energyWaiting, now >= nextEnergy {
++                if energyPid != pid {
++                    if let old = energyPid {
++                        try connection.send("stopSamplingForPIDs:", channel: energy, arguments: [.object([old] as NSArray)])
++                    }
++                    try connection.send("startSamplingForPIDs:", channel: energy, arguments: [.object([pid] as NSArray)])
++                    energyPid = pid
++                }
++                let id = try connection.send("sampleAttributes:forPIDs:", channel: energy,
++                                             arguments: [.object(NSDictionary()), .object([pid] as NSArray)], expectsReply: true)
++                pending[id] = (.energy(pid), now)
++                nextEnergy = now.addingTimeInterval(interval)
++            }
++            if now >= nextLine {
++                if let sample = state.sample(at: now, top: top, staleAfter: max(3, interval * 3)) {
++                    DeviceMetrics.emit(sample)
++                }
++                nextLine = max(nextLine.addingTimeInterval(interval), now.addingTimeInterval(interval / 2))
++            }
++
++            guard let incoming = try connection.next(timeout: 0.05) else {
++                if now.timeIntervalSince(lastHeard) > silence {
++                    throw CLIOutputFailure(code: "deviceSilent",
++                        message: "The device sent nothing for \(Int(silence)) seconds: the connection to it is lost.")
++                }
++                continue
++            }
++            let received = Date()
++            lastHeard = received
++            switch incoming {
++            case .reply(let identifier, _, let value, let error):
++                guard let request = pending.removeValue(forKey: identifier) else { continue }
++                switch request.kind {
++                case .lookup(let bundle):
++                    guard bundle == state.bundleId else { continue }
++                    let pid = error == nil ? DeviceMetricsState.integer(value).flatMap { $0 > 0 ? $0 : nil } : nil
++                    if pid != state.appPid {
++                        state.appPid = pid
++                        DeviceMetrics.emit(["event": "app", "bundleId": bundle, "pid": pid.map { $0 as Any } ?? NSNull()])
++                    }
++                case .energy(let pid):
++                    if error == nil { state.receiveEnergy(value, pid: pid, at: received) }
++                case .other:
++                    continue
++                }
++            case .object(let channel, let value):
++                if channel == sysmon {
++                    state.receiveSysmon(value, at: received)
++                } else if channel == graphics {
++                    state.receiveGraphics(value, at: received)
++                }
++            case .invocation(let channel, let selector, let arguments):
++                if channel == graphics {
++                    for argument in arguments { state.receiveGraphics(argument, at: received) }
++                } else if channel == 0, selector == "_channelCanceled:",
++                          let code = arguments.first.flatMap({ DeviceMetricsState.integer($0) }), code == Int(sysmon) {
++                    throw CLIOutputFailure(code: "metricsEnded", message: "The device closed its system monitor.")
++                }
++            }
++        }
++    }
++}
+diff --git a/Sources/AXe/Device/DeviceInstrumentsConnection.swift b/Sources/AXe/Device/DeviceInstrumentsConnection.swift
+new file mode 100644
+--- /dev/null
++++ b/Sources/AXe/Device/DeviceInstrumentsConnection.swift
+@@ -0,0 +1,451 @@
++import Foundation
++
++/// One DTX connection to a device's Instruments hub, `com.apple.instruments.dtservicehub` — the service
++/// Xcode's gauges and Instruments read a running device through. It opens channels by name
++/// (`_requestChannelWithCode:identifier:`), invokes selectors on them with arguments, and hands back what
++/// the device sends: replies to invocations, objects it pushes on a channel (a sysmontap sample, a graphics
++/// statistics dictionary) and invocations it makes of its own.
++///
++/// The connection is synchronous over one `DeviceTCPSocket`: a caller owns it on one thread, polls `next`,
++/// and sends between reads.
++final class DeviceInstrumentsConnection {
++    static let service = "com.apple.instruments.dtservicehub"
++
++    /// What the device sent, its channel the code the client opened it with.
++    enum Incoming {
++        /// The answer to an invocation that expected one: its value, or the device's error.
++        case reply(identifier: UInt32, channel: Int32, value: Any?, error: String?)
++        /// An object the device pushed on a channel.
++        case object(channel: Int32, value: Any?)
++        /// A selector the device invoked on a channel, with its arguments.
++        case invocation(channel: Int32, selector: String, arguments: [Any?])
++    }
++
++    private let socket: DeviceTCPSocket
++    private var nextIdentifier: UInt32 = 1
++    private var nextChannel: Int32 = 1
++    private var queued: [Incoming] = []
++
++    /// Exchanges capabilities with the device. The hub sends its own first or right after the client's.
++    init(socket: DeviceTCPSocket, timeout: TimeInterval = 8) throws {
++        self.socket = socket
++        socket.renewDeadline(after: timeout)
++        _ = try send("_notifyOfPublishedCapabilities:", channel: 0, arguments: [.object([
++            "com.apple.private.DTXBlockCompression": NSNumber(value: 0),
++            "com.apple.private.DTXConnection": NSNumber(value: 1),
++        ] as NSDictionary)])
++        let deadline = Date().addingTimeInterval(timeout)
++        while Date() < deadline {
++            let message = try DTXWire.read(from: socket.read(count:))
++            try acknowledge(message)
++            if message.channel == 0, message.type == DTXWire.MessageType.dispatch,
++               DTXArchive.unarchive(message.payload) as? String == "_notifyOfPublishedCapabilities:" {
++                return
++            }
++        }
++        throw DeviceServiceError.invalidProtocol("DTX: the Instruments hub did not publish its capabilities")
++    }
++
++    /// Opens the channel to `identifier` and returns its code. Messages that arrive meanwhile wait for `next`.
++    func openChannel(_ identifier: String, timeout: TimeInterval = 8) throws -> Int32 {
++        let code = nextChannel
++        nextChannel += 1
++        let request = try send("_requestChannelWithCode:identifier:", channel: 0,
++                               arguments: [.int32(code), .object(identifier as NSString)], expectsReply: true)
++        let deadline = Date().addingTimeInterval(timeout)
++        while Date() < deadline {
++            socket.renewDeadline(after: max(0.1, deadline.timeIntervalSinceNow))
++            guard let incoming = try read() else { continue }
++            if case .reply(let identifier, _, _, let error) = incoming, identifier == request {
++                if let error { throw DeviceServiceError.serviceUnavailable("\(identifier) (\(error))") }
++                return code
++            }
++            queued.append(incoming)
++        }
++        throw DeviceServiceError.serviceUnavailable(identifier)
++    }
++
++    /// Invokes `selector` on `channel`; returns the message identifier a reply will carry.
++    @discardableResult
++    func send(_ selector: String, channel: Int32, arguments: [DTXArgument] = [], expectsReply: Bool = false) throws -> UInt32 {
++        let identifier = nextIdentifier
++        nextIdentifier += 1
++        socket.renewDeadline(after: 5)
++        try socket.write(DTXWire.encode(identifier: identifier, conversation: 0, channel: channel,
++            type: DTXWire.MessageType.dispatch, auxiliary: DTXWire.auxiliary(arguments),
++            payload: DTXArchive.archive(selector as NSString), expectsReply: expectsReply))
++        return identifier
++    }
++
++    /// The next message, waiting up to `timeout` for one; nil when none came.
++    func next(timeout: TimeInterval) throws -> Incoming? {
++        if !queued.isEmpty { return queued.removeFirst() }
++        guard try socket.isReadable(for: timeout) else { return nil }
++        socket.renewDeadline(after: 10)
++        return try read()
++    }
++
++    /// Ends the client's side; the device closes the channels it had open.
++    func finish() {
++        socket.finishWrites()
++    }
++
++    private func read() throws -> Incoming? {
++        let message = try DTXWire.read(from: socket.read(count:))
++        try acknowledge(message)
++        return Self.incoming(message)
++    }
++
++    private func acknowledge(_ message: DTXWire.Message) throws {
++        guard message.expectsReply, message.conversation % 2 == 0 else { return }
++        try socket.write(DTXWire.encode(identifier: message.identifier, conversation: message.conversation + 1,
++            channel: message.channel, type: DTXWire.MessageType.ok, auxiliary: Data(), payload: Data()))
++    }
++
++    /// A message read as the client sees it: a device-started one carries its channel's code negated.
++    static func incoming(_ message: DTXWire.Message) -> Incoming? {
++        let started = message.conversation % 2 == 0
++        let channel = started ? -message.channel : message.channel
++        if !started {
++            switch message.type {
++            case DTXWire.MessageType.ok:
++                return .reply(identifier: message.identifier, channel: channel, value: nil, error: nil)
++            case DTXWire.MessageType.object, DTXWire.MessageType.data:
++                return .reply(identifier: message.identifier, channel: channel,
++                              value: DTXArchive.unarchive(message.payload), error: nil)
++            case DTXWire.MessageType.error:
++                return .reply(identifier: message.identifier, channel: channel, value: nil,
++                              error: DTXArchive.describeError(DTXArchive.unarchive(message.payload)))
++            default:
++                return nil
++            }
++        }
++        switch message.type {
++        case DTXWire.MessageType.dispatch:
++            guard let selector = DTXArchive.unarchive(message.payload) as? String else { return nil }
++            return .invocation(channel: channel, selector: selector,
++                               arguments: (try? DTXWire.arguments(message.auxiliary)) ?? [])
++        case DTXWire.MessageType.object, DTXWire.MessageType.data:
++            return .object(channel: channel, value: DTXArchive.unarchive(message.payload))
++        default:
++            return nil
++        }
++    }
++}
++
++/// An argument of a DTX invocation: an object (sent as a keyed archive) or a primitive.
++enum DTXArgument {
++    case object(NSObject)
++    case int32(Int32)
++    case int64(Int64)
++    case double(Double)
++}
++
++/// DTX's wire format: a 32-byte fragment header, then a 16-byte payload header, the auxiliary (the
++/// invocation's arguments, a primitive dictionary) and the payload (a keyed archive: a selector, a value).
++enum DTXWire {
++    static let magic: UInt32 = 0x1F3D5B79
++    static let headerSize = 32
++    static let payloadHeaderSize = 16
++    /// A sysmontap sample of every process is a few hundred kilobytes; nothing the hub sends comes close.
++    static let maximumMessageBytes = 16 * 1024 * 1024
++    static let maximumFragments = 4_096
++
++    enum MessageType {
++        static let ok: UInt8 = 0
++        static let data: UInt8 = 1
++        static let dispatch: UInt8 = 2
++        static let object: UInt8 = 3
++        static let error: UInt8 = 4
++    }
++
++    struct Message {
++        let identifier: UInt32
++        let conversation: UInt32
++        /// The channel code as it was on the wire.
++        let channel: Int32
++        let expectsReply: Bool
++        let type: UInt8
++        let auxiliary: Data
++        let payload: Data
++    }
++
++    static func read(from read: (Int) throws -> Data) throws -> Message {
++        let first = try header(from: read)
++        guard first.index == 0 else { throw malformed("a message began with fragment \(first.index)") }
++        var body: Data
++        if first.count == 1 {
++            body = try read(first.length)
++        } else {
++            // Fragment zero of a split message declares the whole size and carries nothing itself.
++            guard first.length <= maximumMessageBytes else { throw malformed("a message of \(first.length) bytes") }
++            body = Data()
++            body.reserveCapacity(first.length)
++            for index in 1..<first.count {
++                let fragment = try header(from: read)
++                guard fragment.index == index, fragment.count == first.count,
++                      fragment.identifier == first.identifier, fragment.conversation == first.conversation,
++                      fragment.length <= first.length - body.count else {
++                    throw malformed("a fragment that does not belong to its message")
++                }
++                body.append(try read(fragment.length))
++            }
++        }
++        guard body.count == first.length, body.count >= payloadHeaderSize else {
++            throw malformed("a message shorter than its header")
++        }
++        let start = body.startIndex
++        let type = body[start]
++        // Bits 12-19 of the first word name a compression; none was offered, so none may come.
++        guard body.dtxInteger(UInt32.self, at: 0) & 0xFF000 == 0 else {
++            throw malformed("a compressed message (compression was not offered)")
++        }
++        let auxiliarySize = Int(body.dtxInteger(UInt32.self, at: 4))
++        let totalSize = Int(body.dtxInteger(UInt32.self, at: 8))
++        guard totalSize == body.count - payloadHeaderSize, auxiliarySize <= totalSize else {
++            throw malformed("payload sizes that do not add up")
++        }
++        let split = start + payloadHeaderSize + auxiliarySize
++        return Message(identifier: first.identifier, conversation: first.conversation, channel: first.channel,
++                       expectsReply: first.expectsReply, type: type,
++                       auxiliary: Data(body[(start + payloadHeaderSize)..<split]), payload: Data(body[split...]))
++    }
++
++    static func encode(identifier: UInt32, conversation: UInt32, channel: Int32, type: UInt8,
++                       auxiliary: Data, payload: Data, expectsReply: Bool = false) -> Data {
++        let size = auxiliary.count + payload.count
++        var bytes = Data()
++        bytes.dtxAppend(magic)
++        bytes.dtxAppend(UInt32(headerSize))
++        bytes.dtxAppend(UInt16(0))
++        bytes.dtxAppend(UInt16(1))
++        bytes.dtxAppend(UInt32(payloadHeaderSize + size))
++        bytes.dtxAppend(identifier)
++        bytes.dtxAppend(conversation)
++        bytes.dtxAppend(channel)
++        bytes.dtxAppend(UInt32(expectsReply ? 1 : 0))
++        bytes.dtxAppend(UInt32(type))
++        bytes.dtxAppend(UInt32(auxiliary.count))
++        bytes.dtxAppend(UInt32(size))
++        bytes.dtxAppend(UInt32(0))
++        bytes.append(auxiliary)
++        bytes.append(payload)
++        return bytes
++    }
++
++    /// The arguments as DTX's primitive dictionary: each under a null key, in order.
++    static func auxiliary(_ arguments: [DTXArgument]) throws -> Data {
++        guard !arguments.isEmpty else { return Data() }
++        var entries = Data()
++        for argument in arguments {
++            entries.dtxAppend(UInt32(10))
++            switch argument {
++            case .object(let object):
++                let archive = try DTXArchive.archive(object)
++                entries.dtxAppend(UInt32(2))
++                entries.dtxAppend(UInt32(archive.count))
++                entries.append(archive)
++            case .int32(let value):
++                entries.dtxAppend(UInt32(3))
++                entries.dtxAppend(value)
++            case .int64(let value):
++                entries.dtxAppend(UInt32(6))
++                entries.dtxAppend(value)
++            case .double(let value):
++                entries.dtxAppend(UInt32(9))
++                entries.dtxAppend(value.bitPattern)
++            }
++        }
++        var bytes = Data()
++        bytes.dtxAppend(UInt32(0x1F0))
++        bytes.dtxAppend(UInt32(0))
++        bytes.dtxAppend(UInt64(entries.count))
++        bytes.append(entries)
++        return bytes
++    }
++
++    /// An invocation's arguments from its auxiliary: objects unarchived, primitives as numbers or strings.
++    static func arguments(_ auxiliary: Data) throws -> [Any?] {
++        guard !auxiliary.isEmpty else { return [] }
++        guard auxiliary.count >= 16, auxiliary.dtxInteger(UInt32.self, at: 0) & 0xFF == 0xF0 else {
++            throw malformed("arguments that are not a primitive dictionary")
++        }
++        let length = Int(auxiliary.dtxInteger(UInt64.self, at: 8))
++        guard length == auxiliary.count - 16 else { throw malformed("arguments of the wrong length") }
++        var offset = 16
++        var values: [Any?] = []
++        var isKey = true
++        while offset < auxiliary.count {
++            let value = try primitive(in: auxiliary, at: &offset)
++            if !isKey { values.append(value) }
++            isKey.toggle()
++        }
++        return values
++    }
++
++    private static func primitive(in data: Data, at offset: inout Int) throws -> Any? {
++        func need(_ count: Int) throws {
++            guard offset + count <= data.count else { throw malformed("an argument past the end") }
++        }
++        try need(4)
++        let type = data.dtxInteger(UInt32.self, at: offset)
++        offset += 4
++        switch type {
++        case 10:
++            return nil
++        case 1, 2:
++            try need(4)
++            let length = Int(data.dtxInteger(UInt32.self, at: offset))
++            offset += 4
++            try need(length)
++            let bytes = Data(data[(data.startIndex + offset)..<(data.startIndex + offset + length)])
++            offset += length
++            return type == 1 ? String(decoding: bytes, as: UTF8.self) : DTXArchive.unarchive(bytes)
++        case 3:
++            try need(4)
++            defer { offset += 4 }
++            return Int(data.dtxInteger(Int32.self, at: offset))
++        case 4, 6:
++            try need(8)
++            defer { offset += 8 }
++            return Int(data.dtxInteger(Int64.self, at: offset))
++        case 5:
++            try need(4)
++            defer { offset += 4 }
++            return Double(Float(bitPattern: data.dtxInteger(UInt32.self, at: offset)))
++        case 9:
++            try need(8)
++            defer { offset += 8 }
++            return Double(bitPattern: data.dtxInteger(UInt64.self, at: offset))
++        default:
++            throw malformed("an argument of type \(type)")
++        }
++    }
++
++    private struct Header {
++        let index: Int
++        let count: Int
++        let length: Int
++        let identifier: UInt32
++        let conversation: UInt32
++        let channel: Int32
++        let expectsReply: Bool
++    }
++
++    private static func header(from read: (Int) throws -> Data) throws -> Header {
++        let bytes = try read(headerSize)
++        guard bytes.count == headerSize, bytes.dtxInteger(UInt32.self, at: 0) == magic else {
++            throw malformed("a fragment without DTX's magic")
++        }
++        let size = Int(bytes.dtxInteger(UInt32.self, at: 4))
++        guard (headerSize...256).contains(size) else { throw malformed("a header of \(size) bytes") }
++        if size > headerSize { _ = try read(size - headerSize) }
++        let count = Int(bytes.dtxInteger(UInt16.self, at: 10))
++        let index = Int(bytes.dtxInteger(UInt16.self, at: 8))
++        let length = Int(bytes.dtxInteger(UInt32.self, at: 12))
++        guard (1...maximumFragments).contains(count), index < count, length <= maximumMessageBytes else {
++            throw malformed("fragment fields out of range")
++        }
++        return Header(index: index, count: count, length: length,
++                      identifier: bytes.dtxInteger(UInt32.self, at: 16),
++                      conversation: bytes.dtxInteger(UInt32.self, at: 20),
++                      channel: bytes.dtxInteger(Int32.self, at: 24),
++                      expectsReply: bytes.dtxInteger(UInt32.self, at: 28) & 1 == 1)
++    }
++
++    static func malformed(_ details: String) -> DeviceServiceError {
++        .invalidProtocol("DTX: \(details)")
++    }
++}
++
++/// Keyed archives as the Instruments hub writes them: Foundation's collections and numbers, and its own
++/// tap messages — `DTSysmonTapMessage` and its kin — that wrap a property list. A class it names that
++/// Foundation does not know decodes as nothing instead of failing the whole object.
++enum DTXArchive {
++    static func archive(_ object: NSObject) throws -> Data {
++        try NSKeyedArchiver.archivedData(withRootObject: object, requiringSecureCoding: false)
++    }
++
++    static func unarchive(_ data: Data) -> Any? {
++        guard !data.isEmpty, let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: data) else { return nil }
++        unarchiver.requiresSecureCoding = false
++        unarchiver.decodingFailurePolicy = .setErrorAndReturn
++        let delegate = UnknownClassDelegate()
++        unarchiver.delegate = delegate
++        for name in DTXTapMessage.classNames {
++            unarchiver.setClass(DTXTapMessage.self, forClassName: name)
++        }
++        let root = unarchiver.decodeObject(forKey: NSKeyedArchiveRootObjectKey)
++        unarchiver.finishDecoding()
++        return plain(root)
++    }
++
++    /// Tap messages unwrapped to their property list; NSNull and unknown objects as nil.
++    static func plain(_ value: Any?) -> Any? {
++        switch value {
++        case let message as DTXTapMessage: return plain(message.plist)
++        case is NSNull, is DTXUnknownObject, nil: return nil
++        case let string as NSString: return string as String
++        // An element that reads as nothing keeps its place: sysmontap's values are known by position.
++        case let array as NSArray: return array.map { plain($0) ?? NSNull() }
++        case let dictionary as NSDictionary:
++            var result: [AnyHashable: Any] = [:]
++            for (key, value) in dictionary {
++                guard let value = plain(value) else { continue }
++                switch key {
++                case let string as NSString: result[string as String] = value
++                case let number as NSNumber where number.doubleValue == number.doubleValue.rounded():
++                    result[number.intValue] = value
++                case let number as NSNumber: result[number.doubleValue] = value
++                case let other as AnyHashable: result[other] = value
++                default: continue
++                }
++            }
++            return result
++        default: return value
++        }
++    }
++
++    static func describeError(_ value: Any?) -> String {
++        if let error = value as? NSError { return error.localizedDescription }
++        if let value { return String(describing: value).prefix(300).description }
++        return "an error without a description"
++    }
++
++    private final class UnknownClassDelegate: NSObject, NSKeyedUnarchiverDelegate {
++        func unarchiver(_ unarchiver: NSKeyedUnarchiver, cannotDecodeObjectOfClassName name: String,
++                        originalClasses classNames: [String]) -> AnyClass? {
++            DTXUnknownObject.self
++        }
++    }
++}
++
++/// The hub's tap message (`DTSysmonTapMessage`, `DTTapHeartbeatMessage`, …): a property list under one key.
++final class DTXTapMessage: NSObject, NSCoding {
++    static let classNames = ["DTTapMessage", "DTSysmonTapMessage", "DTTapHeartbeatMessage", "DTTapStatusMessage",
++                             "DTKTraceTapMessage", "DTActivityTraceTapMessage"]
++    let plist: Any?
++
++    init?(coder: NSCoder) {
++        plist = coder.decodeObject(forKey: "DTTapMessagePlist")
++    }
++
++    func encode(with coder: NSCoder) {}
++}
++
++/// An object of a class Foundation does not know: read as nothing.
++final class DTXUnknownObject: NSObject, NSCoding {
++    init?(coder: NSCoder) {}
++    func encode(with coder: NSCoder) {}
++}
++
++private extension Data {
++    func dtxInteger<Integer: FixedWidthInteger>(_ type: Integer.Type, at offset: Int) -> Integer {
++        withUnsafeBytes { Integer(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: type)) }
++    }
++
++    mutating func dtxAppend<Integer: FixedWidthInteger>(_ number: Integer) {
++        var value = number.littleEndian
++        Swift.withUnsafeBytes(of: &value) { append(contentsOf: $0) }
++    }
++}
+diff --git a/Sources/AXe/Device/DeviceMetricsState.swift b/Sources/AXe/Device/DeviceMetricsState.swift
+new file mode 100644
+--- /dev/null
++++ b/Sources/AXe/Device/DeviceMetricsState.swift
+@@ -0,0 +1,191 @@
++import Foundation
++
++/// What `device-metrics` knows of a device, put together from the Instruments hub's channels as they
++/// report — each at its own pace — and read out as one sample a second:
++///
++/// - sysmontap: the CPU load of the whole device and, per process, its CPU, memory footprint and power score;
++/// - graphics: the GPU's utilization and the frames Core Animation put on the screen;
++/// - the energy gauge: an app's energy impact by cause, as Xcode's Energy gauge shows it.
++///
++/// A source that has not reported for `staleAfter` is left out of a sample rather than repeated.
++struct DeviceMetricsState {
++    struct Process: Equatable {
++        let pid: Int
++        let name: String
++        let cpu: Double?
++        let memory: Int?
++        let power: Double?
++    }
++
++    struct Graphics: Equatable {
++        let device: Double?
++        let renderer: Double?
++        let tiler: Double?
++        let framesPerSecond: Double?
++    }
++
++    struct Energy: Equatable {
++        let total: Double?
++        let cpu: Double?
++        let gpu: Double?
++        let display: Double?
++        let networking: Double?
++        let location: Double?
++        let overhead: Double?
++        let thermalState: Int?
++    }
++
++    /// The process attributes sysmontap is asked for; it names the order it reports them in.
++    static let requestedProcessAttributes = ["pid", "name", "cpuUsage", "physFootprint", "powerScore"]
++
++    var processAttributes = Self.requestedProcessAttributes
++    var cores: Int?
++    var cpuLoad: (value: Double, at: Date)?
++    var processes: (rows: [Process], at: Date)?
++    var graphics: (value: Graphics, at: Date)?
++    var energy: (pid: Int, value: Energy, at: Date)?
++    var bundleId: String?
++    var appPid: Int?
++
++    /// One sysmontap row: the device's own figures, or its processes.
++    mutating func receiveSysmon(_ value: Any?, at time: Date) {
++        // The tap sends its rows a few to a message.
++        if let rows = value as? [Any] {
++            for row in rows { receiveSysmon(row, at: time) }
++            return
++        }
++        guard let row = value as? [AnyHashable: Any] else { return }
++        if let attributes = row["ProcessesAttributes"] as? [Any] {
++            let names = attributes.compactMap { $0 as? String }
++            if names.count == attributes.count, !names.isEmpty { processAttributes = names }
++        }
++        if let count = Self.integer(row["CPUCount"]), count > 0 { cores = count }
++        // Type 43 is the first row after the tap starts: it has no interval yet and reports no load.
++        if Self.integer(row["Type"]) != 43, let usage = row["SystemCPUUsage"] as? [AnyHashable: Any],
++           let load = Self.number(usage["CPU_TotalLoad"]), load >= 0 {
++            cpuLoad = (load, time)
++        }
++        if let table = row["Processes"] as? [AnyHashable: Any] {
++            let index = Dictionary(processAttributes.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
++            func field(_ values: [Any], _ name: String) -> Any? {
++                guard let position = index[name], position < values.count else { return nil }
++                return values[position]
++            }
++            var rows: [Process] = []
++            for (key, entry) in table {
++                guard let values = entry as? [Any],
++                      let pid = Self.integer(field(values, "pid")) ?? Self.integer(key) else { continue }
++                rows.append(Process(pid: pid, name: field(values, "name") as? String ?? "pid \(pid)",
++                    cpu: Self.number(field(values, "cpuUsage")), memory: Self.integer(field(values, "physFootprint")),
++                    power: Self.number(field(values, "powerScore"))))
++            }
++            processes = (rows, time)
++        }
++    }
++
++    /// One statistics dictionary of the graphics service.
++    mutating func receiveGraphics(_ value: Any?, at time: Date) {
++        guard let statistics = value as? [AnyHashable: Any] else { return }
++        let graphics = Graphics(device: Self.number(statistics["Device Utilization %"]),
++                                renderer: Self.number(statistics["Renderer Utilization %"]),
++                                tiler: Self.number(statistics["Tiler Utilization %"]),
++                                framesPerSecond: Self.number(statistics["CoreAnimationFramesPerSecond"]))
++        guard graphics.device != nil || graphics.framesPerSecond != nil else { return }
++        self.graphics = (graphics, time)
++    }
++
++    /// The energy gauge's answer for `pid`. Its first answer after sampling starts covers everything
++    /// since then, not an interval, and is not kept.
++    mutating func receiveEnergy(_ value: Any?, pid: Int, at time: Date) {
++        guard let table = value as? [AnyHashable: Any], let entry = table[pid] as? [AnyHashable: Any] else { return }
++        if Self.integer(entry["kIDEGaugeSecondsSinceInitialQueryKey"]) == 0 { return }
++        energy = (pid, Energy(total: Self.number(entry["energy.cost"]), cpu: Self.number(entry["energy.cpu.cost"]),
++            gpu: Self.number(entry["energy.gpu.cost"]), display: Self.number(entry["energy.display.cost"]),
++            networking: Self.number(entry["energy.networking.cost"]), location: Self.number(entry["energy.location.cost"]),
++            overhead: Self.number(entry["energy.overhead"]), thermalState: Self.integer(entry["energy.thermalstate.cost"])), time)
++    }
++
++    /// The app's process when sysmontap lists it.
++    var appProcess: Process? {
++        guard let pid = appPid else { return nil }
++        return processes?.rows.first { $0.pid == pid }
++    }
++
++    /// A sample of what is fresh at `time`: the device's CPU and GPU, the `top` processes by CPU (the app
++    /// apart), and the app. Nil when nothing is.
++    func sample(at time: Date, top: Int, staleAfter: TimeInterval = 3) -> [String: Any]? {
++        func fresh(_ at: Date?) -> Bool { at.map { time.timeIntervalSince($0) <= staleAfter } ?? false }
++        var sample: [String: Any] = ["event": "sample", "time": Self.rounded(time.timeIntervalSince1970, 3)]
++        if let load = cpuLoad, fresh(load.at) {
++            var cpu: [String: Any] = ["load": Self.rounded(load.value, 1)]
++            if let cores { cpu["cores"] = cores }
++            sample["cpu"] = cpu
++        }
++        if let graphics, fresh(graphics.at) {
++            var gpu: [String: Any] = [:]
++            gpu["device"] = graphics.value.device
++            gpu["renderer"] = graphics.value.renderer
++            gpu["tiler"] = graphics.value.tiler
++            if !gpu.isEmpty { sample["gpu"] = gpu }
++            if let fps = graphics.value.framesPerSecond { sample["fps"] = fps }
++        }
++        if let processes, fresh(processes.at) {
++            let others = processes.rows.filter { $0.pid != appPid && ($0.cpu ?? 0) > 0 }
++                .sorted { ($0.cpu ?? 0, $1.pid) > ($1.cpu ?? 0, $0.pid) }
++                .prefix(top)
++            sample["processes"] = others.map(Self.json)
++        }
++        if let bundleId {
++            var app: [String: Any] = ["bundleId": bundleId]
++            if let appPid { app["pid"] = appPid }
++            if fresh(processes?.at), let process = appProcess {
++                for (key, value) in Self.json(process) where key != "pid" { app[key] = value }
++            }
++            if let energy, energy.pid == appPid, fresh(energy.at) {
++                var impact: [String: Any] = [:]
++                impact["total"] = energy.value.total.map { Self.rounded($0, 2) }
++                impact["cpu"] = energy.value.cpu.map { Self.rounded($0, 2) }
++                impact["gpu"] = energy.value.gpu.map { Self.rounded($0, 2) }
++                impact["display"] = energy.value.display.map { Self.rounded($0, 2) }
++                impact["networking"] = energy.value.networking.map { Self.rounded($0, 2) }
++                impact["location"] = energy.value.location.map { Self.rounded($0, 2) }
++                impact["overhead"] = energy.value.overhead.map { Self.rounded($0, 2) }
++                impact["thermalState"] = energy.value.thermalState
++                app["energy"] = impact
++            }
++            sample["app"] = app
++        }
++        return sample.count > 2 ? sample : nil
++    }
++
++    private static func json(_ process: Process) -> [String: Any] {
++        var row: [String: Any] = ["pid": process.pid, "name": process.name]
++        row["cpu"] = process.cpu.map { rounded($0, 1) }
++        row["memory"] = process.memory
++        row["power"] = process.power.map { rounded($0, 1) }
++        return row
++    }
++
++    static func number(_ value: Any?) -> Double? {
++        switch value {
++        case let number as NSNumber: return number.doubleValue.isFinite ? number.doubleValue : nil
++        case let double as Double: return double.isFinite ? double : nil
++        case let int as Int: return Double(int)
++        default: return nil
++        }
++    }
++
++    static func integer(_ value: Any?) -> Int? {
++        switch value {
++        case let number as NSNumber: return number.intValue
++        case let int as Int: return int
++        case let string as String: return Int(string)
++        default: return nil
++        }
++    }
++
++    static func rounded(_ value: Double, _ places: Int) -> Double {
++        let scale = pow(10, Double(places))
++        return (value * scale).rounded() / scale
++    }
++}
+diff --git a/Sources/AXe/Device/DeviceServiceDirectory.swift b/Sources/AXe/Device/DeviceServiceDirectory.swift
+--- a/Sources/AXe/Device/DeviceServiceDirectory.swift
++++ b/Sources/AXe/Device/DeviceServiceDirectory.swift
+@@ -48,15 +48,20 @@ final class DeviceServiceDirectory: @unchecked Sendable {
+     private let queue = DispatchQueue(label: "axe.device-services")
+     private let tunnel: DeviceTunnelAddress
+     private let servicePorts: [String: UInt16]
++    /// Every unencrypted service, RemoteXPC or not: a raw service speaks its own protocol on the socket
++    /// (the Instruments hub DTX, without RemoteXPC).
++    private let rawServicePorts: [String: UInt16]
+     // The queue owns the session from the moment the directory is published.
+     private var session: RemoteXPCConnection?
+     private var hidConnection: RemoteXPCConnection?
+ 
+     var hasScreenshotService: Bool { servicePorts[Self.screenshotService] != nil }
+ 
+-    private init(tunnel: DeviceTunnelAddress, servicePorts: [String: UInt16], session: RemoteXPCConnection) {
++    private init(tunnel: DeviceTunnelAddress, servicePorts: [String: UInt16], rawServicePorts: [String: UInt16],
++                 session: RemoteXPCConnection) {
+         self.tunnel = tunnel
+         self.servicePorts = servicePorts
++        self.rawServicePorts = rawServicePorts
+         self.session = session
+     }
+ 
+@@ -118,7 +123,13 @@ final class DeviceServiceDirectory: @unchecked Sendable {
+                   let port = UInt16(text), port != 0 else { return nil }
+             return port
+         }
+-        return DeviceServiceDirectory(tunnel: tunnel, servicePorts: ports, session: session)
++        let rawPorts = services.compactMapValues { service -> UInt16? in
++            let fields = service.dictionaryValue
++            guard fields?["Properties"]?.dictionaryValue?["EncryptSocketData"] != .bool(true),
++                  let text = fields?["Port"]?.stringValue, let port = UInt16(text), port != 0 else { return nil }
++            return port
++        }
++        return DeviceServiceDirectory(tunnel: tunnel, servicePorts: ports, rawServicePorts: rawPorts, session: session)
+     }
+ 
+     func close() {
+@@ -246,7 +257,7 @@ final class DeviceServiceDirectory: @unchecked Sendable {
+         timeout: TimeInterval,
+         _ operation: @escaping @Sendable (DeviceTCPSocket) throws -> Value
+     ) async throws -> Value {
+-        let port = try await Self.run(on: queue) { try self.port(for: service) }
++        let port = try await Self.run(on: queue) { try self.rawPort(for: service) }
+         let serviceQueue = DispatchQueue(label: "axe.device-raw-service", qos: .userInitiated)
+         return try await Self.run(on: serviceQueue) {
+             let socket = try DeviceTCPSocket(address: self.tunnel.socketAddress(port: port), timeout: timeout)
+@@ -258,6 +269,16 @@ final class DeviceServiceDirectory: @unchecked Sendable {
+         try RemoteXPCConnection(tunnel: tunnel, port: port(for: service), timeout: timeout)
+     }
+ 
++    private func rawPort(for service: String) throws -> UInt16 {
++        guard session != nil else {
++            throw DeviceServiceError.connectionFailed("the service directory is closed")
++        }
++        guard let port = rawServicePorts[service] ?? servicePorts[service] else {
++            throw DeviceServiceError.serviceUnavailable(service)
++        }
++        return port
++    }
++
+     private func port(for service: String) throws -> UInt16 {
+         guard session != nil else {
+             throw DeviceServiceError.connectionFailed("the service directory is closed")
+diff --git a/Sources/AXe/main.swift b/Sources/AXe/main.swift
+--- a/Sources/AXe/main.swift
++++ b/Sources/AXe/main.swift
+@@ -48,6 +48,7 @@ struct Axe: AsyncParsableCommand {
+             KeyCombo.self,
+             Touch.self,
+             TouchStream.self,
++            DeviceMetrics.self,
+             Gesture.self,
+             StreamVideo.self,
+             RecordVideo.self,
+diff --git a/Tests/DeviceMetricsTests.swift b/Tests/DeviceMetricsTests.swift
+new file mode 100644
+--- /dev/null
++++ b/Tests/DeviceMetricsTests.swift
+@@ -0,0 +1,195 @@
++import Foundation
++import Testing
++@testable import AXe
++
++@Suite("device-metrics: DTX to the Instruments hub")
++struct DeviceInstrumentsWireTests {
++    private func reader(_ data: Data) -> (Int) throws -> Data {
++        var offset = 0
++        return { count in
++            defer { offset += count }
++            guard offset + count <= data.count else { throw DeviceServiceError.connectionFailed("end of data") }
++            return data.subdata(in: offset..<(offset + count))
++        }
++    }
++
++    @Test("an invocation goes out with its arguments and reads back the same")
++    func invocationRoundTrip() throws {
++        let auxiliary = try DTXWire.auxiliary([.int32(7), .object("com.apple.instruments.server.services.sysmontap" as NSString),
++                                              .int64(-3), .double(0.25)])
++        let bytes = DTXWire.encode(identifier: 4, conversation: 0, channel: 2, type: DTXWire.MessageType.dispatch,
++                                   auxiliary: auxiliary, payload: try DTXArchive.archive("start" as NSString), expectsReply: true)
++        let message = try DTXWire.read(from: reader(bytes))
++        #expect(message.identifier == 4 && message.channel == 2 && message.expectsReply)
++        #expect(message.type == DTXWire.MessageType.dispatch)
++        #expect(DTXArchive.unarchive(message.payload) as? String == "start")
++        let arguments = try DTXWire.arguments(message.auxiliary)
++        #expect(arguments.count == 4)
++        #expect(arguments[0] as? Int == 7)
++        #expect(arguments[1] as? String == "com.apple.instruments.server.services.sysmontap")
++        #expect(arguments[2] as? Int == -3)
++        #expect(arguments[3] as? Double == 0.25)
++    }
++
++    @Test("a message split in fragments is read whole")
++    func fragments() throws {
++        let payload = try DTXArchive.archive(["Device Utilization %": 38] as NSDictionary)
++        let whole = DTXWire.encode(identifier: 9, conversation: 0, channel: -3, type: DTXWire.MessageType.object,
++                                   auxiliary: Data(), payload: payload)
++        let body = whole.subdata(in: DTXWire.headerSize..<whole.count)
++        func header(index: UInt16, count: UInt16, length: Int) -> Data {
++            var data = whole.subdata(in: 0..<DTXWire.headerSize)
++            data.replaceSubrange(8..<10, with: withUnsafeBytes(of: index.littleEndian, Array.init))
++            data.replaceSubrange(10..<12, with: withUnsafeBytes(of: count.littleEndian, Array.init))
++            data.replaceSubrange(12..<16, with: withUnsafeBytes(of: UInt32(length).littleEndian, Array.init))
++            return data
++        }
++        let half = body.count / 2
++        var split = header(index: 0, count: 3, length: body.count)
++        split.append(header(index: 1, count: 3, length: half))
++        split.append(body.subdata(in: 0..<half))
++        split.append(header(index: 2, count: 3, length: body.count - half))
++        split.append(body.subdata(in: half..<body.count))
++        let message = try DTXWire.read(from: reader(split))
++        guard case .object(let channel, let value) = DeviceInstrumentsConnection.incoming(message) else {
++            Issue.record("expected an object pushed on a channel")
++            return
++        }
++        #expect(channel == 3)
++        #expect(DeviceMetricsState.number((value as? [AnyHashable: Any])?["Device Utilization %"]) == 38)
++    }
++
++    @Test("a reply keeps its channel, a device's own message has it negated")
++    func channels() {
++        let reply = DTXWire.Message(identifier: 5, conversation: 1, channel: 4, expectsReply: false,
++                                    type: DTXWire.MessageType.ok, auxiliary: Data(), payload: Data())
++        guard case .reply(5, 4, nil, nil) = DeviceInstrumentsConnection.incoming(reply) else {
++            Issue.record("expected an empty reply on channel 4")
++            return
++        }
++        let pushed = DTXWire.Message(identifier: 1, conversation: 0, channel: -1, expectsReply: false,
++                                     type: DTXWire.MessageType.data, auxiliary: Data(),
++                                     payload: (try? DTXArchive.archive(["k": 0] as NSDictionary)) ?? Data())
++        guard case .object(1, _) = DeviceInstrumentsConnection.incoming(pushed) else {
++            Issue.record("expected an object on channel 1")
++            return
++        }
++    }
++
++    @Test("a compressed message is refused: compression is never offered")
++    func compressed() {
++        var bytes = DTXWire.encode(identifier: 1, conversation: 0, channel: 1, type: DTXWire.MessageType.object,
++                                   auxiliary: Data(), payload: Data([1, 2, 3]))
++        bytes[DTXWire.headerSize + 1] = 0x70
++        #expect(throws: DeviceServiceError.self) { try DTXWire.read(from: reader(bytes)) }
++    }
++
++    @Test("a tap message unwraps to its property list; an unknown class reads as nothing in its place")
++    func tapMessages() throws {
++        let archiver = NSKeyedArchiver(requiringSecureCoding: false)
++        archiver.setClassName("DTSysmonTapMessage", for: FakeTapMessage.self)
++        archiver.setClassName("DTSomethingNew", for: FakeUnknown.self)
++        archiver.encode([FakeTapMessage(plist: ["Type": 41, "CPUCount": 6] as NSDictionary), FakeUnknown(), "x"] as NSArray,
++                        forKey: NSKeyedArchiveRootObjectKey)
++        archiver.finishEncoding()
++        let value = DTXArchive.unarchive(archiver.encodedData) as? [Any]
++        #expect(value?.count == 3)
++        #expect(DeviceMetricsState.integer((value?[0] as? [AnyHashable: Any])?["CPUCount"]) == 6)
++        #expect(value?[1] is NSNull)
++        #expect(value?[2] as? String == "x")
++    }
++}
++
++@Suite("device-metrics: a sample from the hub's reports")
++struct DeviceMetricsStateTests {
++    private let start = Date(timeIntervalSince1970: 1_800_000_000)
++
++    private func process(_ pid: Int, _ name: String, _ cpu: Any, _ memory: Int, _ power: Any) -> [Any] {
++        [pid, name, cpu, memory, power]
++    }
++
++    @Test("sysmontap rows: the device's load, its processes by the attributes it names, the first row skipped")
++    func sysmontap() {
++        var state = DeviceMetricsState()
++        state.receiveSysmon([
++            ["Type": 43, "CPUCount": 6, "SystemCPUUsage": ["CPU_TotalLoad": 0.0],
++             "ProcessesAttributes": ["pid", "name", "cpuUsage", "physFootprint", "powerScore"]] as [AnyHashable: Any],
++            ["Type": 5, "Processes": [
++                37: process(37, "SpringBoard", 1.8, 182_258_200, 2.8),
++                1041: process(1041, "DTServiceHub", 2.9, 3_376_464, 6.7),
++                76: process(76, "backboardd", NSNull(), 337_004_624, NSNull()),
++            ] as [AnyHashable: Any]] as [AnyHashable: Any],
++        ], at: start)
++        #expect(state.cores == 6)
++        #expect(state.cpuLoad == nil)
++        state.receiveSysmon([["Type": 41, "SystemCPUUsage": ["CPU_TotalLoad": 53.19]] as [AnyHashable: Any]], at: start)
++        #expect(state.cpuLoad?.value == 53.19)
++        let backboard = state.processes?.rows.first { $0.pid == 76 }
++        #expect(backboard == .init(pid: 76, name: "backboardd", cpu: nil, memory: 337_004_624, power: nil))
++    }
++
++    @Test("a sample: the app apart, the busiest others, the energy impact of the app's own process")
++    func sample() throws {
++        var state = DeviceMetricsState()
++        state.bundleId = "com.example.app"
++        state.appPid = 37
++        state.receiveSysmon([
++            ["Type": 41, "CPUCount": 6, "SystemCPUUsage": ["CPU_TotalLoad": 40.04]] as [AnyHashable: Any],
++            ["Type": 5, "Processes": [
++                37: process(37, "Example", 30.0, 1000, 12.0),
++                1041: process(1041, "DTServiceHub", 2.9, 10, 6.7),
++                1044: process(1044, "sysmond", 2.6, 10, 5.6),
++                213: process(213, "idle", 0.0, 10, 0.0),
++            ] as [AnyHashable: Any]] as [AnyHashable: Any],
++        ], at: start)
++        state.receiveGraphics(["Device Utilization %": 38, "Renderer Utilization %": 37, "Tiler Utilization %": 10,
++                               "CoreAnimationFramesPerSecond": 59] as [AnyHashable: Any], at: start)
++        state.receiveEnergy([37: ["kIDEGaugeSecondsSinceInitialQueryKey": 0, "energy.cost": 251.0]] as [AnyHashable: Any],
++                            pid: 37, at: start)
++        #expect(state.energy == nil)
++        state.receiveEnergy([37: ["kIDEGaugeSecondsSinceInitialQueryKey": 1, "energy.cost": 24.789, "energy.cpu.cost": 23.05,
++                                  "energy.gpu.cost": 1.739, "energy.thermalstate.cost": 0]] as [AnyHashable: Any],
++                            pid: 37, at: start)
++
++        let sample = try #require(state.sample(at: start.addingTimeInterval(1), top: 1))
++        #expect(sample["event"] as? String == "sample")
++        let cpu = try #require(sample["cpu"] as? [String: Any])
++        #expect(cpu["load"] as? Double == 40.0 && cpu["cores"] as? Int == 6)
++        #expect(sample["fps"] as? Double == 59)
++        let processes = try #require(sample["processes"] as? [[String: Any]])
++        #expect(processes.map { $0["name"] as? String } == ["DTServiceHub"])
++        let app = try #require(sample["app"] as? [String: Any])
++        #expect(app["pid"] as? Int == 37 && app["cpu"] as? Double == 30 && app["name"] as? String == "Example")
++        let energy = try #require(app["energy"] as? [String: Any])
++        #expect(energy["total"] as? Double == 24.79 && energy["gpu"] as? Double == 1.74 && energy["thermalState"] as? Int == 0)
++    }
++
++    @Test("a source that went quiet is left out; with nothing fresh there is no sample")
++    func stale() {
++        var state = DeviceMetricsState()
++        state.receiveGraphics(["Device Utilization %": 5, "CoreAnimationFramesPerSecond": 0] as [AnyHashable: Any], at: start)
++        #expect(state.sample(at: start.addingTimeInterval(2), top: 8)?["gpu"] != nil)
++        #expect(state.sample(at: start.addingTimeInterval(10), top: 8) == nil)
++    }
++
++    @Test("standard input: the app to follow, or none")
++    func input() {
++        #expect(DeviceMetricsInput.parse("app com.example.app") == .some("com.example.app"))
++        #expect(DeviceMetricsInput.parse("app") == .some(nil))
++        #expect(DeviceMetricsInput.parse("apps") == nil)
++        #expect(DeviceMetricsInput.parse("app a b") == nil)
++    }
++}
++
++@objc(AXeTestsFakeTapMessage) private final class FakeTapMessage: NSObject, NSCoding {
++    let plist: NSDictionary
++    init(plist: NSDictionary) { self.plist = plist }
++    init?(coder: NSCoder) { return nil }
++    func encode(with coder: NSCoder) { coder.encode(plist, forKey: "DTTapMessagePlist") }
++}
++
++@objc(AXeTestsFakeUnknown) private final class FakeUnknown: NSObject, NSCoding {
++    override init() {}
++    init?(coder: NSCoder) { return nil }
++    func encode(with coder: NSCoder) { coder.encode(1, forKey: "field") }
++}

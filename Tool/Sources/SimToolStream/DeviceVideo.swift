@@ -216,6 +216,10 @@ enum DeviceFrames {
 /// A still screen sends nothing: the last picture is offered again every
 /// 200 ms, marked unchanged, as `FrameCapture` does — a viewer that joins
 /// gets a keyframe of it.
+///
+/// Paused (`setPaused`), the device stops sending its screen — it no longer
+/// captures and encodes it, which costs it a good part of a core — while the
+/// viewers keep the last picture, offered again as on a still screen.
 public final class DeviceVideoCapture: @unchecked Sendable {
     public enum Source: String, Sendable {
         /// The device's native H.264.
@@ -231,6 +235,9 @@ public final class DeviceVideoCapture: @unchecked Sendable {
     private var process: Process?
     private var generation = 0
     private var stopping = false
+    private var paused = false
+    /// The stream a pause ended, while the device lets it go: a new one waits for it.
+    private var releasing: Process?
     private var rotation = 0
     /// The panel in pixels, as the device reports it: a native picture is
     /// coded in whole macroblocks without saying so — an iPhone Air's
@@ -248,10 +255,61 @@ public final class DeviceVideoCapture: @unchecked Sendable {
     private(set) public var capturedWidth = 0
     private(set) public var capturedHeight = 0
 
-    public init() {}
+    private let locateAxe: @Sendable () async throws -> URL
+
+    public init(locateAxe: @escaping @Sendable () async throws -> URL = { try await AxeClient.url() }) {
+        self.locateAxe = locateAxe
+    }
 
     /// The picture's source now.
     public var currentSource: Source { lock.withLock { source } }
+
+    /// Whether the device's stream is paused: the viewers keep the last picture.
+    public var isPaused: Bool { lock.withLock { paused } }
+
+    /// Pauses the device's stream, or starts it again; answers whether that changed anything.
+    @discardableResult
+    public func setPaused(_ pause: Bool) -> Bool {
+        let (changed, running) = lock.withLock { () -> (Bool, Process?) in
+            guard !stopping, paused != pause else { return (false, nil) }
+            paused = pause
+            guard pause else { return (true, nil) }
+            // The stream's reader and its restart belong to a generation that is over now.
+            generation += 1
+            failures = 0
+            let running = process
+            releasing = running
+            process = nil
+            return (true, running)
+        }
+        guard changed else { return false }
+        if pause {
+            if let running, running.isRunning {
+                running.interrupt()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 25) { if running.isRunning { running.terminate() } }
+            }
+            say("the device's picture is paused: the device does not send its screen")
+            return true
+        }
+        // AXe holds the device's one stream until the device has let it go (up to ~15 s on a phone):
+        // a new one asked for before then fails.
+        DispatchQueue.global().async { [weak self] in
+            guard let self else { return }
+            let deadline = Date().addingTimeInterval(25)
+            while let previous = self.lock.withLock({ self.releasing }), previous.isRunning, Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            let resume = self.lock.withLock { () -> Bool in
+                self.releasing = nil
+                return !self.stopping && !self.paused && self.process == nil
+            }
+            if resume {
+                self.say("the device's picture is on again")
+                self.launch()
+            }
+        }
+        return true
+    }
 
     /// Starts streaming `udid`. `onStatus` hears what changed — the source,
     /// a restart — in words for the server's log.
@@ -266,6 +324,7 @@ public final class DeviceVideoCapture: @unchecked Sendable {
             self.onFrame = onFrame
             self.onStatus = onStatus
             self.stopping = false
+            self.paused = false
             self.source = preferNative ? .native : .screenshots
             self.failures = 0
         }
@@ -344,7 +403,7 @@ public final class DeviceVideoCapture: @unchecked Sendable {
             guard let self else { return }
             let executable: URL
             do {
-                executable = try await AxeClient.url()
+                executable = try await self.locateAxe()
             } catch {
                 self.say("the device's picture needs AXe: \(error.localizedDescription)")
                 return
@@ -376,7 +435,7 @@ public final class DeviceVideoCapture: @unchecked Sendable {
                 self.ended(ended, generation: myGeneration, source: source, said: text)
             }
             let current = self.lock.withLock { () -> Bool in
-                guard !self.stopping, self.generation == myGeneration else { return false }
+                guard !self.stopping, !self.paused, self.generation == myGeneration else { return false }
                 return true
             }
             guard current else { return }
@@ -386,7 +445,19 @@ public final class DeviceVideoCapture: @unchecked Sendable {
                 self.say("could not start axe stream-video: \(error.localizedDescription)")
                 return
             }
-            self.lock.withLock { self.process = process }
+            // Paused while it started: it is not the stream any more.
+            let kept = self.lock.withLock { () -> Bool in
+                guard !self.stopping, !self.paused, self.generation == myGeneration else {
+                    if self.paused { self.releasing = process }
+                    return false
+                }
+                self.process = process
+                return true
+            }
+            guard kept else {
+                process.interrupt()
+                return
+            }
             self.say(source == .native ? "streaming the device's own H.264 through AXe" : "streaming the device's screenshots through AXe")
             let handle = output.fileHandleForReading
             Thread.detachNewThread { [weak self] in
@@ -396,7 +467,7 @@ public final class DeviceVideoCapture: @unchecked Sendable {
     }
 
     private func ended(_ process: Process, generation ended: Int, source: Source, said: String) {
-        let (stopping, current) = lock.withLock { (self.stopping, self.generation == ended) }
+        let (stopping, current) = lock.withLock { (self.stopping || self.paused, self.generation == ended) }
         guard !stopping, current else { return }
         let reason = AxeClient.message(fromStderr: said) ?? "exit \(process.terminationStatus)"
         // A stream that gave pictures and stopped starts again at once; one
@@ -415,7 +486,7 @@ public final class DeviceVideoCapture: @unchecked Sendable {
         lock.withLock { self.source = next }
         say("axe stream-video stopped (\(reason)); \(next == source ? "starting it again" : "switching to AXe's screenshot stream") in \(delay) s")
         DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in
-            guard let self, !self.lock.withLock({ self.stopping }) else { return }
+            guard let self, !self.lock.withLock({ self.stopping || self.paused }) else { return }
             self.launch()
         }
     }

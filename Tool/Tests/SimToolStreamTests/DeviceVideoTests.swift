@@ -186,3 +186,52 @@ final class DeviceVideoTests: XCTestCase {
         return units
     }
 }
+
+// Paused, the device stops sending its screen: AXe's stream ends and is not started again until the
+// picture is on, and then only once the device has let the old one go.
+final class DeviceVideoPauseTests: XCTestCase {
+    func testAPauseEndsTheStreamForGoodAndAResumeStartsItOnceTheOldOneIsGone() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("simtool-video-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let heard = directory.appendingPathComponent("heard")
+        let axe = directory.appendingPathComponent("axe")
+        // A stream that takes a moment to let go once interrupted, as a device does.
+        try """
+        #!/bin/bash
+        echo "start $1" >> '\(heard.path)'
+        trap 'sleep 0.6; echo "released" >> "\(heard.path)"; exit 0' INT
+        while true; do sleep 0.05; done
+        """.write(to: axe, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: axe.path)
+        func lines() -> [String] {
+            ((try? String(contentsOf: heard, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        func waitFor(_ expected: [String], _ what: String) {
+            let deadline = Date().addingTimeInterval(10)
+            while lines() != expected && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            XCTAssertEqual(lines(), expected, what)
+        }
+
+        let capture = DeviceVideoCapture(locateAxe: { axe })
+        defer { capture.stop() }
+        capture.start(deviceUDID: "00008150-000A1B2C3D4E5F60", preferNative: true) { _, _, _ in }
+        waitFor(["start stream-video"], "the stream starts")
+        XCTAssertFalse(capture.isPaused)
+
+        XCTAssertTrue(capture.setPaused(true))
+        XCTAssertFalse(capture.setPaused(true), "pausing a paused picture changes nothing")
+        XCTAssertTrue(capture.isPaused)
+        waitFor(["start stream-video", "released"], "the stream ends")
+        Thread.sleep(forTimeInterval: 2.5)
+        XCTAssertEqual(lines(), ["start stream-video", "released"], "a paused stream is not started again")
+
+        // Resumed at once after another pause: the new stream waits for the old one to let go.
+        XCTAssertTrue(capture.setPaused(false))
+        waitFor(["start stream-video", "released", "start stream-video"], "the stream starts again")
+        XCTAssertTrue(capture.setPaused(true))
+        XCTAssertTrue(capture.setPaused(false))
+        waitFor(["start stream-video", "released", "start stream-video", "released", "start stream-video"],
+                "a resume waits for the stream a pause ended")
+    }
+}

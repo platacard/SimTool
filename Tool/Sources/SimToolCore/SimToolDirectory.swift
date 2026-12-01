@@ -78,6 +78,11 @@ public enum SimToolDirectory {
         directory.appendingPathComponent("test-sessions", isDirectory: true)
     }
 
+    /// `<.simtool>/performance` — a physical device's performance recordings, kept to be compared.
+    public static func performanceDirectory(in directory: URL) -> URL {
+        directory.appendingPathComponent("performance", isDirectory: true)
+    }
+
     /// `<.simtool>/tests` — declarative YAML UI tests for `simtool test run`.
     public static func testsDirectory(in directory: URL) -> URL {
         directory.appendingPathComponent("tests", isDirectory: true)

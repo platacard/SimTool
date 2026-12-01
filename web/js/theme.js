@@ -50,6 +50,7 @@ function renderTheme() {
   // The browser's own chrome takes the toolbar's colour.
   document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.querySelector(".toolbar")).backgroundColor;
   if (typeof restyle3D === "function") restyle3D();
+  if (typeof restylePerformance === "function") restylePerformance();
 }
 
 // A system that changes its appearance moves an unpinned page by itself (CSS);

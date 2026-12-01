@@ -30,6 +30,17 @@ says which one runs.
   read within the last second — one round trip to the device per move held a relayed finger behind.
 - [`0004-device-sockets-without-nagle.patch`](patches/0004-device-sockets-without-nagle.patch) —
   `TCP_NODELAY` on AXe's connections to a device: each HID event is a small frame of its own.
+- [`0005-device-metrics.patch`](patches/0005-device-metrics.patch) — `axe device-metrics`: what a
+  physical device spends, a JSON line a second — the CPU load of the whole device, the GPU's
+  utilization, the frames Core Animation put on the screen, the busiest processes (CPU, memory
+  footprint, power score) and one app's share with Xcode's energy impact by cause — read through the
+  device's Instruments hub (`com.apple.instruments.dtservicehub`) as Xcode's gauges read it: a DTX
+  client of its own that opens channels, invokes selectors with arguments and reads replies and the
+  hub's tap messages. The service directory keeps raw services that do not speak RemoteXPC — the hub
+  is one. sysmontap is asked for five process attributes: asked for all of them, the hub and sysmond
+  took a fifth and a sixth of a core on an iPhone Air; with five, under 3 % each. A device that sends
+  nothing for six seconds (a phone on Wi-Fi that locked and dropped its tunnel) ends the command with
+  `deviceSilent`. SimTool's server keeps one per device while its Performance tab is watched.
 
 They are AXe's to take; once a release of AXe carries one, drop it here.
 

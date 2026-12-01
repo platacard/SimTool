@@ -75,6 +75,7 @@ function forgetServer() {
   resetLogs();
   resetState();
   resetActivity();
+  resetPerformance();
   applyRecordingTopic({});
   ax.tree = null;
   networkLastPayload = "";
@@ -128,6 +129,8 @@ poller.add("ax", AX_CHECK_MS, loadAx, () => (activeTab("ax") || annotateActive()
 poller.add("activity", 500, pollActivity, polling);
 // A recording in progress shows in every viewer; without the stream it is asked for.
 poller.add("recording", 2000, loadRecording, polling);
+// Performance: the device is read only while someone looks — the server stops about 20 s after the last request.
+poller.add("performance", 1000, pollPerformance, () => activeTab("performance") && perfIsLive());
 // The process list, while it is open.
 poller.add("processes", 2000, loadProcesses, () => procs.open);
 

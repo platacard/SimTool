@@ -260,6 +260,8 @@ onConnection(() => showPace(screenState.pace));
 const STREAM_SILENCE_MS = 5000;
 setInterval(() => {
   if (screenState.connection !== "live" || screenState.view3d || document.hidden) return;
+  // A physical device's picture paused while it is measured is quiet on purpose.
+  if (app.dataset.picturePaused === "true") return;
   if (performance.now() - (screenState.dataAt || 0) < STREAM_SILENCE_MS) return;
   setMessage("The video stream went silent — reconnecting", "err");
   restartStream();
