@@ -542,6 +542,9 @@ code { font: var(--fs-11)/1.4 var(--font-mono); }
 .sec { display: flex; align-items: center; gap: 6px; margin: var(--sp-3) 0 var(--sp-1); color: var(--ink2); font-size: var(--fs-11); font-weight: 600; }
 .sec:first-child { margin-top: 2px; }
 pre.code { margin: 0; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-hair); border-radius: var(--r-2); background: var(--g0); font: var(--fs-11)/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A binary body: three lines of its base64, fading out — Copy takes all of it. */
+pre.code-binary { max-height: calc(3 * 1.55em + 2 * var(--sp-2)); overflow: hidden; color: var(--ink3); }
+pre.code-binary.cut { -webkit-mask-image: linear-gradient(to bottom, var(--ink1) 40%, transparent); mask-image: linear-gradient(to bottom, var(--ink1) 40%, transparent); }
 .j-key { color: var(--ink2); } .j-str { color: var(--json-str); } .j-num { color: var(--json-num); } .j-lit { color: var(--json-lit); }
 .callout { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0 0 var(--sp-3); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); }
 .callout .ic { margin-top: 1px; }

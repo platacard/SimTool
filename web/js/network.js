@@ -445,6 +445,7 @@ function renderNetworkDetail() {
       "</div></div>" +
     '<div class="dbody" role="' + (network.split ? "region" : "tabpanel") + '" aria-label="' + (network.split ? "Request and response" : escapeHTML(network.detailTab)) + '">' + body + "</div>");
   countMatches();
+  fadeCutBinaries();
 }
 
 // ---- A stream session's detail ----
@@ -505,6 +506,7 @@ function renderStreamDetail(session) {
       "</div></div>" +
     '<div class="dbody" role="tabpanel" aria-label="' + (network.streamTab === "connection" ? "Connection" : "Messages") + '">' + body + "</div>");
   countMatches();
+  fadeCutBinaries();
 }
 
 function streamMessagesHTML(session, needle, field) {
@@ -646,6 +648,10 @@ function kvTableHTML(pairs, needle) {
   return '<table class="hdr" translate="no"><tbody>' + rows.map(([key, value]) => "<tr><th>" + markHTML(key, needle) + "</th><td>" + markHTML(value, needle) + "</td></tr>").join("") + "</tbody></table>";
 }
 
+// How much of a binary body's base64 goes on the page: more than its few
+// lines show.
+const BINARY_GLIMPSE = 1024;
+
 // A body as a tree or as text, with what it is and how much of it the logger
 // kept; bytes that are not text as the base64 the logger wrote them in.
 function bodyHTML(event, side, text, byteCount, contentType, needle, encoding) {
@@ -653,10 +659,12 @@ function bodyHTML(event, side, text, byteCount, contentType, needle, encoding) {
   if (encoding === "base64") {
     const meta = ["Binary, as base64", byteCount != null ? formatBytes(byteCount) : "", byteCount != null && byteCount > Math.floor(text.length * 3 / 4) ? "preview — cut off by the app's logger" : ""].filter(Boolean).join(" · ");
     const picture = imageTypeOfBase64(text);
+    // Base64 tells a person nothing: a glimpse of it, faded out; Copy takes all of it.
+    const glimpse = text.length > BINARY_GLIMPSE ? text.slice(0, BINARY_GLIMPSE) : text;
     return '<div class="body-bar"><span class="body-meta">' + escapeHTML(meta) + '</span><span class="body-actions">' +
       (picture ? pictureButtonHTML('data-act="view-image" data-side="' + side + '"', "Show the " + imageFormatName(picture) + " picture") : "") +
       '<button class="btn btn-sm" type="button" data-act="copy-body" data-side="' + side + '">' + icon("copy", "ic-sm") + "Copy</button></span></div>" +
-      '<div class="body-view" data-side="' + side + '"><pre class="code" translate="no">' + markHTML(text, needle) + "</pre></div>";
+      '<div class="body-view" data-side="' + side + '"><pre class="code code-binary" translate="no">' + markHTML(glimpse, needle) + "</pre></div>";
   }
   const parsed = parseBodyTree(text);
   const format = { json: "JSON", proto: "Protobuf text", text: contentType ? contentType.split(";")[0] : "Text" }[parsed.format] || "Text";
@@ -713,6 +721,11 @@ function treeNodeHTML(node, path, depth, context) {
 
 // The search's marks in the pane, and which one ↑ ↓ are at.
 let networkMatchIndex = -1;
+// A binary body's glimpse fades out only where its lines are cut off.
+function fadeCutBinaries() {
+  for (const pre of networkView.detail.querySelectorAll("pre.code-binary")) pre.classList.toggle("cut", pre.scrollHeight > pre.clientHeight + 1);
+}
+
 function countMatches() {
   const count = networkView.detail.querySelector("[data-match-count]");
   if (!count) return;
