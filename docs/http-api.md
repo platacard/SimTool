@@ -47,6 +47,7 @@ GET /api/v1/mocks/ack
 GET /api/v1/proxy
 POST /api/v1/proxy/reset
 POST /api/v1/proxy/launch
+POST /api/v1/proxy/protobuf/refresh
 GET /api/v1/activity?since=<revision>&limit=200
 POST /api/v1/activity
 GET /api/v1/tests/<session-id>/evidence/<file>
@@ -560,3 +561,22 @@ proxy mode — `{"intercepting": true, "environment": {"SIMTOOL_PROXY_URL": …,
 interception authority; `intercepting: false` and no variables otherwise.
 Telling the server of the launch afterwards (`POST /api/v1/app/launched`, with
 those variables and the pid) lets it attribute the app's calls to its launch.
+
+`POST /api/v1/proxy/protobuf/refresh` builds the project's protobuf schemas
+again with `network.protobuf.generate`, whatever the cache key says, and
+answers their state: `{state, key, reason, messages, methods, warnings}` —
+`ready`, `stale` (an earlier set in use, the last build failed), `building`,
+`failed` (none: messages show as numbered fields). `GET /api/v1/proxy` carries
+the same as `schemas`.
+
+In proxy mode `POST /api/v1/mocks` checks a rule as it arrives: a gRPC rule
+with a JSON `body` (or `matchBody`) needs the schemas, and the body is written
+into the response type of every method its `method` glob matches — 400 with
+the method and the path to the bad field when it does not fit. The answer
+carries `warnings` (a `host` the proxy does not decrypt). `GET /api/v1/mocks`
+carries `hits`, how many times each rule answered; an app's own poller (a
+request with `since` or `loggerVersion`) is not given the rules only the proxy
+can give (`passthrough`, `reset`, `bodyBase64`, an HTTP status or headers). The
+rule model's proxy-only fields: `match.host`, `match.protocol`,
+`match.httpMethod`, `response.bodyBase64`, `response.httpStatus`,
+`response.headers`, `response.passthrough`, `response.reset`.

@@ -64,9 +64,15 @@ server:                             # optional viewer settings
 # idleTimeout: 30m                  # optional: shut the simulator down after this long unused (default 15m; off)
 # network:                          # optional: SimTool's proxy decrypts and logs these hosts (docs/proxy.md)
 #   intercept: [api.example.com, "*.example.net"]
+#   protobuf:                       # the project's schemas, to read and mock gRPC bodies
+#     generate: "buf build --as-file-descriptor-set -o {output}"   # writes a FileDescriptorSet
+#     cacheKey: "git rev-parse HEAD"  # same output, same set: no rebuild
+#     descriptorSets: [build/contract.binpb]                          # or ready-made sets
 #   redact:
 #     keys: [x-session]             # more header/body keys to hide
 #     bodies: true                  # hide secret-looking members of bodies too
+#     sensitiveOptions: [pkg.sensitive.field]  # option marks on fields, messages, methods
+#     requireSchema: false          # true: no gRPC bodies at all without schemas
 #   previewBytes: 16384             # how much of a rendered body a call keeps
 deeplinks:
   - name: Details

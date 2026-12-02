@@ -424,7 +424,9 @@ public final class TestRunExecutor: @unchecked Sendable {
         // 6 — wait until the app confirms it holds the rules. Without this the
         // first call of the run can still reach the real backend, and the test
         // would be measuring something nobody declared.
-        if let mockGeneration {
+        // In proxy mode the rules hold from the moment they were posted: the
+        // proxy reads them at each request, and there is no app to wait for.
+        if let mockGeneration, !proxyMode {
             if let reason = await waitForMocks(generation: mockGeneration) {
                 return await finish(
                     verdict: .infra,
@@ -537,7 +539,11 @@ public final class TestRunExecutor: @unchecked Sendable {
         // at all, so they are gathered before the verdict.
         let evidence = await collectEvidence(test: test, app: app, declaredMocks: declaredMocks)
         var infraReason: String?
-        if let unfired = evidence.mocks.first(where: { $0.strict && $0.hits == 0 }) {
+        if proxyMode, !declaredMocks.isEmpty, let app, await !wentThroughProxy(app) {
+            infraReason = "The app never connected through SimTool's proxy, so the test's mocks could not answer it. It routes its connections with `SimToolProxy.routeConnections()` at its start (SimToolNetworkLogger 1.3 or later); or run the server with --no-intercept."
+        } else if proxyMode, let unfired = evidence.mocks.first(where: { $0.strict && $0.hits == 0 }) {
+            infraReason = "Strict mock `\(unfired.method)` never answered a call in SimTool's proxy. Check the method path against the Network tab — and whether the app answers that call itself (mocks of its own, a cache, a call it blocks): such a call never reaches the network and shows only in the app's OSLog."
+        } else if let unfired = evidence.mocks.first(where: { $0.strict && $0.hits == 0 }) {
             infraReason = evidence.sawNetworkEvents
                 ? "Strict mock `\(unfired.method)` never intercepted a call. Check the method path against `simtool network events --protocol grpc`, and that a `body:` decodes into the method's response type — a body the app cannot decode is ignored and the real backend answers."
                 : "Strict mock `\(unfired.method)` never fired and the app reported no network events at all. Launch with the network logger armed (`SIMTOOL_NETWORK_LOGGER=1`, `SIMTOOL_SERVER_URL=…`) and make sure the build links SimToolNetworkLogger."
@@ -743,6 +749,16 @@ public final class TestRunExecutor: @unchecked Sendable {
         } catch {
             return "error: \(message(of: error))"
         }
+    }
+
+    /// Whether the launched app connected through SimTool's proxy at all.
+    private func wentThroughProxy(_ app: String) async -> Bool {
+        struct Status: Decodable {
+            struct Launch: Decodable { var bundleId: String; var connections: Int }
+            var launches: [Launch]
+        }
+        guard let status = try? await client.proxyStatus(as: Status.self) else { return true }
+        return status.launches.last { $0.bundleId == app }.map { $0.connections > 0 } ?? false
     }
 
     /// Polls until an app confirms it applied `generation`. Returns nil on

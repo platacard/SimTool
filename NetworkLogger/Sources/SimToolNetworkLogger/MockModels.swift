@@ -13,19 +13,49 @@ public struct MockResponse: Codable, Equatable, Sendable {
     public var grpcStatus: String?
     public var message: String?
     public var trailers: [String: String]?
+    /// The message (gRPC) or the body (HTTP) as bytes, base64: what answers
+    /// without schemas (SimTool's proxy only).
+    public var bodyBase64: String?
+    /// An HTTP answer's status (SimTool's proxy only); 200 when left out.
+    public var httpStatus: Int?
+    /// An HTTP answer's headers, or a gRPC answer's response metadata
+    /// (SimTool's proxy only).
+    public var headers: [String: String]?
+    /// The backend's own answer, held back `delayMs`, instead of one of the
+    /// rule's (SimTool's proxy only).
+    public var passthrough: Bool?
+    /// The request cut off as a failing network would — the stream reset —
+    /// instead of an answer (SimTool's proxy only).
+    public var reset: Bool?
 
     public init(
         kind: MockResponseKind,
         bodyJSON: String? = nil,
         grpcStatus: String? = nil,
         message: String? = nil,
-        trailers: [String: String]? = nil
+        trailers: [String: String]? = nil,
+        bodyBase64: String? = nil,
+        httpStatus: Int? = nil,
+        headers: [String: String]? = nil,
+        passthrough: Bool? = nil,
+        reset: Bool? = nil
     ) {
         self.kind = kind
         self.bodyJSON = bodyJSON
         self.grpcStatus = grpcStatus
         self.message = message
         self.trailers = trailers
+        self.bodyBase64 = bodyBase64
+        self.httpStatus = httpStatus
+        self.headers = headers
+        self.passthrough = passthrough
+        self.reset = reset
+    }
+
+    /// Whether only SimTool's proxy can give this answer: an app's own mock
+    /// engine (`MockStore`) knows `success` with a JSON body and `error`.
+    public var needsProxy: Bool {
+        passthrough == true || reset == true || bodyBase64 != nil || httpStatus != nil || headers != nil
     }
 }
 
@@ -40,19 +70,39 @@ public struct MockMatch: Codable, Equatable, Sendable {
     public var skip: Int
     /// Maximum number of times the rule fires after `skip`; `nil` means unlimited.
     public var times: Int?
+    /// The host the request goes to (`:authority`, `Host`), `*` globbing;
+    /// any host SimTool's proxy decrypts when left out (SimTool's proxy only).
+    public var host: String?
+    /// `grpc` or `http` (SimTool's proxy only). Left out: `http` when the
+    /// answer has an HTTP status or headers or the match an HTTP method,
+    /// else `grpc`.
+    public var networkProtocol: String?
+    /// An HTTP request's method, `GET`, `POST`… (SimTool's proxy only).
+    public var httpMethod: String?
 
     public init(
         method: String,
         headerMatch: [String: String]? = nil,
         bodyMatch: NetworkLoggerJSONValue? = nil,
         skip: Int = 0,
-        times: Int? = nil
+        times: Int? = nil,
+        host: String? = nil,
+        networkProtocol: String? = nil,
+        httpMethod: String? = nil
     ) {
         self.method = method
         self.headerMatch = headerMatch
         self.bodyMatch = bodyMatch
         self.skip = skip
         self.times = times
+        self.host = host
+        self.networkProtocol = networkProtocol
+        self.httpMethod = httpMethod
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case method, headerMatch, bodyMatch, skip, times, host, httpMethod
+        case networkProtocol = "protocol"
     }
 }
 
@@ -118,20 +168,26 @@ public struct MockRuleListPayload: Codable, Equatable, Sendable {
     public var rules: [MockRule]
     /// True when the caller's `since` already equals `generation`; `rules` is then empty.
     public var unchanged: Bool
+    /// How many times each rule answered in SimTool's proxy, by rule id.
+    public var hits: [String: Int]?
 
-    public init(generation: Int, rules: [MockRule], unchanged: Bool = false) {
+    public init(generation: Int, rules: [MockRule], unchanged: Bool = false, hits: [String: Int]? = nil) {
         self.generation = generation
         self.rules = rules
         self.unchanged = unchanged
+        self.hits = hits
     }
 }
 
 public struct MockRuleCreateResponse: Codable, Equatable, Sendable {
     public var id: String
     public var generation: Int
+    /// What the rule should know — a host SimTool's proxy does not decrypt.
+    public var warnings: [String]?
 
-    public init(id: String, generation: Int) {
+    public init(id: String, generation: Int, warnings: [String]? = nil) {
         self.id = id
         self.generation = generation
+        self.warnings = warnings
     }
 }

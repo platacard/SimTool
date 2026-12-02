@@ -254,6 +254,12 @@ public struct SimToolClient: Sendable {
         try await getJSON(type, path: "proxy")
     }
 
+    /// Builds the project's protobuf schemas again, whatever their key says,
+    /// and answers how they are, read as `type`.
+    public func refreshProxySchemas<T: Decodable>(as type: T.Type) async throws -> T {
+        try await sendJSON(type, path: "proxy/protobuf/refresh", payload: [String: String](), method: "POST")
+    }
+
     /// Puts a host the proxy gave up on back on decryption; nil: every one.
     /// Answers the hosts reset.
     public func resetProxy(host: String?) async throws -> [String] {

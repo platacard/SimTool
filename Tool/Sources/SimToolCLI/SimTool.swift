@@ -264,6 +264,7 @@ struct Doctor: AsyncParsableCommand {
             checks.append(Self.physicalDevicesCheck(try? await PhysicalDevices.listDevices()))
         }
         checks.append(Self.networkLoggerCheck(await networkLoggerReport()))
+        if let proxy = await proxyCheck() { checks.append(contentsOf: proxy) }
         if common.json {
             try printJSON(["checks": checks])
         } else {
@@ -331,6 +332,40 @@ struct Doctor: AsyncParsableCommand {
         }
         let linked = report.version.map { "SimToolNetworkLogger \($0)" } ?? "A SimToolNetworkLogger that reports no version"
         return ToolCheck(name: name, available: true, detail: "\(linked), the CLI is \(cli).", status: "matches")
+    }
+
+    /// SimTool's proxy of the server serving this project, when it is in
+    /// proxy mode: what it decrypts and how its protobuf schemas are.
+    private func proxyCheck() async -> [ToolCheck]? {
+        let projectRoot = (try? ProjectConfigLoader.loadIfPresent())?.projectRoot
+        let sessions = (try? SessionStore.shared.list()) ?? []
+        guard let mine = TestCommand.ServerOptions.reusableSession(from: sessions, projectRoot: projectRoot),
+              let url = URL(string: mine.api),
+              let status = try? await SimToolClient(baseURL: url).proxyStatus(as: ProxyStatusPayload.self),
+              status.intercepting else { return nil }
+        return Self.proxyChecks(status)
+    }
+
+    static func proxyChecks(_ status: ProxyStatusPayload) -> [ToolCheck] {
+        let degraded = status.hosts.filter { $0.mode == .degraded }
+        var checks = [ToolCheck(
+            name: "proxy",
+            available: degraded.isEmpty && status.warnings.allSatisfy { !$0.contains("did not connect") },
+            detail: "Decrypting \(status.intercept.joined(separator: ", "))" + (status.warnings.isEmpty ? "." : ": " + status.warnings.joined(separator: "; ")),
+            status: degraded.isEmpty ? "intercepting" : "\(degraded.count) degraded"
+        )]
+        if let schemas = status.schemas {
+            let ok = schemas.state == "ready"
+            let detail: String
+            switch schemas.state {
+            case "ready": detail = "\(schemas.messages) messages, \(schemas.methods) methods\(schemas.key.map { " (\($0))" } ?? "")" + (schemas.warnings.isEmpty ? "." : ": " + schemas.warnings.joined(separator: "; "))
+            case "building": detail = "Building — messages show as numbered fields until it is done."
+            case "stale": detail = "In use: the set from \(schemas.key ?? "an earlier build"); the new build failed: \(schemas.reason ?? "")"
+            default: detail = "None: \(schemas.reason ?? "no set") — messages show as numbered fields, mocks of gRPC bodies are refused."
+            }
+            checks.append(ToolCheck(name: "protobuf schemas", available: ok, detail: detail, status: schemas.state))
+        }
+        return checks
     }
 
     private func networkLoggerReport() async -> LoggerSource {
@@ -1009,6 +1044,14 @@ struct Mock: AsyncParsableCommand {
         @Option(help: "Artificial delay before responding, milliseconds.") var delay: Int = 0
         @Option(help: "Skip the first N matches before firing.") var skip: Int = 0
         @Option(help: "Fire at most M times after skip.") var times: Int?
+        @Option(name: .customLong("match-host"), help: "SimTool's proxy: the host to match, * globbing (any decrypted host by default).") var matchHost: String?
+        @Option(name: .customLong("protocol"), help: "SimTool's proxy: grpc or http (http when --status or --http-method is given, else grpc).") var networkProtocol: String?
+        @Option(name: .customLong("http-method"), help: "SimTool's proxy: the HTTP method to match, GET, POST…") var httpMethod: String?
+        @Option(help: "SimTool's proxy: the HTTP status to answer with.") var status: Int?
+        @Option(name: .customLong("header"), help: "SimTool's proxy: a response header (HTTP) or response metadata (gRPC), key=value (repeatable).") var header: [String] = []
+        @Option(name: .customLong("body-base64"), help: "SimTool's proxy: the gRPC message or HTTP body as bytes, base64 — no schemas needed.") var bodyBase64: String?
+        @Flag(help: "SimTool's proxy: the backend's own answer, held back --delay milliseconds.") var passthrough = false
+        @Flag(help: "SimTool's proxy: cut the request off, as a failing network would.") var reset = false
         @OptionGroup var server: ServerOptions
         @OptionGroup var common: CommonJSON
 
@@ -1020,21 +1063,37 @@ struct Mock: AsyncParsableCommand {
                 headerMatch[parts[0]] = parts[1]
             }
             let bodyMatch = try matchBody.map { try NetworkLoggerJSON.decoder.decode(NetworkLoggerJSONValue.self, from: Data($0.utf8)) }
-            let response: MockResponse
+            var response: MockResponse
+            let answers = [body != nil, error != nil, bodyBase64 != nil, passthrough, reset].filter { $0 }.count
             switch (body, error) {
-            case let (body?, nil):
+            case let (body?, nil) where answers == 1:
                 response = MockResponse(kind: .success, bodyJSON: body)
-            case let (nil, error?):
+            case let (nil, error?) where answers == 1:
                 guard Mock.Set.knownGRPCStatuses.contains(error) else {
                     let known = Mock.Set.knownGRPCStatuses.sorted().joined(separator: ", ")
                     throw SimToolError("Unknown gRPC status '\(error)'. Expected one of: \(known)")
                 }
                 response = MockResponse(kind: .error, grpcStatus: error, message: message)
+            case (nil, nil) where answers == 1 || (answers == 0 && status != nil):
+                if let bodyBase64, Data(base64Encoded: bodyBase64) == nil { throw SimToolError("--body-base64 is not base64.") }
+                response = MockResponse(kind: .success, bodyBase64: bodyBase64, passthrough: passthrough ? true : nil, reset: reset ? true : nil)
             default:
-                throw SimToolError("Provide exactly one of --body or --error.")
+                throw SimToolError("Provide exactly one of --body, --error, --body-base64, --passthrough or --reset.")
+            }
+            response.httpStatus = status
+            var headers: [String: String] = [:]
+            for pair in header {
+                let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+                guard parts.count == 2 else { throw SimToolError("Invalid --header '\(pair)'; expected key=value.") }
+                headers[parts[0]] = parts[1]
+            }
+            response.headers = headers.isEmpty ? nil : headers
+            if let networkProtocol, !["grpc", "http"].contains(networkProtocol.lowercased()) {
+                throw SimToolError("--protocol is grpc or http.")
             }
             return MockRuleDraft(
-                match: MockMatch(method: method, headerMatch: headerMatch.isEmpty ? nil : headerMatch, bodyMatch: bodyMatch, skip: skip, times: times),
+                match: MockMatch(method: method, headerMatch: headerMatch.isEmpty ? nil : headerMatch, bodyMatch: bodyMatch, skip: skip, times: times,
+                                 host: matchHost, networkProtocol: networkProtocol?.lowercased(), httpMethod: httpMethod?.uppercased()),
                 response: response,
                 delayMs: delay
             )
@@ -1043,7 +1102,10 @@ struct Mock: AsyncParsableCommand {
         func run() async throws {
             let client = SimToolClient(baseURL: try server.baseURL())
             let created = try await client.setMock(try makeDraft())
-            if common.json { try printJSON(created) } else { makeNoora().info("Added mock \(created.id) (generation \(created.generation)).") }
+            if common.json { try printJSON(created) } else {
+                makeNoora().info("Added mock \(created.id) (generation \(created.generation)).")
+                for warning in created.warnings ?? [] { makeNoora().warning("\(warning)") }
+            }
         }
     }
 
@@ -1058,11 +1120,12 @@ struct Mock: AsyncParsableCommand {
             else if payload.rules.isEmpty { makeNoora().info("No mock rules configured.") }
             else {
                 makeNoora().table(
-                    headers: ["ID", "Method", "Kind", "Status/Body", "Delay"],
+                    headers: ["ID", "Method", "Kind", "Status/Body", "Delay", "Hits"],
                     rows: payload.rules.map { rule in
-                        [rule.id, rule.match.method, rule.response.kind.rawValue,
-                         rule.response.kind == .error ? (rule.response.grpcStatus ?? "") : (rule.response.bodyJSON ?? ""),
-                         "\(rule.delayMs)ms"]
+                        let response = rule.response
+                        let kind = response.reset == true ? "reset" : response.passthrough == true ? "passthrough" : response.kind.rawValue
+                        let answer = response.kind == .error ? (response.grpcStatus ?? "") : (response.bodyJSON ?? response.bodyBase64.map { "base64:" + $0 } ?? response.httpStatus.map(String.init) ?? "")
+                        return [rule.id, (rule.match.host.map { $0 + " " } ?? "") + rule.match.method, kind, answer, "\(rule.delayMs)ms", payload.hits?[rule.id].map(String.init) ?? "—"]
                     }
                 )
             }

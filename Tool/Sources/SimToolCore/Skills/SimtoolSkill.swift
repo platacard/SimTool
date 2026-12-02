@@ -505,6 +505,17 @@ extension AgentSkill {
           cases, or mirror a real response's shape.
         - **Unary only** — streaming RPCs and plain HTTP are not mocked yet.
         - Needs an app linked against a SimTool version that exposes the mock store.
+        - **In proxy mode** (the project's `.simtool/config.yml` names its hosts in
+          `network.intercept`; `simtool proxy` says whether it is on) SimTool's proxy
+          answers instead, and the rules differ: a rule holds from the moment it is
+          posted (no polling); a `--body` is checked against the project's protobuf
+          schemas as it is posted and **refused with the path to the bad field** — a
+          glob that matches several methods must fit each, so narrow `--method` when it
+          matches other versions of a service; HTTP calls are mocked too
+          (`--status`, `--header`, `--match-host`, `--http-method`); `--body-base64`
+          answers without schemas; `--passthrough --delay N` holds the real answer
+          back; `--reset` cuts the request off. A call the app answers itself (its own
+          debug mocks, a cache) never reaches the proxy, so no rule fires for it.
         - Mocked calls carry a **Mock** tag in the viewer's Network tab, and **Copy as
           YAML mock** on any call gives a `mocks:` entry that answers it the same way.
         - **For a test, declare the rules in the test's `mocks:` block instead.** Rules

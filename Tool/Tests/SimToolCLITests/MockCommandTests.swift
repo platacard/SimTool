@@ -22,6 +22,22 @@ final class MockCommandTests: XCTestCase {
         XCTAssertEqual(draft.response.message, "down")
     }
 
+    // SimTool's proxy: hosts, HTTP answers, bytes, a held-back or cut-off answer.
+    func testSetBuildsProxyDrafts() throws {
+        let http = try Mock.Set.parse(["--method", "/v1/profile", "--match-host", "api.example.com", "--status", "503", "--header", "Retry-After=5", "--body", "{}", "--server", "http://127.0.0.1:3200"]).makeDraft()
+        XCTAssertEqual(http.match.host, "api.example.com")
+        XCTAssertEqual(http.response.httpStatus, 503)
+        XCTAssertEqual(http.response.headers, ["Retry-After": "5"])
+        let bytes = try Mock.Set.parse(["--method", "*/GetAvatar", "--body-base64", "CgVoZWxsbw==", "--protocol", "grpc"]).makeDraft()
+        XCTAssertEqual(bytes.response.bodyBase64, "CgVoZWxsbw==")
+        XCTAssertEqual(bytes.match.networkProtocol, "grpc")
+        XCTAssertEqual(try Mock.Set.parse(["--method", "*/GetFeed", "--passthrough", "--delay", "3000"]).makeDraft().response.passthrough, true)
+        XCTAssertEqual(try Mock.Set.parse(["--method", "*/GetBalance", "--reset", "--times", "1"]).makeDraft().response.reset, true)
+        XCTAssertEqual(try Mock.Set.parse(["--method", "/v1/x", "--http-method", "post", "--status", "204"]).makeDraft().match.httpMethod, "POST")
+        XCTAssertThrowsError(try Mock.Set.parse(["--method", "*/X", "--passthrough", "--reset"]).makeDraft())
+        XCTAssertThrowsError(try Mock.Set.parse(["--method", "*/X", "--body-base64", "not base64!"]).makeDraft())
+    }
+
     func testSetRejectsMissingBodyAndError() {
         let set = try? Mock.Set.parse(["--method", "/m"])
         XCTAssertThrowsError(try set?.makeDraft())

@@ -115,23 +115,58 @@ public final class ProxyBodies: @unchecked Sendable {
     }
 }
 
-/// The project's protobuf schemas as the proxy uses them. Filled in by the
-/// schema store (stage 2); without it the proxy shows numbered fields.
+/// The project's protobuf schemas as the proxy uses them: a gRPC call's
+/// messages read and written through its method's descriptors.
 public final class ProxySchemas: @unchecked Sendable {
-    let render: (_ path: String, _ isRequest: Bool, _ payload: [UInt8], _ keyRedaction: ((String) -> Bool)?) -> (text: String, type: String)?
-    let sensitive: (_ path: String) -> Bool
+    let pool: DescriptorPool
+    let sensitive: SensitiveOptions?
+    /// The version the set was built for (`network.protobuf.cacheKey`).
+    public let key: String?
 
-    init(
-        render: @escaping (_ path: String, _ isRequest: Bool, _ payload: [UInt8], _ keyRedaction: ((String) -> Bool)?) -> (text: String, type: String)?,
-        sensitive: @escaping (_ path: String) -> Bool
-    ) {
-        self.render = render
+    public init(pool: DescriptorPool, sensitive: SensitiveOptions?, key: String?) {
+        self.pool = pool
         self.sensitive = sensitive
+        self.key = key
     }
 
+    func method(_ path: String) -> MethodDescriptor? {
+        pool.method(path: path)
+    }
+
+    /// A message as proto3 JSON, its sensitive parts hidden: nil when the
+    /// method is unknown or the bytes are not its message.
     func render(path: String, isRequest: Bool, payload: [UInt8], keyRedaction: ((String) -> Bool)?) -> (text: String, type: String)? {
-        render(path, isRequest, payload, keyRedaction)
+        guard let method = method(path) else { return nil }
+        let type = isRequest ? method.inputType : method.outputType
+        let options = ProtoJSON.DecodeOptions(redaction: sensitive, keyRedaction: keyRedaction)
+        guard let value = try? ProtoJSON.decode(Data(payload), messageType: type, pool: pool, options: options) else { return nil }
+        return (value.rendered(pretty: true), type)
     }
 
-    func isSensitive(path: String) -> Bool { sensitive(path) }
+    func isSensitive(path: String) -> Bool {
+        guard let sensitive, let method = method(path) else { return false }
+        return sensitive.isSensitive(method: method)
+    }
+
+    /// Whether the method streams either way; nil when it is unknown.
+    func isStreaming(path: String) -> Bool? {
+        method(path).map { $0.clientStreaming || $0.serverStreaming }
+    }
+
+    /// A request message as JSON, unredacted — what a mock's `matchBody` is
+    /// matched against.
+    func decodeRequest(path: String, payload: [UInt8]) -> ProtoJSONValue? {
+        guard let method = method(path) else { return nil }
+        return try? ProtoJSON.decode(Data(payload), messageType: method.inputType, pool: pool)
+    }
+
+    /// A response message from a mock's JSON body.
+    func encodeResponse(path: String, json: ProtoJSONValue) throws -> Data {
+        guard let method = method(path) else { throw ProtoJSONError("no schema for \(path)") }
+        return try ProtoJSON.encode(json, messageType: method.outputType, pool: pool)
+    }
+
+    func methods(matching glob: String) -> [MethodDescriptor] {
+        pool.methods(matching: glob)
+    }
 }

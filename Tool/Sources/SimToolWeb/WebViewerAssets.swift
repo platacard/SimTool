@@ -4816,22 +4816,42 @@ enum WebViewerAssets {
         // A `mocks:` entry for a YAML test that answers this request the way it was
         // answered now — the fastest way from "this call misbehaved" to a test that stages it.
         function mockYaml(event) {
+          const raw = event.rawMetadata || {};
+          // SimTool's proxy saw the call on the wire: it answers HTTP as well, by
+          // host, path and status, and without schemas with the message's own bytes.
+          const proxy = raw.source === "proxy";
           const target = event.protocol === "grpc"
             ? "*/" + (event.request && event.request.grpcMethod ? event.request.grpcMethod : lastPathSegment(requestPath(event)))
-            : chipPathForEvent(event);
+            : proxy && event.request && event.request.path ? event.request.path : chipPathForEvent(event);
           const lines = ["mocks:", "  - method: " + JSON.stringify(target)];
           const status = networkStatus(event);
-          const body = event.response && event.response.bodyPreview;
+          const response = event.response || {};
+          const body = response.bodyPreview;
+          if (proxy && event.protocol !== "grpc") {
+            if (event.request && event.request.host) lines.push("    host: " + JSON.stringify(event.request.host));
+            if (response.statusCode) lines.push("    status: " + response.statusCode);
+          }
           if (event.protocol === "grpc" && status.severity !== "ok" && status.severity !== "pending") {
-            lines.push("    error: " + grpcCodeName(event.response.grpcStatusCode).toLowerCase());
+            // As a mock rule names it: NOT_FOUND → notFound.
+            lines.push("    error: " + grpcCodeName(response.grpcStatusCode).toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()));
+            if (proxy && response.grpcStatusMessage) lines.push("    message: " + JSON.stringify(response.grpcStatusMessage));
+          } else if (proxy && event.protocol === "grpc" && (!raw.schema || raw.schema === "none") && raw.responseBase64) {
+            lines.push("    bodyBase64: " + JSON.stringify(raw.responseBase64));
+          } else if (proxy && event.protocol !== "grpc" && raw.responseBase64 && !(body && isJSONText(body))) {
+            lines.push("    bodyBase64: " + JSON.stringify(raw.responseBase64));
           } else if (body) {
             let compact = body;
             try { compact = JSON.stringify(JSON.parse(body)); } catch (_) { compact = JSON.stringify(body); }
+            if (compact.indexOf("<redacted>") !== -1) lines.push('    # "<redacted>" stands for a sensitive value the log hides: write the one the test needs');
             lines.push("    body: " + compact);
           } else {
             lines.push("    body: {}");
           }
           return lines.join("\n");
+        }
+
+        function isJSONText(text) {
+          try { JSON.parse(text); return true; } catch (_) { return false; }
         }
 
         // Events pushed by the server joined to the ones held: a known id is replaced

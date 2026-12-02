@@ -68,7 +68,7 @@ final class DescriptorPoolTests: XCTestCase {
     }
 
     func testMethodsByPathAndStreamingFlags() throws {
-        XCTAssertEqual(pool.methodCount, 4)
+        XCTAssertEqual(pool.methodCount, 5)
         let signIn = try XCTUnwrap(pool.method(path: "/simtool.test.v1.Auth/SignIn"))
         XCTAssertEqual(signIn.inputType, "simtool.test.v1.Login")
         XCTAssertEqual(signIn.outputType, "simtool.test.v1.Profile")
@@ -92,7 +92,7 @@ final class DescriptorPoolTests: XCTestCase {
 
     func testGlobMatching() {
         func paths(_ glob: String) -> [String] { pool.methods(matching: glob).map(\.path).sorted() }
-        XCTAssertEqual(paths("/simtool.test.v1.Auth/*").count, 4)
+        XCTAssertEqual(paths("/simtool.test.v1.Auth/*").count, 5)
         XCTAssertEqual(paths("*"), pool.methods(matching: "/*").map(\.path).sorted())
         XCTAssertEqual(paths("*/Watch"), ["/simtool.test.v1.Auth/Watch"])
         XCTAssertEqual(paths("/simtool.test.v1.Auth/S*n"), ["/simtool.test.v1.Auth/SignIn"])

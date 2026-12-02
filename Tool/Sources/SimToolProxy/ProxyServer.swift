@@ -63,8 +63,9 @@ public final class ProxyServer: @unchecked Sendable {
     public var connected: (@Sendable (_ launchLabel: String?, _ host: String) -> Void)?
     /// Told once when a host leaves decryption.
     public var degraded: (@Sendable (_ host: String, _ reason: String) -> Void)?
-    /// Mocks, streams to inject into: what the server adds (`ProxyHooks`).
-    public var hooks = ProxyHooks()
+    /// The mock rules, as the server holds them; nil: every request goes to
+    /// the backend.
+    public var mocks: MockEngine?
 
     public init(configuration: ProxyConfiguration, threads: Int = 2, deliver: @escaping @Sendable ([ProxyRecord]) -> Void) {
         self.configuration = configuration
@@ -145,12 +146,6 @@ public final class ProxyServer: @unchecked Sendable {
         DebugLog.info("proxy", "\(host) is no longer decrypted: \(reason)")
         degraded?(host, reason)
     }
-}
-
-/// The server's part in what the proxy does with a request: mocks and live
-/// streams. Empty: everything goes to the backend.
-public struct ProxyHooks: @unchecked Sendable {
-    public init() {}
 }
 
 /// The certificates the proxy answers apps with, one per host and ALPN, in

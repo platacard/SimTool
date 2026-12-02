@@ -196,7 +196,7 @@ final class H2Exchange: @unchecked Sendable {
     let id = UUID().uuidString
     private(set) var client: Channel?
     private var upstream: Channel?
-    private enum Upstream { case none, opening, open, failed }
+    private enum Upstream { case none, deciding, opening, open, failed, mocked }
     private var upstreamState = Upstream.none
     private var queued: [HTTP2Frame.FramePayload] = []
 
@@ -215,6 +215,9 @@ final class H2Exchange: @unchecked Sendable {
     private var timing: ConnectionTiming?
     private var finished = false
     private var mockRuleId: String?
+    /// The backend's answer is held until then (a `passthrough` mock with a delay).
+    private var holdUntil: NIODeadline?
+    private var held: [HTTP2Frame.FramePayload] = []
 
     // A gRPC stream, logged as it goes.
     private var streaming = false
@@ -250,6 +253,8 @@ final class H2Exchange: @unchecked Sendable {
                 request.append(bytes)
             }
             send(payload)
+            // A rule that matches on the body decides once the body is in.
+            if upstreamState == .deciding, (isGRPC && request.messages > 0) || data.endStream { decideMock() }
         case let .rstStream(code):
             if upstreamState == .open { upstream?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.cancel), promise: nil) }
             upstreamState = .failed
@@ -265,7 +270,137 @@ final class H2Exchange: @unchecked Sendable {
         isGRPC = ExchangeRecorder.isGRPC(requestHeaders)
         timing = session.takeTiming()
         if let client { session.noteClientStream(client) }
-        openUpstream()
+        if isGRPC, session.server.configuration.bodies.schemas?.isStreaming(path: path) == true {
+            streaming = true
+        }
+        guard let engine = session.server.mocks, !engine.candidates(for: mockRequest).isEmpty else { return openUpstream() }
+        // A rule that matches on the body waits for it; the others decide now.
+        if engine.candidates(for: mockRequest).contains(where: { $0.match.bodyMatch != nil }), !(headers.first(name: ":method") == "GET") {
+            upstreamState = .deciding
+        } else {
+            decideMock()
+        }
+    }
+
+    // MARK: Mocks
+
+    private var mockRequest: MockEngine.Request {
+        var headers: [String: String] = [:]
+        for (name, value) in requestHeaders where !name.hasPrefix(":") { headers[name.lowercased()] = headers[name.lowercased()].map { $0 + ", " + value } ?? value }
+        let authority = ExchangeRecorder.value(":authority", in: requestHeaders) ?? session.connection.host
+        let host = authority.split(separator: ":").first.map(String.init) ?? authority
+        return MockEngine.Request(host: host, path: path, isGRPC: isGRPC, httpMethod: ExchangeRecorder.value(":method", in: requestHeaders) ?? "GET", headers: headers)
+    }
+
+    /// The rule that answers this request, if one does: its answer, or the
+    /// backend's held back or cut off; else the backend's as it is.
+    private func decideMock() {
+        guard let engine = session.server.mocks else {
+            upstreamState = .none
+            return openUpstream()
+        }
+        let schemas = session.server.configuration.bodies.schemas
+        let rule = engine.decide(mockRequest) { [request, isGRPC, path] in
+            guard !request.bytes.isEmpty else { return nil }
+            if isGRPC { return schemas?.decodeRequest(path: path, payload: request.bytes)?.loggerValue }
+            return (try? ProtoJSONValue.parse(String(decoding: request.bytes, as: UTF8.self)))?.loggerValue
+        }
+        guard let rule else {
+            upstreamState = .none
+            return openUpstream()
+        }
+        mockRuleId = rule.id
+        let delay = TimeAmount.milliseconds(Int64(max(0, rule.delayMs)))
+        if rule.response.passthrough == true {
+            if rule.delayMs > 0 { holdUntil = .now() + delay }
+            upstreamState = .none
+            return openUpstream()
+        }
+        upstreamState = .mocked
+        queued.removeAll()
+        guard let client else { return }
+        let answer = { [self] in
+            guard !finished else { return }
+            if rule.response.reset == true {
+                finish(error: "cut off by mock \(rule.id)")
+                client.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.internalError), promise: nil)
+            } else {
+                respond(with: rule, on: client)
+            }
+        }
+        if rule.delayMs > 0 {
+            client.eventLoop.scheduleTask(in: delay) { answer() }
+        } else {
+            answer()
+        }
+    }
+
+    /// The rule's answer, as the backend would have given it.
+    private func respond(with rule: MockRule, on client: Channel) {
+        let mock = rule.response
+        var frames: [HTTP2Frame.FramePayload] = []
+        func data(_ bytes: [UInt8], end: Bool) -> HTTP2Frame.FramePayload {
+            var buffer = client.allocator.buffer(capacity: bytes.count)
+            buffer.writeBytes(bytes)
+            return .data(.init(data: .byteBuffer(buffer), endStream: end))
+        }
+        if isGRPC {
+            var head: HPACKHeaders = [":status": "200", "content-type": ExchangeRecorder.value("content-type", in: requestHeaders) ?? "application/grpc"]
+            for (name, value) in mock.headers ?? [:] { head.add(name: name.lowercased(), value: value) }
+            var trailers = HPACKHeaders()
+            var status = mock.kind == .error ? (GRPCStatus.code(named: mock.grpcStatus ?? "unknown") ?? 2) : 0
+            var message = mock.kind == .error ? mock.message : nil
+            var body: [UInt8]?
+            if mock.kind == .success {
+                do {
+                    body = try mockMessage(mock)
+                } catch {
+                    status = 13
+                    message = "SimTool mock \(rule.id) could not write its body: \(error)"
+                }
+            }
+            frames.append(.headers(.init(headers: head)))
+            if let body {
+                let message = GRPCMessage(compressed: false, payload: body)
+                frames.append(data(message.framed, end: false))
+                response.appendMessage(message)
+            }
+            trailers.add(name: "grpc-status", value: String(status))
+            if let message { trailers.add(name: "grpc-message", value: GRPCStatus.encodeMessage(message)) }
+            for (name, value) in mock.trailers ?? [:] { trailers.add(name: name.lowercased(), value: value) }
+            frames.append(.headers(.init(headers: trailers, endStream: true)))
+            responseHeaders = head.map { ($0.name, $0.value) }
+            self.trailers = trailers.map { ($0.name, $0.value) }
+        } else {
+            let body: [UInt8] = mock.bodyBase64.flatMap { Data(base64Encoded: $0) }.map(Array.init) ?? Array((mock.bodyJSON ?? "").utf8)
+            var head: HPACKHeaders = [":status": String(mock.httpStatus ?? (mock.kind == .error ? 500 : 200))]
+            if mock.bodyJSON != nil, mock.headers?.keys.contains(where: { $0.lowercased() == "content-type" }) != true {
+                head.add(name: "content-type", value: "application/json")
+            }
+            for (name, value) in mock.headers ?? [:] { head.add(name: name.lowercased(), value: value) }
+            head.add(name: "content-length", value: String(body.count))
+            frames.append(.headers(.init(headers: head, endStream: body.isEmpty)))
+            if !body.isEmpty { frames.append(data(body, end: true)) }
+            response.append(body)
+            responseHeaders = head.map { ($0.name, $0.value) }
+        }
+        if streaming { sayConnected(at: Date()) }
+        // Recorded first: the last frame closes the app's stream at once.
+        finish(error: nil)
+        for frame in frames { client.write(frame, promise: nil) }
+        client.flush()
+    }
+
+    /// A gRPC mock's message: its bytes as given, or its JSON body written
+    /// through the method's schema.
+    private func mockMessage(_ mock: MockResponse) throws -> [UInt8] {
+        if let base64 = mock.bodyBase64 {
+            guard let bytes = Data(base64Encoded: base64) else { throw ProtoJSONError("bodyBase64 is not base64") }
+            return Array(bytes)
+        }
+        guard let json = mock.bodyJSON, !json.isEmpty else { return [] }
+        guard let schemas = session.server.configuration.bodies.schemas else { throw ProtoJSONError("no schema for \(path)") }
+        return Array(try schemas.encodeResponse(path: path, json: try ProtoJSONValue.parse(json)))
     }
 
     private func openUpstream() {
@@ -298,8 +433,8 @@ final class H2Exchange: @unchecked Sendable {
     private func send(_ payload: HTTP2Frame.FramePayload) {
         switch upstreamState {
         case .open: if let upstream { write(payload, to: upstream) }
-        case .opening, .none: queued.append(payload)
-        case .failed: break
+        case .opening, .none, .deciding: queued.append(payload)
+        case .failed, .mocked: break
         }
     }
 
@@ -311,6 +446,24 @@ final class H2Exchange: @unchecked Sendable {
     // MARK: The backend's side
 
     func upstreamFrame(_ payload: HTTP2Frame.FramePayload) {
+        if let holdUntil {
+            // A `passthrough` mock with a delay: the answer waits.
+            if held.isEmpty, let client {
+                client.eventLoop.scheduleTask(deadline: holdUntil) { [self] in
+                    self.holdUntil = nil
+                    let frames = held
+                    held.removeAll()
+                    for frame in frames { upstreamFrame(frame) }
+                }
+            }
+            held.append(payload)
+            switch payload {
+            case let .headers(headers) where headers.endStream: upstreamEnd = upstreamEnd ?? Date()
+            case let .data(data) where data.endStream: upstreamEnd = upstreamEnd ?? Date()
+            default: break
+            }
+            return
+        }
         switch payload {
         case let .headers(headers):
             let fields = headers.headers.map { ($0.name, $0.value) }
@@ -343,7 +496,7 @@ final class H2Exchange: @unchecked Sendable {
     }
 
     private func upstreamEnded() {
-        upstreamEnd = Date()
+        if upstreamEnd == nil { upstreamEnd = Date() }
         finish(error: nil)
     }
 
@@ -353,6 +506,9 @@ final class H2Exchange: @unchecked Sendable {
         let now = Date()
         if direction == .outgoing { request.appendMessage(message) } else { response.appendMessage(message) }
         if streaming {
+            // Known to stream from its descriptor: the session starts with its
+            // first message when that comes before the backend's headers.
+            sayConnected(at: now)
             say(.message(direction: direction, payload: message.payload, compressed: message.compressed, size: message.payload.count), at: now)
             return
         }
@@ -435,7 +591,9 @@ final class H2Exchange: @unchecked Sendable {
     }
 
     func upstreamClosed() {
-        guard !finished else { return }
+        // A held answer is passed on when its time comes; the stream it came
+        // on may be gone by then.
+        guard !finished, holdUntil == nil else { return }
         client?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.internalError), promise: nil)
         finish(error: "the backend's stream closed before its answer ended")
     }

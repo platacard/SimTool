@@ -62,4 +62,6 @@ service Auth {
   rpc Watch(Profile) returns (stream Profile);
   rpc Upload(stream Profile) returns (Profile);
   rpc Chat(stream Profile) returns (stream Profile);
+  // Unmarked: its bodies are logged, its sensitive fields hidden.
+  rpc Lookup(Login) returns (Profile);
 }

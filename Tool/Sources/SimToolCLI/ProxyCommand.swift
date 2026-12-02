@@ -2,6 +2,7 @@ import ArgumentParser
 import Foundation
 import SimToolClient
 import SimToolCore
+import SimToolProxy
 import SimToolServer
 
 /// `simtool proxy`: SimTool's proxy for the apps it launches — what it
@@ -11,7 +12,7 @@ struct ProxyCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "proxy",
         abstract: "SimTool's proxy: what it decrypts for the apps the server launches, and its interception authority.",
-        subcommands: [Status.self, Authority.self, Reset.self],
+        subcommands: [Status.self, Authority.self, Reset.self, Protobuf.self],
         defaultSubcommand: Status.self
     )
 
@@ -37,6 +38,9 @@ struct ProxyCommand: AsyncParsableCommand {
             }
             for host in status.hosts {
                 lines.append("  \(host.host)  \(host.mode.rawValue)  \(host.connections) connection\(host.connections == 1 ? "" : "s")\(host.reason.map { " — " + $0 } ?? "")")
+            }
+            if let schemas = status.schemas {
+                lines.append("Protobuf schemas: \(schemas.state)\(schemas.key.map { " (\($0))" } ?? "")\(schemas.state == "ready" || schemas.state == "stale" ? ", \(schemas.messages) messages, \(schemas.methods) methods" : "")\(schemas.reason.map { " — " + $0 } ?? "")")
             }
             for warning in status.warnings { lines.append("! " + warning) }
             print(lines.joined(separator: "\n"))
@@ -88,6 +92,27 @@ struct ProxyCommand: AsyncParsableCommand {
         func run() async throws {
             let reset = try await SimToolClient(baseURL: try server.baseURL()).resetProxy(host: host)
             print(reset.isEmpty ? "No host was given up on." : "Decrypting again: " + reset.joined(separator: ", "))
+        }
+    }
+
+    struct Protobuf: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "protobuf",
+            abstract: "The project's protobuf schemas (network.protobuf) the proxy reads messages with.",
+            subcommands: [Refresh.self]
+        )
+
+        struct Refresh: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(commandName: "refresh", abstract: "Build the schemas again with the project's command, whatever their cache key says.")
+            @OptionGroup var server: Mock.ServerOptions
+            @OptionGroup var common: CommonJSON
+
+            func run() async throws {
+                let status = try await SimToolClient(baseURL: try server.baseURL()).refreshProxySchemas(as: SchemaStore.Status.self)
+                if common.json { return try printJSON(status) }
+                print("Protobuf schemas: \(status.state)\(status.key.map { " (\($0))" } ?? ""), \(status.messages) messages, \(status.methods) methods\(status.reason.map { " — " + $0 } ?? "")")
+                for warning in status.warnings { print("! " + warning) }
+            }
         }
     }
 }

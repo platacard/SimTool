@@ -133,6 +133,7 @@ let package = Package(
                 "SimToolStream",
                 .product(name: "SimToolNetworkLogger", package: "SimTool"),
                 "SimToolServer",
+                "SimToolProxy",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Noora", package: "Noora"),
             ]

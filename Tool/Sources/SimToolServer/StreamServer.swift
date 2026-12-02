@@ -1022,8 +1022,11 @@ public final class StreamServer: @unchecked Sendable {
     private func startProxy() throws {
         guard let proxyToken else { return }
         let host = ProxyHost(settings: config.proxy, token: proxyToken)
+        let rules = mockRules
         try host.start(
             previewBytes: nil,
+            projectRoot: config.projectRoot,
+            mockRules: { rules.list(since: nil).rules },
             deliver: { [weak self] records in self?.ingestProxy(records) },
             degraded: { [weak self] _, _ in
                 guard let self else { return }
@@ -1073,7 +1076,7 @@ public final class StreamServer: @unchecked Sendable {
     }
 
     func proxyStatus() -> ProxyStatusPayload {
-        proxyHost?.status() ?? ProxyStatusPayload(active: false, intercepting: false, port: nil, intercept: [], authority: nil, hosts: [], launches: [], warnings: [])
+        proxyHost?.status() ?? ProxyStatusPayload(active: false, intercepting: false, port: nil, intercept: [], authority: nil, hosts: [], launches: [], warnings: [], schemas: nil)
     }
 
     /// What the proxy saw, attributed to the launch it came from: the app and,
@@ -1602,6 +1605,16 @@ public final class StreamServer: @unchecked Sendable {
             }
         }
 
+        // The project's protobuf schemas built again, whatever their key says.
+        server.POST["/api/v1/proxy/protobuf/refresh"] = { _ in
+            self.asyncJSONResponse {
+                guard let store = self.proxyHost?.schemaStore else {
+                    throw SimToolError("No protobuf schemas to build: the project config has no network.protobuf, or the server is not in proxy mode")
+                }
+                return await store.refresh()
+            }
+        }
+
         // A degraded host back on decryption; without `host`, every one.
         server.POST["/api/v1/proxy/reset"] = { request in
             let host = (try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any])?["host"] as? String
@@ -1636,11 +1649,15 @@ public final class StreamServer: @unchecked Sendable {
         server.POST["/api/v1/mocks"] = { request in
             do {
                 let draft = try self.decodeJSON(MockRuleDraft.self, from: request)
-                let created = self.inspectorEvents.publish { changes in
+                // In proxy mode a rule that cannot answer is refused here, with why.
+                let validation = self.proxyHost?.validate(draft)
+                if let refusal = validation?.error { throw SimToolError(refusal) }
+                var created = self.inspectorEvents.publish { changes in
                     let created = self.mockRules.add(draft)
                     changes.emit(.network, NetworkTopicPayload(mocks: self.mockRules.list(since: nil).rules))
                     return created
                 }
+                if let warnings = validation?.warnings, !warnings.isEmpty { created.warnings = warnings }
                 let (actor, via) = self.activityActor(of: request)
                 self.activity.record(actor: actor, via: via, kind: "mock", title: "Mock armed: " + draft.match.method, detail: Self.mockAnswer(draft) + " · " + created.id)
                 return try self.jsonEncodedResponse(created)
@@ -1658,7 +1675,15 @@ public final class StreamServer: @unchecked Sendable {
                 if since != nil || loggerVersion != nil, let report = self.loggerPeer.heard(version: loggerVersion) {
                     self.inspectorEvents.publish(.network, NetworkTopicPayload(logger: report))
                 }
-                return try self.jsonEncodedResponse(self.mockRules.list(since: since))
+                var payload = self.mockRules.list(since: since)
+                if since != nil || loggerVersion != nil {
+                    // An app's own engine: the rules only SimTool's proxy can give
+                    // are not its to apply (an older one could not even read them).
+                    payload.rules.removeAll { $0.response.needsProxy }
+                } else if let hits = self.proxyHost?.engine?.mocks?.hits() {
+                    payload.hits = hits
+                }
+                return try self.jsonEncodedResponse(payload)
             } catch {
                 return self.errorResponse(error)
             }

@@ -118,6 +118,16 @@ final class TestBackend {
     }
 }
 
+/// How many requests the tests' backend was asked.
+final class BackendCounter: @unchecked Sendable {
+    static let shared = BackendCounter()
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func hit(_ path: String) { lock.withLock { counts[path, default: 0] += 1 } }
+    func count(_ path: String) -> Int { lock.withLock { counts[path] ?? 0 } }
+    func reset() { lock.withLock { counts.removeAll() } }
+}
+
 final class BackendStreamHandler: ChannelInboundHandler {
     typealias InboundIn = HTTP2Frame.FramePayload
     typealias OutboundOut = HTTP2Frame.FramePayload
@@ -140,6 +150,7 @@ final class BackendStreamHandler: ChannelInboundHandler {
 
     private func respond(_ context: ChannelHandlerContext) {
         let path = headers?.first(name: ":path") ?? "/"
+        BackendCounter.shared.hit(path)
         let grpc = (headers?.first(name: "content-type") ?? "").hasPrefix("application/grpc")
         func send(_ payload: HTTP2Frame.FramePayload) { context.writeAndFlush(wrapOutboundOut(payload), promise: nil) }
         func data(_ bytes: [UInt8], end: Bool = false) -> HTTP2Frame.FramePayload {
@@ -156,6 +167,10 @@ final class BackendStreamHandler: ChannelInboundHandler {
                 send(.headers(.init(headers: ["grpc-status": "0"], endStream: true)))
             case "/test.Echo/Fail":
                 send(.headers(.init(headers: ["grpc-status": "5", "grpc-message": "no%20such%20thing"], endStream: true)))
+            case "/simtool.test.v1.Auth/Lookup", "/simtool.test.v1.Auth/SignIn", "/simtool.test.v1.Auth/Watch":
+                let profile = Array(Data(base64Encoded: Fixtures.sensitiveProfileBase64) ?? Data())
+                send(data(GRPCMessage(compressed: false, payload: profile).framed))
+                send(.headers(.init(headers: ["grpc-status": "0"], endStream: true)))
             default:
                 send(data(GRPCMessage(compressed: false, payload: message).framed))
                 send(.headers(.init(headers: ["grpc-status": "0", "x-trailer": "yes"], endStream: true)))

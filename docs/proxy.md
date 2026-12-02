@@ -139,6 +139,94 @@ went through as it is is a `tunnel` row; an app refusing the certificate, a
 `network.previewBytes` sets how much of a rendered body is kept (16 KB by
 default).
 
+## Schemas
+
+Messages are read through the project's protobuf schemas when it has them:
+a call's body is then proto3 JSON — field names, enums by name, 64-bit
+integers as strings, well-known types as their JSON — with its type in the
+log (`rawMetadata.schema`). SimTool knows nothing of where the `.proto` files
+are; the project's command does:
+
+```yaml
+network:
+  protobuf:
+    generate: "cd ~/src/protos && buf build --as-file-descriptor-set --exclude-source-info -o {output}"
+    cacheKey: "git -C ~/src/protos rev-parse HEAD"
+    descriptorSets: [build/contract.binpb]       # optional: ready-made sets too
+```
+
+- `generate` writes a FileDescriptorSet (`buf build --as-file-descriptor-set`,
+  `protoc --include_imports --descriptor_set_out`, a Buf image, a file your
+  CI built) to `{output}`. It runs in the project's directory with your `PATH`
+  (Homebrew's added), in the background as the server starts, at most ten
+  minutes; its output goes to SimTool's log.
+- `cacheKey` prints the schemas' version — a commit, a pipeline id. The set is
+  kept in `.simtool/cache/protobuf/` by that key and the command: the same key
+  builds nothing. Without `cacheKey` it builds when nothing is cached, and on
+  `simtool proxy protobuf refresh`.
+- `descriptorSets` are read as they are, and again when the file changes.
+- A build that fails leaves the last set that built in use (`stale`); without
+  one the proxy shows numbered fields and refuses mock rules that need a
+  schema, saying why. `simtool proxy`, `simtool doctor` (`protobuf schemas`)
+  and `GET /api/v1/proxy` say which it is.
+
+The machine needs what the command needs — for buf, `buf` itself
+(`brew install bufbuild/buf/buf`), the schemas' repository, and the first time
+the network to the Buf Schema Registry for the dependencies it names.
+
+### Sensitive fields by their option marks
+
+A project whose schemas mark sensitive fields with custom options names them:
+
+```yaml
+network:
+  redact:
+    sensitiveOptions: [pkg.options.sensitive.field, pkg.options.sensitive.message, pkg.options.sensitive.method]
+```
+
+Each is the full name of an extension of `google.protobuf.FieldOptions`,
+`MessageOptions` or `MethodOptions`. A field that carries the option (any
+value) is `"<redacted>"` in the log — each element of a repeated field or map,
+a message-typed field whole; a message type that carries it is
+`"<redacted>"` wherever it appears; a method that carries it keeps no bodies
+at all, only their sizes. A name the schemas do not declare is said as a
+warning and hides nothing. Mock rules still match on the real values; only
+the log, the viewer, "Copy as YAML mock" and a test's `network.jsonl` see
+`"<redacted>"`. Without schemas the marks cannot be read: gRPC bodies are then
+shown as numbered fields as they are, unless `network.redact.requireSchema:
+true` keeps no gRPC bodies of the listed hosts at all.
+
+## Mocks
+
+In proxy mode the proxy answers the mock rules — `simtool mock set`,
+`POST /api/v1/mocks` and a test's `mocks:` ([tests](tests.md#mocks-in-proxy-mode)).
+A rule is matched as each request reaches the proxy, so it holds from the
+moment it is posted; the app needs no code for it and its own poller is not
+asked.
+
+- **gRPC, unary**: a JSON `body` written through the method's schema, an
+  `error` with its message and trailers, `bodyBase64` (the message's bytes, no
+  schema needed), `passthrough` with a delay (the backend's own answer, held
+  back), `reset` (the stream cut off, as a failing network would).
+- **HTTP over HTTP/2**: by `host` and path (`method`), `httpMethod`, answered
+  with `status`, `headers` and a body.
+- A rule is checked as it is posted: a body that does not fit the response
+  type of each method its `method` glob matches is refused with the path to
+  the bad field — narrow the glob when it matches other versions of a service.
+  A `host` the proxy does not decrypt is accepted with a warning.
+- `skip` and `times` count for as long as the rule lives; `simtool mock list`
+  and `GET /api/v1/mocks` show how many times each answered (`hits`).
+- A mocked call is in the Network tab as the app got it, tagged **Mock**:
+  "SimTool's proxy answered; the backend was not called".
+- **What the app answers itself** — its own debug mocks, a cache, a call it
+  blocks — never reaches the proxy, so no rule fires for it and a `strict:`
+  rule makes the test `infra`; the app's OSLog is where such a call shows.
+
+"Copy as YAML mock" on a call gives a rule that answers it the same way: its
+JSON body with schemas (a hidden value left as `"<redacted>"` with a comment
+to fill it in), its bytes (`bodyBase64`) without, an HTTP call by host, path
+and status.
+
 ## Network conditions
 
 `simtool network condition` holds the app's traffic to the proxy to the

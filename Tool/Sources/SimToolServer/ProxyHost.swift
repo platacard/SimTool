@@ -33,6 +33,8 @@ final class ProxyHost: @unchecked Sendable {
     let settings: ProxySettings?
     let token: String
     private(set) var engine: ProxyServer?
+    /// The project's protobuf schemas, when `network.protobuf` names them.
+    private(set) var schemaStore: SchemaStore?
     private let lock = NSLock()
     private var labels: [String: Launch] = [:]
     /// Processes launched in proxy mode: a logger in one of them that reports
@@ -60,7 +62,13 @@ final class ProxyHost: @unchecked Sendable {
 
     static let proxyEnvironmentKey = "SIMTOOL_PROXY_URL"
 
-    func start(previewBytes: Int?, deliver: @escaping @Sendable ([ProxyRecord]) -> Void, degraded: @escaping @Sendable (String, String) -> Void) throws {
+    func start(
+        previewBytes: Int?,
+        projectRoot: URL?,
+        mockRules: @escaping @Sendable () -> [MockRule],
+        deliver: @escaping @Sendable ([ProxyRecord]) -> Void,
+        degraded: @escaping @Sendable (String, String) -> Void
+    ) throws {
         let network = settings?.network ?? ProjectNetworkConfig()
         var redaction = NetworkLoggerRedactionConfiguration()
         redaction.sensitiveKeys.formUnion(network.redact.keys)
@@ -74,14 +82,41 @@ final class ProxyHost: @unchecked Sendable {
         let engine = ProxyServer(configuration: ProxyConfiguration(patterns: patterns, token: token, authority: intercepts ? settings?.authority : nil, bodies: bodies), deliver: deliver)
         engine.connected = { [weak self] label, _ in self?.connected(label) }
         engine.degraded = { host, reason in degraded(host, reason) }
+        if intercepts { engine.mocks = MockEngine(rules: mockRules) }
         try engine.start()
         engine.warmUp()
         self.engine = engine
+        if intercepts, let protobuf = network.protobuf, let projectRoot {
+            let store = SchemaStore(
+                configuration: protobuf,
+                sensitiveOptions: network.redact.sensitiveOptions,
+                projectRoot: projectRoot,
+                cacheDirectory: projectRoot.appendingPathComponent(".simtool/cache/protobuf", isDirectory: true)
+            )
+            store.changed = { [weak self] schemas, _ in
+                bodies.schemas = schemas
+                self?.changed?()
+            }
+            schemaStore = store
+            store.start()
+        }
     }
 
     func stop() {
+        schemaStore?.stop()
         engine?.stop()
         engine = nil
+    }
+
+    /// Whether a mock rule posted can answer here, and what it should know.
+    func validate(_ draft: MockRuleDraft) -> MockValidation.Outcome? {
+        guard intercepts, let engine else { return nil }
+        return MockValidation.check(
+            draft,
+            schemas: engine.configuration.bodies.schemas,
+            schemaReason: schemaStore.map { $0.status.reason ?? ($0.status.state == "building" ? "the schemas are still building" : nil) } ?? "no network.protobuf in the project config",
+            intercept: engine.policy.patterns
+        )
     }
 
     // MARK: Launches
@@ -171,6 +206,10 @@ final class ProxyHost: @unchecked Sendable {
         for host in hosts where host.mode == .degraded {
             warnings.append("\(host.host) is not decrypted: \(host.reason ?? "the app refused the proxy's certificate")")
         }
+        let schemas = schemaStore?.status
+        if let schemas, schemas.state == "failed" || schemas.state == "stale" {
+            warnings.append("protobuf schemas \(schemas.state == "stale" ? "are stale" : "did not build"): \(schemas.reason ?? "") — \(schemas.state == "stale" ? "an earlier set is in use" : "messages show as numbered fields")")
+        }
         return ProxyStatusPayload(
             active: engine != nil,
             intercepting: intercepts,
@@ -179,7 +218,8 @@ final class ProxyHost: @unchecked Sendable {
             authority: intercepts ? settings?.authority.map { ProxyAuthorityPayload(certificate: $0.certificateURL.path, fingerprint: $0.fingerprint(), constraints: $0.constraints) } : nil,
             hosts: hosts,
             launches: launches.suffix(10).map { ProxyLaunchPayload(bundleId: $0.bundleId, pid: $0.pid, connections: $0.connections) },
-            warnings: warnings
+            warnings: warnings,
+            schemas: schemas
         )
     }
 }
@@ -195,6 +235,8 @@ public struct ProxyStatusPayload: Codable, Equatable, Sendable {
     public var hosts: [InterceptPolicy.HostState]
     public var launches: [ProxyLaunchPayload]
     public var warnings: [String]
+    /// The project's protobuf schemas: `ready`, `stale`, `building`, `failed`; nil without `network.protobuf`.
+    public var schemas: SchemaStore.Status?
 }
 
 public struct ProxyAuthorityPayload: Codable, Equatable, Sendable {
