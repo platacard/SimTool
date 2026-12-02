@@ -248,7 +248,7 @@ public enum TestReportRenderer {
         case "logs.jsonl":
             return "every log line the app emitted during the run, one JSON object per line"
         case "network.jsonl":
-            return "every call and stream event the app's network logger reported, with `mocked` and `mockRuleId` marking the calls a rule answered"
+            return "every call and stream event of the app, from SimTool's proxy or the app's network logger, with `mocked` and `mockRuleId` marking the calls a rule answered"
         case "state.jsonl":
             return "state changes the app reported through `@SimToolDebugState`"
         case "mocks.json":

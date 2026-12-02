@@ -459,7 +459,7 @@ extension AgentSkill {
         | `video.mp4` | screen recording; the report's timeline is in video time |
         | `session.json` | the run itself — timeline, criteria, verdict, and provenance (test copy, bundle id and version, device, runtime, simtool version, commit) |
         | `logs.jsonl` | every log line the app emitted during the run |
-        | `network.jsonl` | every call and stream event the app's network logger reported, with `mocked` and the rule id that answered a call |
+        | `network.jsonl` | every call and stream event of the app, from SimTool's proxy or the app's network logger, with `mocked` and the rule id that answered a call |
         | `state.jsonl` | `@SimToolDebugState` snapshots, when the app links the state logger |
         | `mocks.json` | each declared rule and how many calls it answered, including `hits: 0` |
         | `failure-step-<n>.png`, `failure-step-<n>-ax.txt` | the screen and the visible elements at the step that failed |

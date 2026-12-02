@@ -83,6 +83,13 @@ final class WebSocketSession: @unchecked Sendable {
         }
     }
 
+    /// The backend's 101: the socket is open, with the subprotocol it chose.
+    /// Centrifugo says so itself, with its reply to the app's connect.
+    func opened(responseHeaders: [(String, String)]) {
+        guard centrifugo == nil else { return }
+        say(NetworkLoggerStream(sessionId: id, kind: .connected, metadata: server.recorder.fields(responseHeaders)))
+    }
+
     // MARK: Frames
 
     func frame(_ frame: WebSocketFrame, fromApp: Bool) {

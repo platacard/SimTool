@@ -320,6 +320,8 @@ final class ProxyWebSocketTests: XCTestCase {
 
         let events = sink.wait { $0.contains { $0.stream?.kind == .disconnected } }.filter { $0.networkProtocol == .websocket }
         XCTAssertEqual(events.first?.stream?.kind, .connecting)
+        XCTAssertEqual(events.dropFirst().first?.stream?.kind, .connected, "the 101 opens the session")
+        XCTAssertEqual(events.dropFirst().first?.stream?.metadata["upgrade"]?.lowercased(), "websocket")
         XCTAssertEqual(events.first?.request.headers["authorization"], "<redacted>")
         XCTAssertEqual(events.first?.request.url, "wss://\(testHost)/ws?token=<redacted>")
         let messages = events.filter { $0.stream?.kind == .message }
@@ -374,6 +376,7 @@ final class ProxyWebSocketTests: XCTestCase {
         let events = sink.wait { $0.filter { $0.stream?.kind == "publication" }.count >= 2 }.filter { $0.networkProtocol == .websocket }
         let kinds = events.compactMap { $0.stream?.kind.rawValue }
         XCTAssertTrue(kinds.contains("connect") && kinds.contains("connected") && kinds.contains("subscribing") && kinds.contains("subscribed"), "\(kinds)")
+        XCTAssertEqual(events.filter { $0.stream?.kind == .connected }.count, 1, "Centrifugo's connect reply alone opens the session")
         let connected = try XCTUnwrap(events.first { $0.stream?.kind == .connected })
         XCTAssertEqual(connected.stream?.metadata["client"], "client-1")
         let connect = try XCTUnwrap(events.first { $0.stream?.kind == "connect" })

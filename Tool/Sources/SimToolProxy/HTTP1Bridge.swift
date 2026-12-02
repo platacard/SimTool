@@ -110,6 +110,7 @@ final class H1Session: @unchecked Sendable {
             sequence: exchange.websocketSequence
         )
         exchange.websocket = session
+        session.opened(responseHeaders: response.headers.map { ($0.name, $0.value) })
         _ = client.write(HTTPServerResponsePart.head(response))
         let client = client, upstream = upstream
         _ = client.writeAndFlush(HTTPServerResponsePart.end(nil))

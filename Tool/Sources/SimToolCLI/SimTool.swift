@@ -921,7 +921,7 @@ extension Network {
     }
 
     struct Events: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(commandName: "events", abstract: "Read the calls and stream events the app's network logger reported.")
+        static let configuration = CommandConfiguration(commandName: "events", abstract: "Read the app's calls and stream events, as SimTool's proxy or the app's network logger reported them.")
 
         @Option(help: "Simulator UDID or name for app-container reads.") var device: String?
         @Option(help: "Bundle identifier for app-container reads or server-side filtering.") var app: String?
