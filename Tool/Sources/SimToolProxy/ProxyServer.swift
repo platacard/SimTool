@@ -70,6 +70,8 @@ public final class ProxyServer: @unchecked Sendable {
     public var mocks: MockEngine?
     /// The gRPC streams open now, for the API to write into, end or cut.
     let streams = StreamRegistry()
+    /// The pictures among recent bodies, whole, for the viewer to show.
+    public var images: KeptImages { recorder.images }
 
     public init(configuration: ProxyConfiguration, threads: Int = 2, deliver: @escaping @Sendable ([ProxyRecord]) -> Void) {
         self.configuration = configuration

@@ -107,6 +107,16 @@ public final class ProxyBodies: @unchecked Sendable {
         return RenderedBody(text: preview?.text, encoding: preview?.encoding, schema: nil)
     }
 
+    /// An HTTP body whole and unpacked; nil when the proxy kept only its
+    /// start, or its encoding does not unpack.
+    func wholeBody(_ capture: BodyCapture, headers: [(String, String)]) -> [UInt8]? {
+        guard capture.totalBytes > 0, !capture.truncated else { return nil }
+        if let coding = ExchangeRecorder.value("content-encoding", in: headers), coding.lowercased() != "identity" {
+            return BodyDecompression.decompress(capture.bytes, encoding: coding)
+        }
+        return capture.bytes
+    }
+
     private func clip(_ text: String) -> String {
         guard text.utf8.count > previewBytes else { return text }
         var cut = Substring(text).prefix(previewBytes)

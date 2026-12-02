@@ -1737,6 +1737,31 @@ public final class StreamServer: @unchecked Sendable {
             }
         }
 
+        // A picture a call carried, whole: the log holds only its start, the
+        // proxy keeps the pictures among recent bodies for the viewer.
+        server.GET["/api/v1/network/events/:id/image"] = { request in
+            let id = request.params[":id"] ?? ""
+            let side = request.queryValue("side") ?? "response"
+            guard let image = self.proxyHost?.engine?.images.image(id: id, side: side) else {
+                return self.errorResponse(SimToolError("SimTool no longer keeps this picture: its proxy keeps the pictures of the latest calls, \(KeptImages.defaultBudget / 1_048_576) MB of them"), statusCode: 404, reason: "Not Found")
+            }
+            return self.imageResponse(image)
+        }
+        // The picture a link points to, fetched from this Mac — on its network,
+        // so only for a viewer on the Mac itself (SameOriginPolicy.macOnly).
+        server.GET["/api/v1/network/image"] = { request in
+            // Swifter escapes the request line's `%` before it reads the query,
+            // so an encoded link (the viewer's) arrives encoded once more.
+            let raw = request.queryValue("url") ?? ""
+            let link = raw.contains("://") ? raw : (raw.removingPercentEncoding ?? raw)
+            do {
+                return self.imageResponse(try self.waitForAsync { try await LinkedImage.fetch(link) })
+            } catch let error as LinkedImage.Failure {
+                return self.errorResponse(error, statusCode: error.status, reason: error.reason)
+            } catch {
+                return self.errorResponse(error, statusCode: 502, reason: "Bad Gateway")
+            }
+        }
         server.GET["/api/v1/network/events"] = { request in
             do {
                 let filter = try self.networkLoggerFilter(from: request)
@@ -3764,6 +3789,18 @@ public final class StreamServer: @unchecked Sendable {
             guard (try? writer.write(chunk)) != nil else { return }
             remaining -= chunk.count
         }
+    }
+
+    /// A picture as itself, never as a page: an SVG opened on its own runs
+    /// nothing and is saved rather than shown.
+    private func imageResponse(_ image: KeptImages.Image) -> HttpResponse {
+        .raw(200, "OK", [
+            "Content-Type": image.mimeType,
+            "Content-Length": "\(image.data.count)",
+            "Cache-Control": "private, max-age=300",
+            "Content-Disposition": "attachment",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        ]) { try $0.write(image.data) }
     }
 
     private func dataResponse(

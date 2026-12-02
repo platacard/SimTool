@@ -2295,3 +2295,79 @@ function lastCustomLaunch(app) {
 function launchAgo(seconds, now) {
   return typeof seconds === "number" && isFinite(seconds) ? formatAgo(seconds * 1000, now) : "";
 }
+
+// ---- Pictures in calls ----
+
+const BASE64_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// The first `count` bytes base64 `text` holds; no atob where the tests run.
+function base64Head(text, count) {
+  const bytes = [];
+  let bits = 0, value = 0;
+  for (const char of String(text || "")) {
+    const digit = BASE64_DIGITS.indexOf(char === "-" ? "+" : char === "_" ? "/" : char);
+    if (digit < 0) { if (char === "=") break; continue; }
+    value = (value << 6) | digit;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((value >> bits) & 0xff);
+      if (bytes.length >= count) break;
+    }
+  }
+  return bytes;
+}
+
+// How many bytes base64 `text` holds.
+function base64Length(text) {
+  const clean = String(text || "").replace(/[^A-Za-z0-9+/_-]/g, "");
+  return Math.floor(clean.length * 3 / 4);
+}
+
+// What a body's first bytes say it is when it is a picture a browser shows:
+// its media type, else "". Told by the bytes — static files come as
+// binary/octet-stream as often as not.
+function imageTypeOfBytes(bytes) {
+  const starts = (magic, at) => magic.every((byte, index) => bytes[(at || 0) + index] === (typeof byte === "string" ? byte.charCodeAt(0) : byte));
+  if (starts([0x89, "P", "N", "G", 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (starts([0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (starts(["G", "I", "F", "8"])) return "image/gif";
+  if (starts(["R", "I", "F", "F"]) && starts(["W", "E", "B", "P"], 8)) return "image/webp";
+  if (starts(["f", "t", "y", "p"], 4)) {
+    const brand = String.fromCharCode(...bytes.slice(8, 12));
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (["heic", "heix", "heim", "heis", "mif1", "msf1"].includes(brand)) return "image/heic";
+  }
+  if (starts(["B", "M"]) && bytes.length >= 14 && bytes.slice(6, 10).every((byte) => byte === 0)) return "image/bmp";
+  if (starts([0, 0, 1, 0]) && bytes.length >= 6 && (bytes[4] || bytes[5])) return "image/x-icon";
+  return "";
+}
+
+function imageTypeOfBase64(text) {
+  return imageTypeOfBytes(base64Head(text, 16));
+}
+
+// An SVG as text: its type says so, or an <svg> root past an XML
+// declaration, comments and a doctype.
+function isSVGText(text, contentType) {
+  if (/image\/svg\+xml/i.test(contentType || "")) return true;
+  let rest = String(text || "").replace(/^﻿/, "");
+  for (;;) {
+    rest = rest.replace(/^\s+/, "");
+    const close = rest.startsWith("<!--") ? "-->" : rest.startsWith("<?") || rest.startsWith("<!") ? ">" : "";
+    if (!close) return /^<svg[\s>]/.test(rest);
+    const end = rest.indexOf(close);
+    if (end < 0) return false;
+    rest = rest.slice(end + close.length);
+  }
+}
+
+// A link straight to a picture: http or https, its path ending in a
+// picture's extension — not a template the app fills in (`…/{size}/a.webp`).
+function isImageLink(value) {
+  return typeof value === "string" && /^https?:\/\/[^\s/?#{}]+\/[^\s?#{}]*\.(?:png|jpe?g|gif|webp|avif|heic|heif|bmp|ico|svg)(?:[?#]\S*)?$/i.test(value.trim());
+}
+
+function imageFormatName(type) {
+  return { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP", "image/avif": "AVIF", "image/heic": "HEIC", "image/bmp": "BMP", "image/x-icon": "ICO", "image/svg+xml": "SVG" }[type] || type || "Picture";
+}

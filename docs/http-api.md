@@ -42,6 +42,8 @@ GET /api/v1/logs/simtool?since=<cursor>&limit=500
 GET /api/v1/network?seconds=2&limit=200
 POST /api/v1/network/events
 GET /api/v1/network/events?protocol=<name>&session=<id>&since=<iso8601>&limit=200
+GET /api/v1/network/events/<id>/image?side=response|request
+GET /api/v1/network/image?url=<link>
 GET /api/v1/mocks
 GET /api/v1/mocks/ack
 GET /api/v1/proxy
@@ -589,6 +591,18 @@ can give (`passthrough`, `reset`, `bodyBase64`, an HTTP status or headers). The
 rule model's proxy-only fields: `match.host`, `match.protocol`,
 `match.httpMethod`, `response.bodyBase64`, `response.httpStatus`,
 `response.headers`, `response.passthrough`, `response.reset`.
+
+A picture a call carried — told by its bytes, whatever its `Content-Type`:
+PNG, JPEG, GIF, WebP, AVIF, HEIC, BMP, ICO or SVG — is kept whole beside the
+log, which holds only its start; `rawMetadata.images` names the sides it was
+kept for. `GET /api/v1/network/events/<id>/image?side=response` (or
+`request`) answers it as itself, while it is among the pictures of the latest
+calls (64 MB of them), else `404`. `GET /api/v1/network/image?url=<link>`
+fetches the picture an http or https link points to from the Mac — at most
+10 MB, without the Mac's cookies, and only when the bytes are a picture
+(`415` otherwise, `502` when the link answers an error); it is open on the Mac
+itself only, never over the network. Both answer as an attachment that runs
+nothing, so a picture opened on its own is never a page.
 
 `GET /api/v1/network/streams` lists the gRPC streams open through the proxy:
 `session` (the `stream.sessionId` of their events), `path`, `host`,

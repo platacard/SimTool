@@ -12,6 +12,8 @@ import XCTest
 
 /// A host name the tests' backend answers as, reached on loopback.
 let testHost = "api.example.test"
+/// A WebP by its header, 40 KB: more than a body preview holds.
+let testPicture: [UInt8] = Array("RIFF".utf8) + [0x40, 0x9C, 0, 0] + Array("WEBPVP8 ".utf8) + [UInt8](repeating: 7, count: 40_000)
 
 /// Waits for a future, failing after `seconds`.
 func waitFor<T>(_ future: EventLoopFuture<T>, seconds: Int64 = 15) throws -> T {
@@ -189,6 +191,10 @@ final class BackendStreamHandler: ChannelInboundHandler {
                 send(data(GRPCMessage(compressed: false, payload: message).framed))
                 send(.headers(.init(headers: ["grpc-status": "0", "x-trailer": "yes"], endStream: true)))
             }
+        } else if path.hasPrefix("/static/") {
+            // A picture as static files come: binary/octet-stream, larger than a preview.
+            send(.headers(.init(headers: [":status": "200", "content-type": "binary/octet-stream", "content-length": String(testPicture.count)])))
+            send(data(testPicture, end: true))
         } else {
             let json = Array("{\"path\":\"\(path)\",\"token\":\"secret-value\"}".utf8)
             send(.headers(.init(headers: [":status": "200", "content-type": "application/json", "content-length": String(json.count)])))

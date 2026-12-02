@@ -103,11 +103,13 @@ final class ExchangeRecorder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "simtool.proxy.recorder", qos: .utility)
     private let deliver: @Sendable ([ProxyRecord]) -> Void
     private let bodies: ProxyBodies
+    let images: KeptImages
     private var pending: [ProxyRecord] = []
     private var flushScheduled = false
 
-    init(bodies: ProxyBodies, deliver: @escaping @Sendable ([ProxyRecord]) -> Void) {
+    init(bodies: ProxyBodies, images: KeptImages = KeptImages(), deliver: @escaping @Sendable ([ProxyRecord]) -> Void) {
         self.bodies = bodies
+        self.images = images
         self.deliver = deliver
     }
 
@@ -333,6 +335,16 @@ final class ExchangeRecorder: @unchecked Sendable {
            Self.value("content-encoding", in: facts.responseHeaders ?? []) == nil {
             raw["responseBase64"] = .string(Data(facts.response.bytes).base64EncodedString())
         }
+        // A picture is kept whole beside the log, which holds only its start,
+        // for the viewer to show; `images` names the sides it was kept for.
+        var kept: [NetworkLoggerJSONValue] = []
+        let sides: [(String, BodyCapture, [(String, String)])] = [("request", facts.request, headers)] + (facts.responseHeaders.map { [("response", facts.response, $0)] } ?? [])
+        for (side, capture, sideHeaders) in sides {
+            guard let body = bodies.wholeBody(capture, headers: sideHeaders), let type = ImageKind.mimeType(of: body) else { continue }
+            images.keep(KeptImages.Image(mimeType: type, data: Data(body)), id: facts.id, side: side)
+            kept.append(.string(side))
+        }
+        if !kept.isEmpty { raw["images"] = .array(kept) }
         let pathOnly = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
         return NetworkLoggerEvent(
             id: facts.id,

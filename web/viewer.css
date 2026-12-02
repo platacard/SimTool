@@ -532,6 +532,9 @@ code { font: var(--fs-11)/1.4 var(--font-mono); }
 .btn-primary:hover { background: var(--accent-hover); }
 .btn-course { border-color: var(--course-line); background: var(--course-bg); color: var(--course); }
 .btn-danger { color: var(--err); }
+/* An icon alone: square, the same height as the row it sits in. */
+.btn-icon { justify-content: center; width: 24px; padding: 0; color: var(--ink2); }
+.btn-icon:hover { color: var(--ink1); }
 
 .kv { display: grid; grid-template-columns: minmax(110px, 32%) 1fr; column-gap: var(--sp-3); row-gap: 3px; margin: 0 0 var(--sp-3); font: var(--fs-11)/1.5 var(--font-mono); }
 .kv dt { color: var(--ink2); overflow-wrap: anywhere; }
@@ -628,6 +631,9 @@ pre.code { margin: 0; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--
 .jt details:not([open]) > .jt-kids, .jt details:not([open]) > .jt-close { display: none; }
 .jt details[open] > summary .jt-sum { display: none; }
 .jt-key { color: var(--ink2); }
+/* The eye after a link to a picture: small, on the line of its value. */
+.jt .jt-eye { width: 18px; height: 18px; margin-left: 6px; vertical-align: -4px; border-color: transparent; background: none; }
+.jt .jt-eye:hover { border-color: var(--line-thin); background: var(--g2); }
 .jt-sum, .jt-brace, .jt-cut { color: var(--ink3); }
 .jt-sum { margin-left: 4px; }
 .j-enum, .j-raw { color: var(--ink1); }
@@ -1050,6 +1056,19 @@ select.input { padding-right: 2px; }
 
 /* Open on another device: the QR code on white, whatever the theme, for the camera. */
 .network-dialog { width: min(640px, calc(100vw - 32px)); padding: 0; }
+/* A picture from a call: on a checkerboard, so a transparent one shows its
+   edges, at its own size up to the window. */
+.picture-dialog { display: flex; flex-direction: column; width: auto; min-width: min(360px, calc(100vw - 32px)); max-width: min(960px, calc(100vw - 32px)); max-height: 82vh; padding: 0; overflow: hidden; }
+.picture-dialog h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picture-source { padding: 6px var(--sp-4); border-bottom: 1px solid var(--line-thin); color: var(--ink3); font-size: var(--fs-11); overflow-wrap: anywhere; }
+.picture-source:empty { display: none; }
+.picture-stage {
+  display: grid; flex: 1 1 auto; place-items: center; min-height: 160px; padding: var(--sp-4); overflow: auto;
+  background: repeating-conic-gradient(var(--g3) 0% 25%, var(--g1) 0% 50%) 50% / 16px 16px;
+}
+.picture-stage img { display: block; max-width: 100%; max-height: calc(82vh - 120px); object-fit: contain; }
+.picture-stage p { margin: 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); background: var(--g2); }
+.picture-error { color: var(--err); }
 .network-body { display: flex; gap: var(--sp-4); padding: var(--sp-4); align-items: flex-start; }
 .network-qr { flex: none; width: 176px; height: 176px; padding: 10px; background: var(--qr-paper); border-radius: var(--r-2); image-rendering: pixelated; }
 .network-facts { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }

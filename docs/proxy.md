@@ -133,6 +133,13 @@ went through as it is is a `tunnel` row; an app refusing the certificate, a
   `connectMs`, `upstreamTLSMs`, `clientTLSMs` and `leafMs`. The app also waits
   for the link between it and the Mac — nothing on a simulator, the Wi-Fi on a
   device.
+- **Pictures**: a body that is a picture, told by its bytes (a static file
+  often comes as `binary/octet-stream`), has an eye beside Copy in the Network
+  tab that shows it; the proxy keeps the pictures of the latest calls whole
+  (64 MB of them), so a large one shows though the log holds only its start.
+  A link in a body that points straight to a picture has the eye too: the
+  server fetches it from the Mac, so it is there for a viewer on the Mac
+  only.
 - **What the app answers itself** — a mock of its own, a cache, a request it
   never sends — never reaches the proxy and is not in the Network tab; the
   app's OSLog in the Logs tab is where it shows.

@@ -3013,7 +3013,7 @@ enum WebViewerAssets {
         const isPasteChord = (event) => event.code === "KeyV" && event.metaKey && !event.ctrlKey && !event.altKey;
 
         function modalOpen() {
-          return !$("menu").hidden || !$("launchMenu").hidden || !$("paletteScrim").hidden || !$("dialogScrim").hidden || !$("procsScrim").hidden || !$("networkScrim").hidden || !$("notePop").hidden;
+          return !$("menu").hidden || !$("launchMenu").hidden || !$("paletteScrim").hidden || !$("dialogScrim").hidden || !$("procsScrim").hidden || !$("networkScrim").hidden || !$("pictureScrim").hidden || !$("notePop").hidden;
         }
 
         function popupOpen() {
@@ -6746,6 +6746,82 @@ enum WebViewerAssets {
         function launchAgo(seconds, now) {
           return typeof seconds === "number" && isFinite(seconds) ? formatAgo(seconds * 1000, now) : "";
         }
+
+        // ---- Pictures in calls ----
+
+        const BASE64_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+        // The first `count` bytes base64 `text` holds; no atob where the tests run.
+        function base64Head(text, count) {
+          const bytes = [];
+          let bits = 0, value = 0;
+          for (const char of String(text || "")) {
+            const digit = BASE64_DIGITS.indexOf(char === "-" ? "+" : char === "_" ? "/" : char);
+            if (digit < 0) { if (char === "=") break; continue; }
+            value = (value << 6) | digit;
+            bits += 6;
+            if (bits >= 8) {
+              bits -= 8;
+              bytes.push((value >> bits) & 0xff);
+              if (bytes.length >= count) break;
+            }
+          }
+          return bytes;
+        }
+
+        // How many bytes base64 `text` holds.
+        function base64Length(text) {
+          const clean = String(text || "").replace(/[^A-Za-z0-9+/_-]/g, "");
+          return Math.floor(clean.length * 3 / 4);
+        }
+
+        // What a body's first bytes say it is when it is a picture a browser shows:
+        // its media type, else "". Told by the bytes — static files come as
+        // binary/octet-stream as often as not.
+        function imageTypeOfBytes(bytes) {
+          const starts = (magic, at) => magic.every((byte, index) => bytes[(at || 0) + index] === (typeof byte === "string" ? byte.charCodeAt(0) : byte));
+          if (starts([0x89, "P", "N", "G", 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+          if (starts([0xff, 0xd8, 0xff])) return "image/jpeg";
+          if (starts(["G", "I", "F", "8"])) return "image/gif";
+          if (starts(["R", "I", "F", "F"]) && starts(["W", "E", "B", "P"], 8)) return "image/webp";
+          if (starts(["f", "t", "y", "p"], 4)) {
+            const brand = String.fromCharCode(...bytes.slice(8, 12));
+            if (brand === "avif" || brand === "avis") return "image/avif";
+            if (["heic", "heix", "heim", "heis", "mif1", "msf1"].includes(brand)) return "image/heic";
+          }
+          if (starts(["B", "M"]) && bytes.length >= 14 && bytes.slice(6, 10).every((byte) => byte === 0)) return "image/bmp";
+          if (starts([0, 0, 1, 0]) && bytes.length >= 6 && (bytes[4] || bytes[5])) return "image/x-icon";
+          return "";
+        }
+
+        function imageTypeOfBase64(text) {
+          return imageTypeOfBytes(base64Head(text, 16));
+        }
+
+        // An SVG as text: its type says so, or an <svg> root past an XML
+        // declaration, comments and a doctype.
+        function isSVGText(text, contentType) {
+          if (/image\/svg\+xml/i.test(contentType || "")) return true;
+          let rest = String(text || "").replace(/^﻿/, "");
+          for (;;) {
+            rest = rest.replace(/^\s+/, "");
+            const close = rest.startsWith("<!--") ? "-->" : rest.startsWith("<?") || rest.startsWith("<!") ? ">" : "";
+            if (!close) return /^<svg[\s>]/.test(rest);
+            const end = rest.indexOf(close);
+            if (end < 0) return false;
+            rest = rest.slice(end + close.length);
+          }
+        }
+
+        // A link straight to a picture: http or https, its path ending in a
+        // picture's extension — not a template the app fills in (`…/{size}/a.webp`).
+        function isImageLink(value) {
+          return typeof value === "string" && /^https?:\/\/[^\s/?#{}]+\/[^\s?#{}]*\.(?:png|jpe?g|gif|webp|avif|heic|heif|bmp|ico|svg)(?:[?#]\S*)?$/i.test(value.trim());
+        }
+
+        function imageFormatName(type) {
+          return { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP", "image/avif": "AVIF", "image/heic": "HEIC", "image/bmp": "BMP", "image/x-icon": "ICO", "image/svg+xml": "SVG" }[type] || type || "Picture";
+        }
         """#
 
     static let jsLogsJs = #"""
@@ -7966,7 +8042,9 @@ enum WebViewerAssets {
           if (!text) return '<p class="muted small">' + (side === "response" && event.mocked ? "The mock returned no body" : side === "frame" ? "No payload" : "No body") + (byteCount ? " preview — " + escapeHTML(formatBytes(byteCount)) + (side === "frame" ? "" : " sent") : "") + "</p>";
           if (encoding === "base64") {
             const meta = ["Binary, as base64", byteCount != null ? formatBytes(byteCount) : "", byteCount != null && byteCount > Math.floor(text.length * 3 / 4) ? "preview — cut off by the app's logger" : ""].filter(Boolean).join(" · ");
+            const picture = imageTypeOfBase64(text);
             return '<div class="body-bar"><span class="body-meta">' + escapeHTML(meta) + '</span><span class="body-actions">' +
+              (picture ? pictureButtonHTML('data-act="view-image" data-side="' + side + '"', "Show the " + imageFormatName(picture) + " picture") : "") +
               '<button class="btn btn-sm" type="button" data-act="copy-body" data-side="' + side + '">' + icon("copy", "ic-sm") + "Copy</button></span></div>" +
               '<div class="body-view" data-side="' + side + '"><pre class="code" translate="no">' + markHTML(text, needle) + "</pre></div>";
           }
@@ -7987,6 +8065,7 @@ enum WebViewerAssets {
             content = '<pre class="code" translate="no">' + (needle ? markHTML(prettyBody(parsed, text), needle) : parsed.format === "json" ? highlightJSON(text) : escapeHTML(text)) + "</pre>";
           }
           return '<div class="body-bar"><span class="body-meta">' + escapeHTML(meta) + '</span><span class="body-actions">' +
+            (isSVGText(text, contentType) ? pictureButtonHTML('data-act="view-image" data-side="' + side + '"', "Show the SVG picture") : "") +
             (tree ? '<button class="btn btn-sm" type="button" data-act="expand" data-side="' + side + '">Expand all</button><button class="btn btn-sm" type="button" data-act="collapse" data-side="' + side + '">Collapse all</button>' : "") +
             '<button class="btn btn-sm" type="button" data-act="copy-body" data-side="' + side + '">' + icon("copy", "ic-sm") + "Copy</button></span></div>" +
             '<div class="body-view" data-side="' + side + '">' + content + "</div>";
@@ -8007,7 +8086,8 @@ enum WebViewerAssets {
         function treeNodeHTML(node, path, depth, context) {
           const key = node.key == null ? "" : '<span class="jt-key">' + markHTML(node.key, context.needle) + '</span><span class="jt-colon">' + (node.kind === "message" ? " " : ": ") + "</span>";
           if (node.kind === "value") {
-            return '<div class="jt-row">' + key + '<span class="j-' + node.type + '">' + markHTML(node.text, context.needle) + "</span></div>";
+            const link = node.type === "str" && isImageLink(node.value) ? pictureButtonHTML('data-act="view-image-url" data-url="' + escapeHTML(node.value.trim()) + '"', "Show the picture this link points to", "jt-eye") : "";
+            return '<div class="jt-row">' + key + '<span class="j-' + node.type + '">' + markHTML(node.text, context.needle) + "</span>" + link + "</div>";
           }
           const children = node.children || [];
           const fold = context.place + "|" + path;
@@ -8054,6 +8134,112 @@ enum WebViewerAssets {
           return part.bodyPreviewEncoding === "base64" ? text : prettyBody(parseBodyTree(text), text);
         }
 
+        // ---- Pictures ----
+        // A body that is a picture, or a link in one that points to a picture, opens
+        // in a dialog beside the bytes; the bytes stay where they were.
+
+        const picture = { opener: null, objectURL: "", token: 0 };
+
+        function pictureButtonHTML(attributes, label, extraClass) {
+          return '<button class="btn btn-sm btn-icon' + (extraClass ? " " + extraClass : "") + '" type="button" ' + attributes + ' aria-label="' + escapeHTML(label) + '" data-tip="' + escapeHTML(label) + '">' + icon("eye", "ic-sm") + "</button>";
+        }
+
+        // Where the picture a body carried comes from: the server, whose proxy kept
+        // it whole, else the log when it holds all of it.
+        function bodyPicture(event, side) {
+          let text = "", encoding = "", byteCount = null;
+          if (side === "frame") {
+            const frame = selectedFrame(event);
+            const stream = frame ? frame.stream : {};
+            text = stream.payloadPreview || "";
+            encoding = stream.payloadEncoding || "";
+            byteCount = stream.payloadByteCount;
+          } else {
+            const part = (side === "request" ? event.request : event.response) || {};
+            text = part.bodyPreview || "";
+            encoding = part.bodyPreviewEncoding || "";
+            byteCount = part.bodyByteCount;
+          }
+          const binary = encoding === "base64";
+          const type = binary ? imageTypeOfBase64(text) : "image/svg+xml";
+          const logged = binary ? base64Length(text) : new TextEncoder().encode(text).length;
+          const whole = byteCount == null || logged >= byteCount;
+          const kept = side !== "frame" && ((event.rawMetadata || {}).images || []).includes(side);
+          return {
+            title: { request: "Request body", response: "Response body", frame: "Payload" }[side],
+            subtitle: requestPath(event),
+            type,
+            byteCount,
+            path: kept ? "api/v1/network/events/" + encodeURIComponent(event.id) + "/image?side=" + side : "",
+            src: whole ? (binary ? "data:" + type + ";base64," + text : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text)) : "",
+            missing: "Only the first " + formatBytes(logged) + " of this picture were logged — too little to show it.",
+          };
+        }
+
+        // A link's picture comes through the server, fetched from the Mac.
+        function linkPicture(url) {
+          return { title: lastPathSegment(url) || "Picture", subtitle: url, type: "", byteCount: null, path: "api/v1/network/image?url=" + encodeURIComponent(url), src: "", missing: "" };
+        }
+
+        function pictureMeta(type, width, height, byteCount) {
+          return [type ? imageFormatName(type) : "", width && height ? width + " × " + height : "", byteCount != null ? formatBytes(byteCount) : ""].filter(Boolean).join(" · ");
+        }
+
+        async function openPicture(source, opener) {
+          closePicture(false);
+          const token = ++picture.token;
+          picture.opener = opener || document.activeElement;
+          $("pictureTitle").textContent = source.title;
+          $("pictureSource").textContent = source.subtitle || "";
+          $("pictureMeta").textContent = pictureMeta(source.type, 0, 0, source.byteCount);
+          const stage = $("pictureStage");
+          stage.replaceChildren(el("p", { class: "muted small", text: "Loading…" }));
+          $("pictureScrim").hidden = false;
+          $("pictureClose").focus();
+          let src = "", type = source.type, byteCount = source.byteCount, error = "";
+          if (source.path) {
+            try {
+              const blob = await (await api(source.path)).blob();
+              if (token !== picture.token) return;
+              picture.objectURL = URL.createObjectURL(blob);
+              src = picture.objectURL;
+              type = blob.type || type;
+              byteCount = blob.size;
+            } catch (failure) {
+              if (token !== picture.token) return;
+              error = failure.message;
+            }
+          }
+          src = src || source.src;
+          if (!src) {
+            stage.replaceChildren(el("p", { class: "picture-error", text: error || source.missing || "Nothing to show." }));
+            return;
+          }
+          const image = el("img", { alt: source.title, src });
+          image.addEventListener("load", () => { if (token === picture.token) $("pictureMeta").textContent = pictureMeta(type, image.naturalWidth, image.naturalHeight, byteCount); });
+          image.addEventListener("error", () => { if (token === picture.token) stage.replaceChildren(el("p", { class: "picture-error", text: "This browser cannot show " + imageFormatName(type) + " pictures." })); });
+          $("pictureMeta").textContent = pictureMeta(type, 0, 0, byteCount);
+          stage.replaceChildren(image);
+        }
+
+        function closePicture(restore) {
+          if ($("pictureScrim").hidden) return false;
+          picture.token++;
+          $("pictureScrim").hidden = true;
+          $("pictureStage").replaceChildren();
+          if (picture.objectURL) { URL.revokeObjectURL(picture.objectURL); picture.objectURL = ""; }
+          if (restore !== false && picture.opener && picture.opener.isConnected && picture.opener.focus) picture.opener.focus();
+          return true;
+        }
+
+        $("pictureClose").addEventListener("click", () => closePicture());
+        $("pictureScrim").addEventListener("mousedown", (domEvent) => { if (domEvent.target === $("pictureScrim")) closePicture(); });
+        $("pictureScrim").addEventListener("keydown", (domEvent) => {
+          if (domEvent.key === "Escape") { domEvent.preventDefault(); domEvent.stopPropagation(); closePicture(); }
+          // The close button is all there is to focus.
+          if (domEvent.key === "Tab") { domEvent.preventDefault(); $("pictureClose").focus(); }
+        });
+
         networkView.detail.addEventListener("click", (domEvent) => {
           const tab = domEvent.target.closest("[data-dtab]");
           if (tab) { pickDetailTab(tab.dataset.dtab); renderNetworkDetail(); networkView.detail.querySelector('[data-dtab="' + tab.dataset.dtab + '"]').focus(); return; }
@@ -8069,6 +8255,8 @@ enum WebViewerAssets {
           if (act === "mock") copyText(mockYaml(event), "Mock copied — paste it into a test's mocks:");
           if (act === "close") { networkList.select(null); networkList.focus(); }
           if (act === "copy-body") copyText(bodyText(event, action.dataset.side), { request: "Request body", response: "Response body", frame: "Payload" }[action.dataset.side] + " copied");
+          if (act === "view-image") openPicture(bodyPicture(event, action.dataset.side), action);
+          if (act === "view-image-url") openPicture(linkPicture(action.dataset.url), action);
           if (act === "view-tree" || act === "view-raw") { network.bodyView = act === "view-tree" ? "tree" : "raw"; store("network.bodyView", network.bodyView); renderNetworkDetail(); }
           if (act === "split") { network.split = !network.split; store("network.split", network.split); renderNetworkDetail(); }
           if (act === "next-match" || act === "prev-match") stepMatch(act === "next-match" ? 1 : -1);
@@ -13372,6 +13560,9 @@ enum WebViewerAssets {
         .btn-primary:hover { background: var(--accent-hover); }
         .btn-course { border-color: var(--course-line); background: var(--course-bg); color: var(--course); }
         .btn-danger { color: var(--err); }
+        /* An icon alone: square, the same height as the row it sits in. */
+        .btn-icon { justify-content: center; width: 24px; padding: 0; color: var(--ink2); }
+        .btn-icon:hover { color: var(--ink1); }
 
         .kv { display: grid; grid-template-columns: minmax(110px, 32%) 1fr; column-gap: var(--sp-3); row-gap: 3px; margin: 0 0 var(--sp-3); font: var(--fs-11)/1.5 var(--font-mono); }
         .kv dt { color: var(--ink2); overflow-wrap: anywhere; }
@@ -13468,6 +13659,9 @@ enum WebViewerAssets {
         .jt details:not([open]) > .jt-kids, .jt details:not([open]) > .jt-close { display: none; }
         .jt details[open] > summary .jt-sum { display: none; }
         .jt-key { color: var(--ink2); }
+        /* The eye after a link to a picture: small, on the line of its value. */
+        .jt .jt-eye { width: 18px; height: 18px; margin-left: 6px; vertical-align: -4px; border-color: transparent; background: none; }
+        .jt .jt-eye:hover { border-color: var(--line-thin); background: var(--g2); }
         .jt-sum, .jt-brace, .jt-cut { color: var(--ink3); }
         .jt-sum { margin-left: 4px; }
         .j-enum, .j-raw { color: var(--ink1); }
@@ -13890,6 +14084,19 @@ enum WebViewerAssets {
 
         /* Open on another device: the QR code on white, whatever the theme, for the camera. */
         .network-dialog { width: min(640px, calc(100vw - 32px)); padding: 0; }
+        /* A picture from a call: on a checkerboard, so a transparent one shows its
+           edges, at its own size up to the window. */
+        .picture-dialog { display: flex; flex-direction: column; width: auto; min-width: min(360px, calc(100vw - 32px)); max-width: min(960px, calc(100vw - 32px)); max-height: 82vh; padding: 0; overflow: hidden; }
+        .picture-dialog h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .picture-source { padding: 6px var(--sp-4); border-bottom: 1px solid var(--line-thin); color: var(--ink3); font-size: var(--fs-11); overflow-wrap: anywhere; }
+        .picture-source:empty { display: none; }
+        .picture-stage {
+          display: grid; flex: 1 1 auto; place-items: center; min-height: 160px; padding: var(--sp-4); overflow: auto;
+          background: repeating-conic-gradient(var(--g3) 0% 25%, var(--g1) 0% 50%) 50% / 16px 16px;
+        }
+        .picture-stage img { display: block; max-width: 100%; max-height: calc(82vh - 120px); object-fit: contain; }
+        .picture-stage p { margin: 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); background: var(--g2); }
+        .picture-error { color: var(--err); }
         .network-body { display: flex; gap: var(--sp-4); padding: var(--sp-4); align-items: flex-start; }
         .network-qr { flex: none; width: 176px; height: 176px; padding: 10px; background: var(--qr-paper); border-radius: var(--r-2); image-rendering: pixelated; }
         .network-facts { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
@@ -14026,6 +14233,7 @@ enum WebViewerAssets {
               <symbol id="i-ruler" viewBox="0 0 16 16"><rect x="1.5" y="5" width="13" height="6" rx="1"/><path d="M4 5v2.2M6.5 5v3.2M9 5v2.2M11.5 5v3.2"/></symbol>
               <symbol id="i-follow" viewBox="0 0 16 16"><path d="M8 2.5v10M3.5 8.5 8 13l4.5-4.5"/></symbol>
               <symbol id="i-paste" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="11" rx="1.2"/><path d="M6 3V2.4a.4.4 0 0 1 .4-.4h3.2a.4.4 0 0 1 .4.4V3M5.5 7h5M5.5 9.5h5M5.5 12h3"/></symbol>
+              <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8S3.9 3.5 8 3.5 14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></symbol>
               <symbol id="i-photo" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.2"/><circle cx="6" cy="6.5" r="1.2"/><path d="m2.5 12 4-3.5 3 2.5 2-1.5 2.5 2"/></symbol>
               <symbol id="i-mock" viewBox="0 0 16 16"><path d="M3 3.5h10v3.8a5 5 0 0 1-10 0Z"/><path d="M5.8 7h.01M10.2 7h.01M6 9.6c1.2.9 2.8.9 4 0"/></symbol>
               <symbol id="i-terminal" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.2"/><path d="m4.5 6 2.5 2-2.5 2M8.5 10.5h3"/></symbol>
@@ -14201,6 +14409,18 @@ enum WebViewerAssets {
               <div class="procs-mac" id="procsMac" role="group" aria-label="The Mac's memory and CPU" hidden></div>
               <div class="procs-body" id="procsBody" tabindex="0" role="region" aria-label="Simulators and processes"></div>
               <div class="procs-foot" id="procsFoot"></div>
+            </div>
+          </div>
+          <div class="scrim" id="pictureScrim" hidden>
+            <div class="dialog picture-dialog" role="dialog" aria-modal="true" aria-labelledby="pictureTitle" aria-describedby="pictureMeta">
+              <div class="procs-head">
+                <h2 id="pictureTitle" translate="no"></h2>
+                <span class="procs-summary mono" id="pictureMeta"></span>
+                <span class="ptool-spacer"></span>
+                <button class="tb-btn" type="button" id="pictureClose" aria-label="Close" data-tip="Close" data-key="Esc"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="picture-source mono" id="pictureSource" translate="no"></div>
+              <div class="picture-stage" id="pictureStage"></div>
             </div>
           </div>
           <div class="scrim" id="networkScrim" hidden>

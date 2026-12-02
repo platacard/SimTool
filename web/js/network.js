@@ -652,7 +652,9 @@ function bodyHTML(event, side, text, byteCount, contentType, needle, encoding) {
   if (!text) return '<p class="muted small">' + (side === "response" && event.mocked ? "The mock returned no body" : side === "frame" ? "No payload" : "No body") + (byteCount ? " preview — " + escapeHTML(formatBytes(byteCount)) + (side === "frame" ? "" : " sent") : "") + "</p>";
   if (encoding === "base64") {
     const meta = ["Binary, as base64", byteCount != null ? formatBytes(byteCount) : "", byteCount != null && byteCount > Math.floor(text.length * 3 / 4) ? "preview — cut off by the app's logger" : ""].filter(Boolean).join(" · ");
+    const picture = imageTypeOfBase64(text);
     return '<div class="body-bar"><span class="body-meta">' + escapeHTML(meta) + '</span><span class="body-actions">' +
+      (picture ? pictureButtonHTML('data-act="view-image" data-side="' + side + '"', "Show the " + imageFormatName(picture) + " picture") : "") +
       '<button class="btn btn-sm" type="button" data-act="copy-body" data-side="' + side + '">' + icon("copy", "ic-sm") + "Copy</button></span></div>" +
       '<div class="body-view" data-side="' + side + '"><pre class="code" translate="no">' + markHTML(text, needle) + "</pre></div>";
   }
@@ -673,6 +675,7 @@ function bodyHTML(event, side, text, byteCount, contentType, needle, encoding) {
     content = '<pre class="code" translate="no">' + (needle ? markHTML(prettyBody(parsed, text), needle) : parsed.format === "json" ? highlightJSON(text) : escapeHTML(text)) + "</pre>";
   }
   return '<div class="body-bar"><span class="body-meta">' + escapeHTML(meta) + '</span><span class="body-actions">' +
+    (isSVGText(text, contentType) ? pictureButtonHTML('data-act="view-image" data-side="' + side + '"', "Show the SVG picture") : "") +
     (tree ? '<button class="btn btn-sm" type="button" data-act="expand" data-side="' + side + '">Expand all</button><button class="btn btn-sm" type="button" data-act="collapse" data-side="' + side + '">Collapse all</button>' : "") +
     '<button class="btn btn-sm" type="button" data-act="copy-body" data-side="' + side + '">' + icon("copy", "ic-sm") + "Copy</button></span></div>" +
     '<div class="body-view" data-side="' + side + '">' + content + "</div>";
@@ -693,7 +696,8 @@ function treeHasNeedle(node, needle) {
 function treeNodeHTML(node, path, depth, context) {
   const key = node.key == null ? "" : '<span class="jt-key">' + markHTML(node.key, context.needle) + '</span><span class="jt-colon">' + (node.kind === "message" ? " " : ": ") + "</span>";
   if (node.kind === "value") {
-    return '<div class="jt-row">' + key + '<span class="j-' + node.type + '">' + markHTML(node.text, context.needle) + "</span></div>";
+    const link = node.type === "str" && isImageLink(node.value) ? pictureButtonHTML('data-act="view-image-url" data-url="' + escapeHTML(node.value.trim()) + '"', "Show the picture this link points to", "jt-eye") : "";
+    return '<div class="jt-row">' + key + '<span class="j-' + node.type + '">' + markHTML(node.text, context.needle) + "</span>" + link + "</div>";
   }
   const children = node.children || [];
   const fold = context.place + "|" + path;
@@ -740,6 +744,112 @@ function bodyText(event, side) {
   return part.bodyPreviewEncoding === "base64" ? text : prettyBody(parseBodyTree(text), text);
 }
 
+// ---- Pictures ----
+// A body that is a picture, or a link in one that points to a picture, opens
+// in a dialog beside the bytes; the bytes stay where they were.
+
+const picture = { opener: null, objectURL: "", token: 0 };
+
+function pictureButtonHTML(attributes, label, extraClass) {
+  return '<button class="btn btn-sm btn-icon' + (extraClass ? " " + extraClass : "") + '" type="button" ' + attributes + ' aria-label="' + escapeHTML(label) + '" data-tip="' + escapeHTML(label) + '">' + icon("eye", "ic-sm") + "</button>";
+}
+
+// Where the picture a body carried comes from: the server, whose proxy kept
+// it whole, else the log when it holds all of it.
+function bodyPicture(event, side) {
+  let text = "", encoding = "", byteCount = null;
+  if (side === "frame") {
+    const frame = selectedFrame(event);
+    const stream = frame ? frame.stream : {};
+    text = stream.payloadPreview || "";
+    encoding = stream.payloadEncoding || "";
+    byteCount = stream.payloadByteCount;
+  } else {
+    const part = (side === "request" ? event.request : event.response) || {};
+    text = part.bodyPreview || "";
+    encoding = part.bodyPreviewEncoding || "";
+    byteCount = part.bodyByteCount;
+  }
+  const binary = encoding === "base64";
+  const type = binary ? imageTypeOfBase64(text) : "image/svg+xml";
+  const logged = binary ? base64Length(text) : new TextEncoder().encode(text).length;
+  const whole = byteCount == null || logged >= byteCount;
+  const kept = side !== "frame" && ((event.rawMetadata || {}).images || []).includes(side);
+  return {
+    title: { request: "Request body", response: "Response body", frame: "Payload" }[side],
+    subtitle: requestPath(event),
+    type,
+    byteCount,
+    path: kept ? "api/v1/network/events/" + encodeURIComponent(event.id) + "/image?side=" + side : "",
+    src: whole ? (binary ? "data:" + type + ";base64," + text : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text)) : "",
+    missing: "Only the first " + formatBytes(logged) + " of this picture were logged — too little to show it.",
+  };
+}
+
+// A link's picture comes through the server, fetched from the Mac.
+function linkPicture(url) {
+  return { title: lastPathSegment(url) || "Picture", subtitle: url, type: "", byteCount: null, path: "api/v1/network/image?url=" + encodeURIComponent(url), src: "", missing: "" };
+}
+
+function pictureMeta(type, width, height, byteCount) {
+  return [type ? imageFormatName(type) : "", width && height ? width + " × " + height : "", byteCount != null ? formatBytes(byteCount) : ""].filter(Boolean).join(" · ");
+}
+
+async function openPicture(source, opener) {
+  closePicture(false);
+  const token = ++picture.token;
+  picture.opener = opener || document.activeElement;
+  $("pictureTitle").textContent = source.title;
+  $("pictureSource").textContent = source.subtitle || "";
+  $("pictureMeta").textContent = pictureMeta(source.type, 0, 0, source.byteCount);
+  const stage = $("pictureStage");
+  stage.replaceChildren(el("p", { class: "muted small", text: "Loading…" }));
+  $("pictureScrim").hidden = false;
+  $("pictureClose").focus();
+  let src = "", type = source.type, byteCount = source.byteCount, error = "";
+  if (source.path) {
+    try {
+      const blob = await (await api(source.path)).blob();
+      if (token !== picture.token) return;
+      picture.objectURL = URL.createObjectURL(blob);
+      src = picture.objectURL;
+      type = blob.type || type;
+      byteCount = blob.size;
+    } catch (failure) {
+      if (token !== picture.token) return;
+      error = failure.message;
+    }
+  }
+  src = src || source.src;
+  if (!src) {
+    stage.replaceChildren(el("p", { class: "picture-error", text: error || source.missing || "Nothing to show." }));
+    return;
+  }
+  const image = el("img", { alt: source.title, src });
+  image.addEventListener("load", () => { if (token === picture.token) $("pictureMeta").textContent = pictureMeta(type, image.naturalWidth, image.naturalHeight, byteCount); });
+  image.addEventListener("error", () => { if (token === picture.token) stage.replaceChildren(el("p", { class: "picture-error", text: "This browser cannot show " + imageFormatName(type) + " pictures." })); });
+  $("pictureMeta").textContent = pictureMeta(type, 0, 0, byteCount);
+  stage.replaceChildren(image);
+}
+
+function closePicture(restore) {
+  if ($("pictureScrim").hidden) return false;
+  picture.token++;
+  $("pictureScrim").hidden = true;
+  $("pictureStage").replaceChildren();
+  if (picture.objectURL) { URL.revokeObjectURL(picture.objectURL); picture.objectURL = ""; }
+  if (restore !== false && picture.opener && picture.opener.isConnected && picture.opener.focus) picture.opener.focus();
+  return true;
+}
+
+$("pictureClose").addEventListener("click", () => closePicture());
+$("pictureScrim").addEventListener("mousedown", (domEvent) => { if (domEvent.target === $("pictureScrim")) closePicture(); });
+$("pictureScrim").addEventListener("keydown", (domEvent) => {
+  if (domEvent.key === "Escape") { domEvent.preventDefault(); domEvent.stopPropagation(); closePicture(); }
+  // The close button is all there is to focus.
+  if (domEvent.key === "Tab") { domEvent.preventDefault(); $("pictureClose").focus(); }
+});
+
 networkView.detail.addEventListener("click", (domEvent) => {
   const tab = domEvent.target.closest("[data-dtab]");
   if (tab) { pickDetailTab(tab.dataset.dtab); renderNetworkDetail(); networkView.detail.querySelector('[data-dtab="' + tab.dataset.dtab + '"]').focus(); return; }
@@ -755,6 +865,8 @@ networkView.detail.addEventListener("click", (domEvent) => {
   if (act === "mock") copyText(mockYaml(event), "Mock copied — paste it into a test's mocks:");
   if (act === "close") { networkList.select(null); networkList.focus(); }
   if (act === "copy-body") copyText(bodyText(event, action.dataset.side), { request: "Request body", response: "Response body", frame: "Payload" }[action.dataset.side] + " copied");
+  if (act === "view-image") openPicture(bodyPicture(event, action.dataset.side), action);
+  if (act === "view-image-url") openPicture(linkPicture(action.dataset.url), action);
   if (act === "view-tree" || act === "view-raw") { network.bodyView = act === "view-tree" ? "tree" : "raw"; store("network.bodyView", network.bodyView); renderNetworkDetail(); }
   if (act === "split") { network.split = !network.split; store("network.split", network.split); renderNetworkDetail(); }
   if (act === "next-match" || act === "prev-match") stepMatch(act === "next-match" ? 1 : -1);

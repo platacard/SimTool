@@ -58,6 +58,43 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "dropKind('notes.txt', 'text/plain', false)"), "none")
     }
 
+    // MARK: - Pictures
+
+    // A body is a picture by its bytes — the start a log holds is enough —
+    // whatever its Content-Type says.
+    func testAPictureIsToldByTheStartOfItsBase64() throws {
+        let context = try makeContext()
+        // The start of a WebP icon as a static file server sent it, binary/octet-stream.
+        XCTAssertEqual(value(context, "imageTypeOfBase64('UklGRqACAABXRUJQVlA4WAoAAAAQAAAARwAARwAAQUxQSAsCAAABgFVrb9jGEMwgYdBAMAQzqBk0')"), "image/webp")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('iVBORw0KGgoAAAANSUhEUgAA')"), "image/png")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('/9j/4AAQSkZJRgABAQ')"), "image/jpeg")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('R0lGODlhAQABAIAAAP')"), "image/gif")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('AAAAHGZ0eXBhdmlmAAAAAGF2aWY=')"), "image/avif")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('eyJuYW1lIjoiQk1XIn0=')"), "", "JSON is no picture")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('')"), "")
+        XCTAssertEqual(value(context, "base64Length('UklGRqACAABXRUJQ')"), "12")
+        XCTAssertEqual(value(context, "imageFormatName('image/webp')"), "WebP")
+    }
+
+    func testAnSVGIsToldByItsTypeOrItsRoot() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "isSVGText('<?xml version=\"1.0\"?>\\n<!-- icon --><!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>', '')"), "true")
+        XCTAssertEqual(value(context, "isSVGText('whatever', 'image/svg+xml; charset=utf-8')"), "true")
+        XCTAssertEqual(value(context, "isSVGText('<html><svg></svg></html>', 'text/html')"), "false")
+        XCTAssertEqual(value(context, "isSVGText('<svgx>', '')"), "false")
+    }
+
+    // An eye goes after a link straight to a picture, not after any link.
+    func testALinkToAPictureIsOneWhosePathEndsInAPicturesExtension() throws {
+        let context = try makeContext()
+        for link in ["https://cdn.example/static/icons/x3/transfer.webp", "http://cdn.example/a/b.PNG?v=3", "https://cdn.example/x.jpeg#top", "https://cdn.example/logo.svg"] {
+            XCTAssertEqual(value(context, "isImageLink('\(link)')"), "true", link)
+        }
+        for other in ["https://cdn.example/x.webp.html", "https://cdn.example/", "ftp://cdn.example/a.png", "transfer.webp", "https://cdn.example/a.png and more", "https://cdn.example/png", "https://cdn.example/cards/{size}/card.webp"] {
+            XCTAssertEqual(value(context, "isImageLink('\(other)')"), "false", other)
+        }
+    }
+
     func testHTTPStatusSeverityFollowsTheStatusClass() throws {
         let context = try makeContext()
         func severity(_ code: Int) -> String {

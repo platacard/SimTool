@@ -124,6 +124,21 @@ final class ProxyIntegrationTests: XCTestCase {
         XCTAssertFalse(body.contains("secret-value"))
     }
 
+    func testAPictureIsKeptWholeBesideTheStartTheLogHolds() throws {
+        let client = try decryptedClient()
+        defer { client.close() }
+        let frames = try client.request([":method": "GET", ":scheme": "https", ":path": "/static/icon.webp", ":authority": testHost], body: nil)
+        XCTAssertEqual(frames.dataBytes, testPicture)
+        let call = try XCTUnwrap(sink.wait { $0.contains { $0.request.path == "/static/icon.webp" } }.first { $0.request.path == "/static/icon.webp" })
+        XCTAssertEqual(call.response?.bodyPreviewEncoding, "base64")
+        XCTAssertLessThan(Data(base64Encoded: call.response?.bodyPreview ?? "")?.count ?? .max, testPicture.count, "the log holds only the start")
+        XCTAssertEqual(call.rawMetadata["images"], .array([.string("response")]))
+        let kept = try XCTUnwrap(proxy.images.image(id: call.id, side: "response"))
+        XCTAssertEqual(kept.mimeType, "image/webp")
+        XCTAssertEqual(Array(kept.data), testPicture)
+        XCTAssertNil(proxy.images.image(id: call.id, side: "request"), "a GET carried no picture")
+    }
+
     func testAppThatDoesNotTrustTheAuthorityDegradesTheHost() throws {
         let refusing = TestClient()
         let (channel, status) = try refusing.connect(proxyPort: proxy.port, target: target, token: token)
