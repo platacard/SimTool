@@ -3,12 +3,21 @@ import Network
 
 /// Sends an app's network connections through the proxy SimTool offers it.
 ///
-/// SimTool sets `SIMTOOL_PROXY_URL` when it launches the app on a physical
-/// iPhone or iPad from a server open to the network: an HTTP CONNECT proxy
-/// behind the server's TLS, `https://simtool:<token>@<the Mac>:<port>`. Routed
-/// through it, the app reaches what the Mac reaches — over the Mac's VPN —
-/// while the device has none. TLS from the app to its backends stays end to
-/// end: the proxy sees the host and the port only.
+/// SimTool sets `SIMTOOL_PROXY_URL` when it launches the app:
+///
+/// - on a physical iPhone or iPad from a server open to the network — an
+///   HTTP CONNECT proxy behind the server's TLS,
+///   `https://<launch>:<token>@<the Mac>:<port>`. Routed through it, the app
+///   reaches what the Mac reaches — over the Mac's VPN — while the device has
+///   none;
+/// - in the simulator and on a device, when the project names hosts in
+///   `network.intercept` (proxy mode) — `http://<launch>:<token>@127.0.0.1:<port>`
+///   in the simulator. SimTool's proxy then decrypts the traffic to those
+///   hosts with its interception authority and logs every call, and the app
+///   is launched with `SIMTOOL_NETWORK_LOGGER=0`.
+///
+/// Traffic to any other host goes through as it is: the proxy sees its host
+/// and port only.
 ///
 /// The route covers every Network.framework connection of the process —
 /// URLSession, and SwiftNIO on Network.framework (gRPC, Connect) — from the
@@ -21,11 +30,11 @@ import Network
 /// #endif
 /// ```
 ///
-/// Without the variable — a simulator, a launch SimTool did not make —
-/// nothing changes. What is the app's own stays outside: hosts it reaches
-/// directly (`excluding`), or the only hosts it routes (`only`), and where
-/// to log. SimTool's server itself, where its loggers report, is always
-/// reached directly.
+/// Without the variable — a launch SimTool did not make — nothing changes.
+/// What is the app's own stays outside: hosts it reaches directly
+/// (`excluding`), or the only hosts it routes (`only`), and where to log.
+/// SimTool's server itself, where its loggers report, is always reached
+/// directly.
 public enum SimToolProxy {
     public static let environmentKey = "SIMTOOL_PROXY_URL"
 

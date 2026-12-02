@@ -90,6 +90,17 @@ TestFlight, and App Store builds never auto-enable, and an explicit
 `--env SIMTOOL_NETWORK_LOGGER=1 --env SIMTOOL_SERVER_URL=…` (see
 [Building and launching apps](app-build.md)).
 
+## SimTool's proxy instead
+
+A project that names its backend hosts in `network.intercept` gets its app's
+calls from SimTool's proxy instead ([SimTool's proxy](proxy.md)): no
+interceptor, any protocol on HTTP/2, the app's network layer untouched. The app
+calls `SimToolProxy.routeConnections()` once at its start, in the simulator as
+on a device, and SimTool launches it with `SIMTOOL_NETWORK_LOGGER=0` — the
+logger stays off, whatever its version, and the calls are not shown twice. The
+logger is still the way to report what the proxy cannot see: a protocol over
+Bluetooth or a local socket, a call the app answers itself.
+
 ## On a physical device
 
 On an iPhone or iPad SimTool launches from `serve --device <device> --network`,
@@ -99,7 +110,8 @@ device's own loopback; the device has to trust SimTool's certificate
 
 The same launch carries `SIMTOOL_PROXY_URL`: a proxy through the Mac, so the
 app reaches backends the Mac reaches — over its VPN — without one on the
-device. `SimToolProxy` routes the app's Network.framework connections through
+device. In proxy mode the same route is how the app's calls are decrypted and
+logged, in the simulator too, where the proxy is on the Mac's loopback. `SimToolProxy` routes the app's Network.framework connections through
 it — URLSession, and SwiftNIO on Network.framework (gRPC, Connect) — once,
 before the first connection:
 

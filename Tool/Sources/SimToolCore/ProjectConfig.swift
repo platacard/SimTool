@@ -242,12 +242,14 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     /// How long a simulator SimTool holds may go unused before it is shut down
     /// (`idleTimeout:`, as in `15m`; `off` is 0, never). Nil for the default.
     public var idleTimeout: TimeInterval?
+    /// What SimTool's proxy decrypts and logs (`network:`); empty without it.
+    public var network: ProjectNetworkConfig
     /// Absolute path of the loaded config file. Populated by the loader; not part
     /// of the YAML schema.
     public var sourcePath: String
 
     private enum CodingKeys: String, CodingKey {
-        case simulator, bundleId, build, server, deeplinks, profiles, networkLogger, stateLogger, idleTimeout
+        case simulator, bundleId, build, server, deeplinks, profiles, networkLogger, stateLogger, idleTimeout, network
     }
 
     public init(
@@ -260,6 +262,7 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
         networkLogger: Bool = true,
         stateLogger: Bool = true,
         idleTimeout: TimeInterval? = nil,
+        network: ProjectNetworkConfig = ProjectNetworkConfig(),
         sourcePath: String = ""
     ) {
         self.simulator = simulator
@@ -271,6 +274,7 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
         self.networkLogger = networkLogger
         self.stateLogger = stateLogger
         self.idleTimeout = idleTimeout
+        self.network = network
         self.sourcePath = sourcePath
     }
 
@@ -285,6 +289,7 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
         networkLogger = try container.decodeIfPresent(Bool.self, forKey: .networkLogger) ?? true
         stateLogger = try container.decodeIfPresent(Bool.self, forKey: .stateLogger) ?? true
         idleTimeout = try container.decodeIfPresent(TimeInterval.self, forKey: .idleTimeout)
+        network = try container.decodeIfPresent(ProjectNetworkConfig.self, forKey: .network) ?? ProjectNetworkConfig()
         sourcePath = ""
     }
 
@@ -642,6 +647,7 @@ public enum ProjectConfigLoader {
                     throw SimToolError("Invalid `idleTimeout` '\(raw.text)' in \(fileName): use seconds or a number with s, m or h, as in 900, 15m or 1h; off to never shut the simulator down.")
                 }
             },
+            network: try raw.network?.validated(fileName: fileName) { resolvePath($0, relativeTo: projectRoot) } ?? ProjectNetworkConfig(),
             sourcePath: sourceURL.path
         )
     }
@@ -667,6 +673,7 @@ struct RawProjectConfig: Decodable {
     var stateLogger: Bool?
     /// `900`, `15m`, `off`: text, so a unit can follow the number.
     var idleTimeout: YAMLScalarText?
+    var network: RawProjectNetworkConfig?
 
     struct RawBuild: Decodable {
         var workspace: String?

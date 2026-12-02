@@ -44,6 +44,9 @@ POST /api/v1/network/events
 GET /api/v1/network/events?protocol=<name>&session=<id>&since=<iso8601>&limit=200
 GET /api/v1/mocks
 GET /api/v1/mocks/ack
+GET /api/v1/proxy
+POST /api/v1/proxy/reset
+POST /api/v1/proxy/launch
 GET /api/v1/activity?since=<revision>&limit=200
 POST /api/v1/activity
 GET /api/v1/tests/<session-id>/evidence/<file>
@@ -533,3 +536,27 @@ socket also carries a reader's own stream's `got` and `pace`
 (`/stream.avcc?sid=` above).
 
 `SimToolClient` exposes these routes as typed async Swift calls.
+
+## SimTool's proxy
+
+`GET /api/v1/proxy` answers what the server's proxy does ([SimTool's
+proxy](proxy.md)): `active`, `intercepting` (proxy mode: it decrypts the
+project's hosts), its loopback `port`, the `intercept` list, the interception
+`authority` (`certificate` path, `fingerprint`, name `constraints`), every
+`hosts` entry it saw with its `mode` (`mitm`, `blind`, `degraded` with a
+`reason` and `since`) and `connections`, the last `launches` it was given
+(`bundleId`, `pid`, `connections`), and `warnings` — an app that never went
+through it since its launch, a host it gave up decrypting. The `network`
+topic of `GET /api/v1/events` carries the same as `proxy` when it changes.
+
+`POST /api/v1/proxy/reset` with `{"host": "api.example.com"}` puts a host the
+proxy gave up on back on decryption; without `host`, every one. It answers the
+hosts reset.
+
+`POST /api/v1/proxy/launch` with `{"bundleId": "…"}` answers the variables a
+launch of that app made outside the server (a test run, a script) adds in
+proxy mode — `{"intercepting": true, "environment": {"SIMTOOL_PROXY_URL": …,
+"SIMTOOL_NETWORK_LOGGER": "0"}}` — after giving the simulator the
+interception authority; `intercepting: false` and no variables otherwise.
+Telling the server of the launch afterwards (`POST /api/v1/app/launched`, with
+those variables and the pid) lets it attribute the app's calls to its launch.

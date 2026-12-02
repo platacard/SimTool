@@ -249,6 +249,26 @@ public struct SimToolClient: Sendable {
         _ = try await sendJSON(Answer.self, path: "app/launched", payload: record, method: "POST")
     }
 
+    /// SimTool's proxy as the server runs it (`GET /api/v1/proxy`), read as `type`.
+    public func proxyStatus<T: Decodable>(as type: T.Type) async throws -> T {
+        try await getJSON(type, path: "proxy")
+    }
+
+    /// Puts a host the proxy gave up on back on decryption; nil: every one.
+    /// Answers the hosts reset.
+    public func resetProxy(host: String?) async throws -> [String] {
+        struct Body: Encodable { var host: String? }
+        struct Answer: Decodable { var reset: [String] }
+        return try await sendJSON(Answer.self, path: "proxy/reset", payload: Body(host: host), method: "POST").reset
+    }
+
+    /// What a launch of `app` gets from SimTool's proxy: in proxy mode its
+    /// `SIMTOOL_PROXY_URL` and the network logger off; empty otherwise.
+    public func proxyLaunchEnvironment(app: String) async throws -> ProxyLaunchEnvironmentPayload {
+        struct Body: Encodable { var bundleId: String }
+        return try await sendJSON(ProxyLaunchEnvironmentPayload.self, path: "proxy/launch", payload: Body(bundleId: app), method: "POST")
+    }
+
     public func startTestSession(title: String, video: Bool = true) async throws -> TestSession {
         try await startTestSession(TestSessionStartRequest(title: title, video: video))
     }

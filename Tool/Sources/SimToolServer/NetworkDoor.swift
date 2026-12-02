@@ -33,6 +33,9 @@ final class NetworkDoor: @unchecked Sendable {
     private let landing: @Sendable (_ host: String?) -> String
     /// SimTool's certificate authority, downloadable over plain HTTP too.
     private let authority: Data?
+    /// SimTool's interception authority, for a test device to trust: the
+    /// proxy decrypts the project's hosts with it.
+    private let interceptionAuthority: Data?
     private let queue = DispatchQueue(label: "simtool.network-door", qos: .userInteractive)
     private let lock = NSLock()
     private var listening: Int32 = -1
@@ -60,8 +63,9 @@ final class NetworkDoor: @unchecked Sendable {
     ///   - networkPort: the server for the network, on 127.0.0.1.
     ///   - landing: the page a plain request from the network gets, for the
     ///     Host it named.
-    init(port: UInt16, localPort: UInt16, networkPort: UInt16, identity: NetworkServerIdentity, tunnel: DoorTunnelPolicy? = nil, landing: @escaping @Sendable (_ host: String?) -> String) {
+    init(port: UInt16, localPort: UInt16, networkPort: UInt16, identity: NetworkServerIdentity, tunnel: DoorTunnelPolicy? = nil, interceptionAuthority: Data? = nil, landing: @escaping @Sendable (_ host: String?) -> String) {
         self.tunnel = tunnel
+        self.interceptionAuthority = interceptionAuthority
         self.port = port
         self.localPort = localPort
         self.networkPort = networkPort
@@ -201,7 +205,9 @@ final class NetworkDoor: @unchecked Sendable {
         } else if local {
             SocketSplice.run(client: client, first: first, port: localPort)
         } else {
-            PlainRequest(socket: client, head: first, authority: authority, page: landing).respond()
+            var request = PlainRequest(socket: client, head: first, authority: authority, page: landing)
+            request.interceptionAuthority = interceptionAuthority
+            request.respond()
         }
     }
 
@@ -420,6 +426,7 @@ struct PlainRequest {
     let socket: Int32
     var head: Data
     let authority: Data?
+    var interceptionAuthority: Data? = nil
     let page: @Sendable (_ host: String?) -> String
     private static let limit = 16 * 1024
 
@@ -439,12 +446,12 @@ struct PlainRequest {
             if count <= 0 { Darwin.close(socket); return }
             head.append(contentsOf: buffer[0..<count])
         }
-        _ = SocketIO.writeAll(socket, Self.response(to: head, authority: authority, page: page))
+        _ = SocketIO.writeAll(socket, Self.response(to: head, authority: authority, interceptionAuthority: interceptionAuthority, page: page))
         Darwin.shutdown(socket, SHUT_WR)
         Darwin.close(socket)
     }
 
-    static func response(to head: Data, authority: Data?, page: (_ host: String?) -> String) -> Data {
+    static func response(to head: Data, authority: Data?, interceptionAuthority: Data? = nil, page: (_ host: String?) -> String) -> Data {
         let text = String(decoding: head.prefix(limit), as: UTF8.self)
         let lines = text.components(separatedBy: "\r\n")
         let requestLine = lines.first?.split(separator: " ") ?? []
@@ -456,6 +463,8 @@ struct PlainRequest {
         if reads, path == NetworkPages.authorityPath, let authority {
             // Safari on iOS offers a certificate of this type as a profile to install.
             (status, type, body) = ("200 OK", "application/x-x509-ca-cert", authority)
+        } else if reads, path == NetworkPages.interceptionAuthorityPath, let interceptionAuthority {
+            (status, type, body) = ("200 OK", "application/x-x509-ca-cert", interceptionAuthority)
         } else if reads, !path.hasPrefix("/api/"), path != "/stream.avcc" {
             (status, type, body) = ("200 OK", "text/html; charset=utf-8", Data(page(host).utf8))
         } else {

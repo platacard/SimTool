@@ -92,13 +92,18 @@ heard, from its launch on.
 Backends a company reaches only over its VPN are out of reach for a device
 without that VPN. The server then offers the app a way through the Mac: an
 HTTP CONNECT proxy behind its TLS, on its own port, given to the app it
-launches as `SIMTOOL_PROXY_URL` — `https://simtool:<token>@<this Mac>:<port>`.
-A connection through it leaves from the Mac, by the Mac's routes and VPN; TLS
-to the backend runs inside the tunnel, so the proxy sees the host and port
-only. Only the token opens it — a new one each time the server starts, unless
-`SIMTOOL_PROXY_TOKEN` pins one (16 or more letters, digits, `-` or `_`) — and
-this Mac's own loopback is not a destination. SimTool's log names each host the
-app reached through it.
+launches as `SIMTOOL_PROXY_URL` — `https://<launch>:<token>@<this Mac>:<port>`.
+The door checks the token and hands each CONNECT to SimTool's proxy on the
+Mac's loopback. A connection through it leaves from the Mac, by the Mac's
+routes and VPN; TLS to the backend runs inside the tunnel, so the proxy sees the
+host and port only — unless the project lists the host in `network.intercept`,
+whose traffic the proxy decrypts and logs ([SimTool's proxy](proxy.md); the
+device then trusts SimTool's interception authority, offered on the same page
+as its certificate). Only the token opens it — a new one each time the server
+starts, unless `SIMTOOL_PROXY_TOKEN` pins one (16 or more letters, digits, `-`
+or `_`) — and this Mac's own loopback is not a destination. The Network tab
+shows each connection through it as a `tunnel` row: its host, how long it was
+open and how much went each way.
 
 An app opts in, in its debug build, with the network logger SDK: one call
 before its first connection routes its Network.framework connections —

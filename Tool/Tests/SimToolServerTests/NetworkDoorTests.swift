@@ -3,6 +3,7 @@ import Foundation
 import Network
 import Security
 import SimToolCore
+import SimToolNetworkLogger
 import Swifter
 import XCTest
 @testable import SimToolServer
@@ -237,6 +238,50 @@ final class NetworkDoorRouteTests: XCTestCase {
         let client = TLSClient(anchor: anchor)
         let pong = try await client.socketExchange("wss://localhost:\(port)/api/v1/input/stream", origin: "https://localhost:\(port)", send: #"{"t":"ping","id":7}"#)
         XCTAssertTrue(pong.contains(#""t":"pong""#) && pong.contains(#""id":7"#), pong)
+    }
+
+    // A CONNECT through the door's TLS goes to SimTool's proxy on loopback:
+    // without the token the door itself asks for it, with it the proxy answers.
+    func testAConnectThroughTheDoorReachesSimToolsProxy() async throws {
+        let token = "pinned-door-token-0123456789"
+        setenv(DoorTunnelPolicy.tokenEnvironmentKey, token, 1)
+        defer { unsetenv(DoorTunnelPolicy.tokenEnvironmentKey) }
+        let authority = try await InterceptionAuthority.loadOrCreate(patterns: ["api.example.test"], label: "test", home: home.appendingPathComponent("interception"))
+        // The simulator is taken as trusting it already: no simctl in a test.
+        try FileManager.default.createDirectory(at: authority.directory.appendingPathComponent("simulators"), withIntermediateDirectories: true)
+        try Data().write(to: authority.directory.appendingPathComponent("simulators/TEST-UDID"))
+        let port = try freeLoopbackPort()
+        let device = SimulatorDevice(udid: "TEST-UDID", name: "iPhone", runtime: "iOS", state: "Booted", isAvailable: true)
+        let server = StreamServer(config: StreamServerConfig(
+            host: "127.0.0.1", port: port, device: device, captureEnabled: false, network: exposure,
+            proxy: ProxySettings(network: ProjectNetworkConfig(intercept: ["api.example.test"]), authority: authority)
+        ))
+        try server.start()
+        defer { server.stop() }
+
+        let refused = try tlsExchange(port: port, "CONNECT api.example.test:443 HTTP/1.1\r\nHost: api.example.test:443\r\n\r\n")
+        XCTAssertTrue(refused.hasPrefix("HTTP/1.1 407"), String(refused.prefix(120)))
+
+        let credentials = Data("l-door:\(token)".utf8).base64EncodedString()
+        // A name that resolves nowhere: the proxy, not the door, says it could not reach it.
+        let answer = try tlsExchange(port: port, "CONNECT nowhere.invalid:443 HTTP/1.1\r\nHost: nowhere.invalid:443\r\nProxy-Authorization: Basic \(credentials)\r\n\r\n")
+        XCTAssertTrue(answer.hasPrefix("HTTP/1.1 502"), String(answer.prefix(200)))
+        XCTAssertTrue(answer.contains("This Mac could not reach nowhere.invalid:443"), answer)
+
+        let status = try JSONDecoder().decode(ProxyStatusPayload.self, from: Data(try rawHTTP(port: port, "/api/v1/proxy").body.utf8))
+        XCTAssertTrue(status.active)
+        XCTAssertTrue(status.intercepting)
+        XCTAssertEqual(status.intercept, ["api.example.test"])
+        XCTAssertEqual(status.authority?.constraints, ["DNS:api.example.test"])
+
+        var tunnel: NetworkLoggerEvent?
+        for _ in 0..<40 where tunnel == nil {
+            let events = try JSONDecoder().decode(NetworkLoggerEventsPayload.self, from: Data(try rawHTTP(port: port, "/api/v1/network/events?protocol=tunnel").body.utf8))
+            tunnel = events.events.first
+            if tunnel == nil { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        XCTAssertEqual(tunnel?.request.host, "nowhere.invalid")
+        XCTAssertNotNil(tunnel?.error)
     }
 
     /// One exchange over TLS with the door, as raw bytes: what a test needs

@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package simtool.test.v1;
+
+import "google/protobuf/descriptor.proto";
+
+message Mark {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    SECRET = 1;
+  }
+  Kind kind = 1;
+}
+
+extend google.protobuf.FieldOptions {
+  Mark field_mark = 90001;
+}
+
+extend google.protobuf.MessageOptions {
+  Mark message_mark = 90001;
+}
+
+extend google.protobuf.MethodOptions {
+  Mark method_mark = 90001;
+}
+
+// Declared only to have an extension of an options message the redaction does not support.
+extend google.protobuf.EnumOptions {
+  Mark enum_mark = 90003;
+}
+
+message Holder {
+  extend google.protobuf.FieldOptions {
+    Mark nested_mark = 90002;
+  }
+}
+
+message Card {
+  option (message_mark) = {};
+  string number = 1;
+}
+
+message Login {
+  string user = 1;
+  string password = 2 [(field_mark) = {kind: SECRET}];
+  repeated string tokens = 3 [(field_mark) = {kind: SECRET}];
+  string pin = 4 [(Holder.nested_mark) = {kind: SECRET}];
+}
+
+message Profile {
+  string name = 1;
+  Card card = 2;
+  repeated Card cards = 3;
+  map<string, Card> by_name = 4;
+  Login login = 5 [(field_mark) = {kind: SECRET}];
+}
+
+service Auth {
+  rpc SignIn(Login) returns (Profile) {
+    option (method_mark) = {kind: SECRET};
+  }
+  rpc Watch(Profile) returns (stream Profile);
+  rpc Upload(stream Profile) returns (Profile);
+  rpc Chat(stream Profile) returns (stream Profile);
+}

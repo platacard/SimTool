@@ -1,0 +1,1 @@
+{"createdAt":"1972-01-01T10:00:20.021Z","timeout":"1.000340012s","wDouble":1.5,"wFloat":0.25,"wInt64":"12345678901","wUint64":"18446744073709551615","wInt32":-4,"wUint32":4,"wBool":false,"wString":"wrapped","wBytes":"AQID","meta":{"a":1,"b":"two","c":[true,null],"d":{"e":2.5}},"anyValue":{"k":[1,"x"]},"list":[1,"a",null],"nothing":null,"empty":{},"mask":"fooBar,baz.quxQuux"}

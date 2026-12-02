@@ -62,6 +62,12 @@ server:                             # optional viewer settings
   #   certificate: certs/simtool.pem  # PEM, the chain after it; paths relative to the project
   #   key: certs/simtool-key.pem
 # idleTimeout: 30m                  # optional: shut the simulator down after this long unused (default 15m; off)
+# network:                          # optional: SimTool's proxy decrypts and logs these hosts (docs/proxy.md)
+#   intercept: [api.example.com, "*.example.net"]
+#   redact:
+#     keys: [x-session]             # more header/body keys to hide
+#     bodies: true                  # hide secret-looking members of bodies too
+#   previewBytes: 16384             # how much of a rendered body a call keeps
 deeplinks:
   - name: Details
     url: myapp://items/42

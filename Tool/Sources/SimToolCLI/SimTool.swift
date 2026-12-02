@@ -34,6 +34,7 @@ struct SimTool: AsyncParsableCommand {
             Logs.self,
             Network.self,
             Mock.self,
+            ProxyCommand.self,
             UI.self,
             Debug.self,
             Biometrics.self,
@@ -2370,6 +2371,9 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .long, help: "Do not arm the SimTool state logger in the app the server launches — the --app one, or a build installed from a URL and launched (armed by default, as `simtool run` does).")
     var noState = false
 
+    @Flag(name: .long, help: "Do not decrypt the hosts `network.intercept` in .simtool/config.yml names: apps go to their backends as they did without SimTool's proxy, and their own network logger reports their calls.")
+    var noIntercept = false
+
     @Option(name: .customLong("idle-timeout"), help: idleTimeoutHelp)
     var idleTimeout: String?
 
@@ -2476,7 +2480,8 @@ struct Serve: AsyncParsableCommand {
             allowedOrigins: allowedOrigins,
             installSources: installSources,
             streamSettings: streamSettings,
-            appLoggers: armedLoggers(config: projectConfig)
+            appLoggers: armedLoggers(config: projectConfig),
+            intercept: !noIntercept
         )
     }
 
@@ -2518,6 +2523,7 @@ struct Serve: AsyncParsableCommand {
             reclaimPort: !noReclaim,
             noNetwork: noNetwork,
             noState: noState,
+            noIntercept: noIntercept,
             config: config,
             idleTimeout: idleTimeout,
             asleep: asleep,
@@ -2568,6 +2574,7 @@ func detachedServerArguments(
     reclaimPort: Bool,
     noNetwork: Bool = false,
     noState: Bool = false,
+    noIntercept: Bool = false,
     config: String?,
     idleTimeout: String? = nil,
     asleep: Bool = false,
@@ -2583,6 +2590,7 @@ func detachedServerArguments(
     if !reclaimPort { args.append("--no-reclaim") }
     if noNetwork { args.append("--no-network") }
     if noState { args.append("--no-state") }
+    if noIntercept { args.append("--no-intercept") }
     if let config, !config.isEmpty { args += ["--config", config] }
     if let idleTimeout, !idleTimeout.isEmpty { args += ["--idle-timeout", idleTimeout] }
     if asleep { args.append("--asleep") }
@@ -2646,6 +2654,7 @@ func launchDetachedServer(
     reclaimPort: Bool = true,
     noNetwork: Bool = false,
     noState: Bool = false,
+    noIntercept: Bool = false,
     config: String? = nil,
     idleTimeout: String? = nil,
     asleep: Bool = false,
@@ -2667,6 +2676,7 @@ func launchDetachedServer(
         reclaimPort: reclaimPort,
         noNetwork: noNetwork,
         noState: noState,
+        noIntercept: noIntercept,
         config: config,
         idleTimeout: idleTimeout,
         asleep: asleep,
@@ -2762,7 +2772,8 @@ func runViewer(
     allowedOrigins: [String] = [],
     installSources: [BuildURLPrefix] = [],
     streamSettings: StreamSettings = .standard,
-    appLoggers: AppLoggers = AppLoggers()
+    appLoggers: AppLoggers = AppLoggers(),
+    intercept: Bool = true
 ) async throws {
     let id = sessionId ?? UUID().uuidString
     // SimTool holds the simulator it serves from here on, whoever booted it:
@@ -2777,6 +2788,7 @@ func runViewer(
     // Open to the network, the server's own address is loopback: the network
     // has a door of its own.
     let exposure = network ? try await prepareNetworkExposure(tls: projectConfig?.server.tls) : nil
+    let proxy = await prepareProxySettings(config: projectConfig, intercept: intercept)
     let config = StreamServerConfig(
         host: network ? "127.0.0.1" : host,
         port: port,
@@ -2794,7 +2806,8 @@ func runViewer(
         allowedOrigins: allowedOrigins,
         installSources: installSources,
         streamSettings: streamSettings,
-        appLoggers: appLoggers
+        appLoggers: appLoggers,
+        proxy: proxy
     )
     let server = try await startStreamServer(config: config, reclaimPort: reclaimPort, asleep: startAsleep ? ServerPower.asleepNotice(device) : nil)
     var session = SessionInfo(
@@ -2811,7 +2824,7 @@ func runViewer(
     session.asleep = startAsleep
     try SessionStore.shared.write(session)
     installSignalTrap(sessionId: id, server: server)
-    let networkLines = exposure.map { networkSummary($0, server: server) } ?? []
+    let networkLines = (exposure.map { networkSummary($0, server: server) } ?? []) + proxySummary(proxy)
     if printSessionJSON {
         try printJSON(session)
         for line in networkLines { FileHandle.standardError.write(Data((line + "\n").utf8)) }
@@ -2871,6 +2884,28 @@ func prepareNetworkExposure(tls: ProjectConfig.Server.TLS?) async throws -> Netw
         )
     }
     return NetworkExposure(identity: identity, localHostName: addresses.localHostName)
+}
+
+/// SimTool's proxy for the project, when `network.intercept` names hosts and
+/// `--no-intercept` was not given: its interception authority made (or the
+/// one on disk taken) before the server starts. A failure leaves the proxy
+/// decrypting nothing, said on stderr, rather than failing the server.
+func prepareProxySettings(config: ProjectConfig?, intercept: Bool) async -> ProxySettings? {
+    guard let network = config?.network else { return nil }
+    guard intercept, !network.intercept.isEmpty else { return ProxySettings(network: network, authority: nil) }
+    do {
+        let authority = try await InterceptionAuthority.loadOrCreate(patterns: network.intercept, label: MacNetworkAddresses.currentName() ?? "this Mac")
+        return ProxySettings(network: network, authority: authority)
+    } catch {
+        FileHandle.standardError.write(Data("SimTool's proxy decrypts nothing: its interception authority could not be made: \(error.localizedDescription)\n".utf8))
+        return ProxySettings(network: network, authority: nil)
+    }
+}
+
+/// The line `serve` prints for the proxy in proxy mode.
+func proxySummary(_ proxy: ProxySettings?) -> [String] {
+    guard let proxy, proxy.intercepts else { return [] }
+    return ["Proxy: decrypting \(proxy.network.intercept.joined(separator: ", ")) for the apps SimTool launches — `simtool proxy` shows what it sees"]
 }
 
 /// The lines `serve` prints for the network: where other devices open it,

@@ -96,7 +96,23 @@ This creates files under `.build/release-distribution/v0.1.0/`:
 - `simtool-v0.1.0-macos-<arch>.tar.gz`
 - `simtool-v0.1.0-macos-<arch>.tar.gz.sha256` — the archive's bare name, so
   `shasum -a 256 -c` works wherever both are downloaded
+- `simtool-v0.1.0-macos-<arch>.dSYM.zip` — the debug symbols of the binary
 - `release-notes.md`
+
+The binary in the archive is stripped of its local symbols (`strip -x`, about
+half its size) and signed again; its dSYM is made before the strip. The script
+fails unless the two carry the same UUID, the dSYM turns a local function's
+address back into its name, and the packaged binary answers `--help` and
+`doctor --json` and starts and stops `serve` (asleep, on a simulator that is
+off).
+
+A crash report of a release (`~/Library/Logs/DiagnosticReports/simtool-*.ips`)
+names no SimTool function until it is symbolicated with that release's dSYM:
+unzip it, check `dwarfdump --uuid simtool.dSYM` against the report's `simtool`
+image UUID, then `atos -o simtool.dSYM/Contents/Resources/DWARF/simtool -arch
+arm64 -l <load address> <address> …` with the image's load address and the
+frame addresses from the report (or open the report in Console with the dSYM
+beside it).
 
 3. Publish the GitHub Release:
 

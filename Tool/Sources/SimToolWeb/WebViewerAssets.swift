@@ -7313,6 +7313,7 @@ enum WebViewerAssets {
           folds: new Map(),                              // a body node's place → open, as a person left it
           openedFor: "",                                 // the call and term the detail last opened at a hit
           logger: null,                                  // the release the app's logger reported, and the server's word on it
+          proxy: null,                                   // SimTool's proxy: what it decrypts, and what went wrong
           streamTab: "messages",                         // a session's detail: messages | connection
           frame: null,                                   // the id of the message a session's detail shows
           selected: null
@@ -7417,6 +7418,22 @@ enum WebViewerAssets {
           networkLoggerNote.innerHTML = warning ? icon("warn") + "<div><b>The app's logger and the CLI are different releases</b><br>" + escapeHTML(warning) + "</div>" : "";
         }
 
+        // SimTool's proxy: a host it gave up decrypting, an app that does not go
+        // through it — said where the calls that are missing would be.
+        const networkProxyNote = el("div", { class: "callout warn", role: "status", hidden: true });
+        networkView.panel.insertBefore(networkProxyNote, networkView.guide);
+
+        function renderNetworkProxy() {
+          const warnings = (network.proxy && network.proxy.warnings) || [];
+          networkProxyNote.hidden = !warnings.length;
+          networkProxyNote.innerHTML = warnings.length ? icon("warn") + "<div><b>SimTool's proxy</b><br>" + warnings.map(escapeHTML).join("<br>") + "</div>" : "";
+        }
+
+        // Whether the calls come from SimTool's proxy rather than the app's logger.
+        function proxyIntercepts() {
+          return !!(network.proxy && network.proxy.intercepting);
+        }
+
         function clearNetworkFilters() {
           network.protocol = "all"; network.failedOnly = false; network.mockedOnly = false;
           store("network.protocol", "all"); store("network.failed", false); store("network.mocked", false);
@@ -7515,6 +7532,9 @@ enum WebViewerAssets {
             const node = el("div", { class: "empty", html: "<b>Nothing matches</b>The filters above hide all " + formatCount(networkItemsShown().length) + ". " });
             node.append(el("button", { class: "btn btn-sm", type: "button", text: "Clear filters", onclick: clearNetworkFilters }));
             return node;
+          }
+          if (proxyIntercepts()) {
+            return el("div", { class: "empty", html: "<b>No requests yet</b>SimTool's proxy shows each call to " + network.proxy.intercept.map((host) => "<code>" + escapeHTML(host) + "</code>").join(", ") + " here as it ends, each stream as it goes, and every other connection by its host. Apps SimTool launches go through it once they call <code>SimToolProxy.routeConnections()</code>." });
           }
           return el("div", { class: "empty", html: "<b>No requests yet</b>The app's network logger reports each call here as it finishes, and each stream as it goes. Apps launched by <code>simtool run</code>, by a <code>simtool serve --app</code> server or by <code>simtool app launch</code> with its <code>--env</code> have it armed; apps that link <code>SimToolNetworkLogger</code> keep reporting after a relaunch." });
         }
@@ -7702,7 +7722,7 @@ enum WebViewerAssets {
                 '<button class="tb-btn" type="button" data-act="close" aria-label="Close the details">' + icon("close") + "</button>" +
               "</div></div>" +
             '<div class="dmeta"><span class="st st-' + status.severity + '" title="' + escapeHTML(status.title) + '">' + (status.severity === "err" ? icon("warn") : "") + escapeHTML(statusText) + "</span>" +
-              "<span>Duration <span class=\"mono\">" + escapeHTML(formatDuration(event.durationMilliseconds)) + "</span></span>" +
+              "<span>Duration <span class=\"mono\"" + (event.rawMetadata && event.rawMetadata.source === "proxy" ? ' title="Measured on this Mac by SimTool\'s proxy: from the request reaching it to the answer leaving it. The app also waits for the link between it and the Mac."' : "") + ">" + escapeHTML(formatDuration(event.durationMilliseconds)) + "</span></span>" +
               "<span>Sent " + sizeHTML(sizes[0]) + " · received " + sizeHTML(sizes[1]) + "</span>" +
               "<span class=\"mono\">" + escapeHTML(started ? formatClock(started, true) + " → " + formatClock(event.timestamp, true) : formatClock(event.timestamp, true)) + "</span>" +
               (event.mocked ? '<span class="tag tag-course">Mock</span>' : "") +
@@ -7888,7 +7908,8 @@ enum WebViewerAssets {
             html += '<div class="callout ' + status.severity + '">' + icon("warn") + "<div><b>" + escapeHTML(headline) + "</b>" + (detail ? "<br>" + markHTML(detail, marks("status")) : "") + "</div></div>";
           }
           if (event.mocked) {
-            html += '<div class="callout course">' + icon("mock") + "<div>Answered by mock <b class=\"mono\">" + escapeHTML(event.mockRuleId || "") + "</b>. The app never reached the server.</div></div>";
+            const byProxy = event.rawMetadata && event.rawMetadata.source === "proxy";
+            html += '<div class="callout course">' + icon("mock") + "<div>Answered by mock <b class=\"mono\">" + escapeHTML(event.mockRuleId || "") + "</b>. " + (byProxy ? "SimTool's proxy answered; the backend was not called." : "The app never reached the server.") + "</div></div>";
           }
           if (!response) return html + '<p class="muted">No response — the request did not complete.</p>';
           // Status, duration and size head the pane; the body comes first here.
@@ -8088,6 +8109,7 @@ enum WebViewerAssets {
 
         function applyNetworkTopic(payload, reset) {
           if (reset || payload.logger) { network.logger = payload.logger || null; renderNetworkLogger(); }
+          if (reset || payload.proxy) { network.proxy = payload.proxy || null; renderNetworkProxy(); }
           if (payload.mocks) {
             const map = {};
             for (const rule of payload.mocks) map[rule.id] = rule;
@@ -8116,6 +8138,10 @@ enum WebViewerAssets {
             network.logger = (await apiJSON("api/v1/mocks/ack")).logger || null;
             renderNetworkLogger();
           } catch (_) { /* keep the last known report */ }
+          try {
+            network.proxy = await apiJSON("api/v1/proxy");
+            renderNetworkProxy();
+          } catch (_) { /* a server without the proxy route */ }
           if (serialized === networkLastPayload) return;
           networkLastPayload = serialized;
           networkHeard = events;

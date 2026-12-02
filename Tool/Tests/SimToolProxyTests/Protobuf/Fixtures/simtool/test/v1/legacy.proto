@@ -1,0 +1,11 @@
+syntax = "proto2";
+
+package simtool.test.v1;
+
+message Legacy {
+  required int32 id = 1;
+  optional string label = 2 [default = "none"];
+  repeated int32 values = 3;
+  repeated int32 packed_values = 4 [packed = true];
+  optional int32 zero = 5;
+}

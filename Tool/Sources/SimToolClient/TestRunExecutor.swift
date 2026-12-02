@@ -150,6 +150,8 @@ public final class TestRunExecutor: @unchecked Sendable {
     private var runStartedAt = NetworkLoggerTimestamp.now()
     /// When the run launched the app, for the staleness check below.
     private var launchedAt: Date?
+    /// The run launched its app through SimTool's proxy (the server is in proxy mode).
+    private var proxyMode = false
     /// How many log lines had been collected when the capture was re-armed
     /// after that launch. Nothing arriving afterwards means the capture is dead
     /// and `logs.jsonl` documents only the pre-launch window.
@@ -631,6 +633,12 @@ public final class TestRunExecutor: @unchecked Sendable {
             environment["SIMTOOL_SERVER_URL"] = environment["SIMTOOL_SERVER_URL"] ?? serverURL
             environment["SIMTOOL_NETWORK_LOGGER"] = environment["SIMTOOL_NETWORK_LOGGER"] ?? "1"
             environment["SIMTOOL_STATE_LOGGER"] = environment["SIMTOOL_STATE_LOGGER"] ?? "1"
+        }
+        // In proxy mode the server's proxy logs (and mocks) the app's calls:
+        // the launch goes through it, the app's own network logger off.
+        if let proxy = try? await client.proxyLaunchEnvironment(app: app), proxy.intercepting {
+            environment.merge(proxy.environment) { _, server in server }
+            proxyMode = true
         }
         let output = try await ProcessRunner.run(
             executable: URL(fileURLWithPath: "/usr/bin/xcrun"),

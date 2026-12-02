@@ -103,6 +103,8 @@ chat?.received(.text(json), channel: "chat:1")      // and any other protocol, c
 - [Building and launching apps](docs/app-build.md) — builds, caching, Xcode over
   MCP, launch arguments
 - [The network logger SDK](docs/network-logger.md)
+- [SimTool's proxy](docs/proxy.md) — the app's traffic decrypted and logged
+  without code in its network layer
 - [Model state inspector](docs/state-inspector.md)
 - [Project config, `run` and `open`](docs/project-config.md)
 - [SimTool on a shared Mac](docs/remote.md) — a CI Mac's simulator for people

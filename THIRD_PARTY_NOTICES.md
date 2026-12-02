@@ -56,6 +56,20 @@ the MIT License:
 
 https://github.com/MobAI-App/simslim
 
+## SwiftNIO
+
+SimTool's proxy (`Tool/Sources/SimToolProxy`) is built on SwiftNIO, provided
+by Apple and licensed under the Apache License, Version 2.0:
+
+- swift-nio — https://github.com/apple/swift-nio
+- swift-nio-ssl — https://github.com/apple/swift-nio-ssl
+- swift-nio-http2 — https://github.com/apple/swift-nio-http2
+
+swift-nio-ssl includes BoringSSL, by Google, licensed under the OpenSSL and
+ISC licenses (see its `LICENSE` file). SwiftNIO depends on swift-atomics,
+swift-collections and swift-system (Apple, Apache License 2.0) and swift-log
+(Apple, Apache License 2.0).
+
 ## Noora
 
 Noora is provided by Tuist and licensed under the MIT License:

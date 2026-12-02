@@ -272,8 +272,8 @@ final class DoorFront: @unchecked Sendable {
             refuse(status, phrase, reason)
         case .refuseProxyAuthentication:
             refuse(407, "Proxy Authentication Required", "The proxy takes the token SimTool gave the app it launched", headers: [("Proxy-Authenticate", "Basic realm=\"SimTool\"")])
-        case let .tunnel(host, port):
-            openTunnel(to: host, port: port)
+        case .tunnel:
+            openTunnel(head: bytes)
         case .upgrade:
             phase = .passthrough
             connectUpstream { [self] up in
@@ -313,42 +313,25 @@ final class DoorFront: @unchecked Sendable {
 
     // MARK: - A tunnel
 
-    /// Connects to `host:port` from this Mac — its routes, its VPN — says so
-    /// to the client and passes both ways through as they come.
-    private func openTunnel(to host: String, port: UInt16) {
+    /// Hands the CONNECT, as it came, to SimTool's proxy on this Mac's
+    /// loopback, and passes both ways through as they come: the proxy answers
+    /// it (200, 407, 502) and reaches the host from this Mac — its routes, its
+    /// VPN — or decrypts it.
+    private func openTunnel(head: Data) {
         disarm()
         phase = .passthrough
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        tcp.connectionTimeout = 15
-        let up = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? .https, using: NWParameters(tls: nil, tcp: tcp))
-        upstream = up
-        var started = false
-        up.stateUpdateHandler = { [self] state in
-            switch state {
-            case .ready:
-                guard !started else { return }
-                started = true
-                tunnel?.opened(host, port)
-                send(Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8), to: client) { [self] in
-                    let early = buffer
-                    buffer.removeAll()
-                    send(early, to: up) { [self] in
-                        pump(from: up, to: client)
-                        if !receiving { pump(from: client, to: up) }
-                    }
-                }
-            case let .waiting(error), let .failed(error):
-                guard upstream === up, !started else { return }
-                started = true
-                refuse(502, "Bad Gateway", "This Mac could not reach \(host):\(port): \(error.localizedDescription)")
-            case .cancelled:
-                if started, upstream === up { close() }
-            default:
-                break
+        guard let port = tunnel?.enginePort, port > 0 else {
+            return refuse(502, "Bad Gateway", "SimTool's proxy is not running")
+        }
+        connectUpstream(port: port) { [self] up in
+            let early = buffer
+            buffer.removeAll()
+            send(head + early, to: up) { [self] in
+                pump(from: up, to: client)
+                // A read already under way hands its bytes on itself.
+                if !receiving { pump(from: client, to: up) }
             }
         }
-        up.start(queue: queue)
     }
 
     // MARK: - The answer
@@ -406,10 +389,10 @@ final class DoorFront: @unchecked Sendable {
 
     // MARK: - Plumbing
 
-    private func connectUpstream(_ ready: @escaping (NWConnection) -> Void) {
+    private func connectUpstream(port: UInt16? = nil, _ ready: @escaping (NWConnection) -> Void) {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
-        let up = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any, using: NWParameters(tls: nil, tcp: tcp))
+        let up = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port ?? self.port) ?? .any, using: NWParameters(tls: nil, tcp: tcp))
         upstream = up
         var started = false
         up.stateUpdateHandler = { [self] state in

@@ -46,6 +46,21 @@ simtool_archive_path() {
   echo "$(simtool_release_dir "$version")/$(simtool_archive_name "$version" "$arch")"
 }
 
+# The debug symbols of the release binary (a zipped dSYM), published beside
+# the archive: the binary in the archive is stripped, and crash reports are
+# symbolicated with this.
+simtool_dsym_name() {
+  local version="$1"
+  local arch="$2"
+  echo "${SIMTOOL_ARTIFACT_BASENAME}-${version}-macos-${arch}.dSYM.zip"
+}
+
+simtool_dsym_path() {
+  local version="$1"
+  local arch="$2"
+  echo "$(simtool_release_dir "$version")/$(simtool_dsym_name "$version" "$arch")"
+}
+
 simtool_checksum_path() {
   local version="$1"
   local arch="$2"

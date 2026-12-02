@@ -1,0 +1,1 @@
+{"item":{"name":"one","qty":1},"items":[{"name":"a","qty":2},{"name":"b"},{"qty":3}],"packedInts":[1,-2,300],"unpackedInts":[4,5,6],"tags":["x","y"],"kinds":["KIND_A","KIND_B"],"itemsByName":{"k":{"name":"v","qty":9}},"namesById":{"-3":"neg"},"counts":{"true":"7"},"chosenItem":{"name":"picked","qty":8},"maybe":0,"doubles":[0.5,-1.25],"fixeds":["1","18446744073709551615"]}

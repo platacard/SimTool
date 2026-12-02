@@ -80,8 +80,9 @@ ARCH="$(simtool_architecture)"
 ARCHIVE_PATH="$(simtool_archive_path "$VERSION" "$ARCH")"
 CHECKSUM_PATH="$(simtool_checksum_path "$VERSION" "$ARCH")"
 NOTES_PATH="$(simtool_release_notes_path "$VERSION")"
+DSYM_ZIP_PATH="$(simtool_dsym_path "$VERSION" "$ARCH")"
 
-for path in "$ARCHIVE_PATH" "$CHECKSUM_PATH" "$NOTES_PATH"; do
+for path in "$ARCHIVE_PATH" "$CHECKSUM_PATH" "$NOTES_PATH" "$DSYM_ZIP_PATH"; do
   if [[ ! -f "$path" ]]; then
     echo "Missing release artifact: $path" >&2
     echo "Run: Scripts/package-release.sh $VERSION" >&2
@@ -125,17 +126,17 @@ if gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
     exit 1
   fi
   if (( DRY_RUN )); then
-    echo "Would upload $ARCHIVE_PATH and $CHECKSUM_PATH to existing release $VERSION"
+    echo "Would upload $ARCHIVE_PATH, $CHECKSUM_PATH and $DSYM_ZIP_PATH to existing release $VERSION"
   else
-    gh release upload "$VERSION" "$ARCHIVE_PATH" "$CHECKSUM_PATH" --repo "$REPO" --clobber
+    gh release upload "$VERSION" "$ARCHIVE_PATH" "$CHECKSUM_PATH" "$DSYM_ZIP_PATH" --repo "$REPO" --clobber
   fi
 else
   if (( DRY_RUN )); then
     echo "Would create GitHub Release $VERSION for $REPO"
-    echo "Would upload $ARCHIVE_PATH and $CHECKSUM_PATH"
+    echo "Would upload $ARCHIVE_PATH, $CHECKSUM_PATH and $DSYM_ZIP_PATH"
   else
     git push "git@github.com:${REPO}.git" "$VERSION"
-    gh release create "$VERSION" "$ARCHIVE_PATH" "$CHECKSUM_PATH" \
+    gh release create "$VERSION" "$ARCHIVE_PATH" "$CHECKSUM_PATH" "$DSYM_ZIP_PATH" \
       --repo "$REPO" \
       --title "SimTool $VERSION" \
       --notes-file "$NOTES_PATH"

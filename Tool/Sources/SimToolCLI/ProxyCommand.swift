@@ -1,0 +1,93 @@
+import ArgumentParser
+import Foundation
+import SimToolClient
+import SimToolCore
+import SimToolServer
+
+/// `simtool proxy`: SimTool's proxy for the apps it launches — what it
+/// decrypts (`network.intercept`), the hosts it saw, its interception
+/// authority.
+struct ProxyCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "proxy",
+        abstract: "SimTool's proxy: what it decrypts for the apps the server launches, and its interception authority.",
+        subcommands: [Status.self, Authority.self, Reset.self],
+        defaultSubcommand: Status.self
+    )
+
+    struct Status: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "status", abstract: "What the running server's proxy decrypts, the hosts it saw and what went wrong.")
+        @OptionGroup var server: Mock.ServerOptions
+        @OptionGroup var common: CommonJSON
+
+        func run() async throws {
+            let status = try await SimToolClient(baseURL: try server.baseURL()).proxyStatus(as: ProxyStatusPayload.self)
+            if common.json { return try printJSON(status) }
+            var lines: [String] = []
+            if !status.active {
+                lines.append("No proxy: the server decrypts nothing and tunnels for no device.")
+            } else if status.intercepting {
+                lines.append("Decrypting \(status.intercept.joined(separator: ", ")) on 127.0.0.1:\(status.port.map(String.init) ?? "?")")
+                if let authority = status.authority {
+                    lines.append("Interception authority: \(authority.certificate)")
+                    if let fingerprint = authority.fingerprint { lines.append("  SHA-256 \(fingerprint)") }
+                }
+            } else {
+                lines.append("A tunnel only, on 127.0.0.1:\(status.port.map(String.init) ?? "?"): nothing is decrypted (no network.intercept, or --no-intercept).")
+            }
+            for host in status.hosts {
+                lines.append("  \(host.host)  \(host.mode.rawValue)  \(host.connections) connection\(host.connections == 1 ? "" : "s")\(host.reason.map { " — " + $0 } ?? "")")
+            }
+            for warning in status.warnings { lines.append("! " + warning) }
+            print(lines.joined(separator: "\n"))
+        }
+    }
+
+    struct Authority: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "ca",
+            abstract: "SimTool's interception authority on this Mac: where it is, its fingerprint and the hosts it may vouch for. A device trusts it once; it is not the network door's authority."
+        )
+        @Flag(help: "Remove every interception authority but the one in use (a list of hosts that grew past it made a new one).") var prune = false
+        @OptionGroup var common: CommonJSON
+
+        struct Payload: Encodable {
+            var certificate: String
+            var fingerprint: String?
+            var constraints: [String]
+            var current: Bool
+        }
+
+        func run() async throws {
+            if prune {
+                let removed = InterceptionAuthority.prune()
+                print(removed.isEmpty ? "Nothing to remove." : "Removed \(removed.count) authorit\(removed.count == 1 ? "y" : "ies"): " + removed.map { $0.constraints.joined(separator: " ") }.joined(separator: "; "))
+                return
+            }
+            let all = InterceptionAuthority.all()
+            let current = InterceptionAuthority.current()
+            let payload = all.map { Payload(certificate: $0.certificateURL.path, fingerprint: $0.fingerprint(), constraints: $0.constraints, current: $0 == current) }
+            if common.json { return try printJSON(payload) }
+            guard !payload.isEmpty else {
+                print("No interception authority yet: serve makes one for the hosts network.intercept names.")
+                return
+            }
+            for entry in payload {
+                print("\(entry.current ? "In use" : "Earlier"): \(entry.certificate)")
+                print("  may vouch for \(entry.constraints.joined(separator: ", "))")
+                if let fingerprint = entry.fingerprint { print("  SHA-256 \(fingerprint)") }
+            }
+        }
+    }
+
+    struct Reset: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "reset", abstract: "Decrypt a host again that the proxy gave up on (the app refused its certificate); without a host, every one.")
+        @Argument(help: "The host, as `simtool proxy` lists it.") var host: String?
+        @OptionGroup var server: Mock.ServerOptions
+
+        func run() async throws {
+            let reset = try await SimToolClient(baseURL: try server.baseURL()).resetProxy(host: host)
+            print(reset.isEmpty ? "No host was given up on." : "Decrypting again: " + reset.joined(separator: ", "))
+        }
+    }
+}

@@ -3,6 +3,7 @@ import CoreVideo
 import Foundation
 import SimToolCore
 import SimToolNetworkLogger
+import SimToolProxy
 import SimToolStateLogger
 import SimToolStream
 import SimToolWeb
@@ -65,6 +66,10 @@ public struct StreamServerConfig: Sendable {
     /// The Mac's local host name without `.local`, read once as the server is
     /// configured: what `/api/v1/status` calls the Mac. Nil when it has none.
     public var macName: String?
+    /// What SimTool's proxy decrypts for the apps the server launches
+    /// (`network:` in the project config). Nil or without hosts: nothing —
+    /// an app on a physical device still reaches the Mac's network through it.
+    public var proxy: ProxySettings?
 
     public init(
         host: String = "127.0.0.1",
@@ -83,8 +88,10 @@ public struct StreamServerConfig: Sendable {
         installSources: [BuildURLPrefix] = [],
         streamSettings: StreamSettings = .standard,
         macName: String? = MacNetworkAddresses.currentName(),
-        appLoggers: AppLoggers = AppLoggers()
+        appLoggers: AppLoggers = AppLoggers(),
+        proxy: ProxySettings? = nil
     ) {
+        self.proxy = proxy
         self.appLoggers = appLoggers
         self.macName = macName
         self.installSources = installSources
@@ -176,8 +183,10 @@ public final class StreamServer: @unchecked Sendable {
     /// The token of the proxy an app on a physical device goes through
     /// (`DoorTunnelPolicy`): a server open to the network that streams one.
     private let proxyToken: String?
+    /// The proxy itself, while the server runs: decrypting the project's
+    /// hosts, or a tunnel for an app on a physical device.
+    private var proxyHost: ProxyHost?
     private let tunnelLock = NSLock()
-    private var tunnelledTo: Set<String> = []
     private var networkNoteSaid = false
     /// The shared stream's encoder, for readers that name no stream of their own.
     private let h264Encoder: H264Encoder
@@ -288,7 +297,7 @@ public final class StreamServer: @unchecked Sendable {
     ///   - resources: how the process list measures the Mac's memory and CPU.
     public init(config: StreamServerConfig, processes: SimToolProcessControl = SimToolProcessControl(), resources: ResourceMonitor = ResourceMonitor()) {
         self.config = config
-        self.proxyToken = config.device.isPhysical && config.network != nil ? DoorTunnelPolicy.token() : nil
+        self.proxyToken = config.proxy?.intercepts == true || (config.device.isPhysical && config.network != nil) ? DoorTunnelPolicy.token() : nil
         self.resources = resources
         let stream = config.streamSettings
         self.h264Encoder = H264Encoder(fps: stream.fps, bitrate: stream.bitrate, maxDimension: stream.maxDimension)
@@ -419,6 +428,7 @@ public final class StreamServer: @unchecked Sendable {
         installRoutes()
         wireEncoders()
         wireInspectorEvents()
+        try startProxy()
         if let network = config.network {
             try openToNetwork(network)
         } else {
@@ -475,15 +485,17 @@ public final class StreamServer: @unchecked Sendable {
             try networkServer.start(0, forceIPv4: true, priority: .userInteractive)
             let policy = server.policy
             let fallback = network.urls(port: config.port).first ?? "https://localhost:\(config.port)/"
+            let interception = interceptionPage()
             let door = NetworkDoor(
                 port: config.port,
                 localPort: UInt16(try server.port()),
                 networkPort: UInt16(try networkServer.port()),
                 identity: network.identity,
                 tunnel: proxyTunnelPolicy(),
+                interceptionAuthority: interceptionAuthorityDER,
                 landing: { host in
                     let url = host.flatMap { policy.isAllowedHost($0) ? "https://\($0)/" : nil } ?? fallback
-                    return NetworkPages.landing(secureURL: url, offersAuthority: network.identity.authority != nil)
+                    return NetworkPages.landing(secureURL: url, offersAuthority: network.identity.authority != nil, interception: interception)
                 }
             )
             try door.start()
@@ -746,6 +758,9 @@ public final class StreamServer: @unchecked Sendable {
         networkDoor = nil
         networkServer?.stop()
         networkServer = nil
+        proxyHost?.stop()
+        proxyHost = nil
+        if !config.device.isPhysical, config.proxy?.intercepts == true { SimulatorNetworkConditioner.setConditionedLoopbackPorts([], deviceUDID: config.device.udid) }
         server.stop()
         if let ownLogSink {
             DebugLog.removeSink(ownLogSink)
@@ -972,6 +987,7 @@ public final class StreamServer: @unchecked Sendable {
         guard output.status == 0 else {
             throw SimToolError("simctl launch \(record.bundleId) failed: \(output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
+        proxyHost?.launched(environment: environment, pid: AppLaunchRecord.pid(fromLaunchOutput: output.stdoutString))
         return output
     }
 
@@ -995,28 +1011,114 @@ public final class StreamServer: @unchecked Sendable {
     }
 
     private func proxyTunnelPolicy() -> DoorTunnelPolicy? {
-        guard let proxyToken else { return nil }
-        return DoorTunnelPolicy(token: proxyToken) { [weak self] host, port in self?.noteTunnel(to: host, port: port) }
+        guard let proxyToken, let port = proxyHost?.port else { return nil }
+        return DoorTunnelPolicy(token: proxyToken, enginePort: port)
     }
 
-    /// Said once per destination: what the app reaches through this Mac.
-    private func noteTunnel(to host: String, port: UInt16) {
-        let first = tunnelLock.withLock { tunnelledTo.insert("\(host):\(port)").inserted }
-        if first { DebugLog.info("proxy", "the app on \(config.device.name) reaches \(host):\(port) through this Mac") }
+    // MARK: - SimTool's proxy
+
+    /// Starts the proxy when the server has one: decrypting the project's
+    /// hosts, or a tunnel to the Mac's network for an app on a physical device.
+    private func startProxy() throws {
+        guard let proxyToken else { return }
+        let host = ProxyHost(settings: config.proxy, token: proxyToken)
+        try host.start(
+            previewBytes: nil,
+            deliver: { [weak self] records in self?.ingestProxy(records) },
+            degraded: { [weak self] _, _ in
+                guard let self else { return }
+                self.inspectorEvents.publish(.network, NetworkTopicPayload(proxy: self.proxyStatus()))
+            }
+        )
+        host.changed = { [weak self] in
+            guard let self else { return }
+            self.inspectorEvents.publish(.network, NetworkTopicPayload(proxy: self.proxyStatus()))
+        }
+        proxyHost = host
+        guard host.intercepts, !config.device.isPhysical, let port = host.port else { return }
+        // A network condition holds the app's traffic to the proxy as it
+        // would hold its traffic to the backends.
+        SimulatorNetworkConditioner.setConditionedLoopbackPorts([port], deviceUDID: config.device.udid)
+        // `serve --app` arms its app through this process's environment: every
+        // simctl launch from here goes through the proxy too, the app's own
+        // logger off — a launch made without the server's variables included.
+        if let app = config.defaultLogApp {
+            for (key, value) in host.simulatorEnvironment(bundleId: app) { setenv("SIMCTL_CHILD_" + key, value, 1) }
+        }
+        Task { await self.trustInterceptionAuthority() }
+    }
+
+    /// The simulator trusts SimTool's interception authority: added to its
+    /// keychain once per simulator and authority.
+    func trustInterceptionAuthority() async {
+        guard !config.device.isPhysical, proxyHost?.intercepts == true, power.isOn, let authority = config.proxy?.authority,
+              !authority.isTrusted(bySimulator: config.device.udid) else { return }
+        do {
+            try await authority.trust(inSimulator: config.device.udid)
+            DebugLog.info("proxy", "\(config.device.name) trusts SimTool's interception authority now")
+        } catch {
+            DebugLog.error("proxy", "\(config.device.name) could not be given SimTool's interception authority: \(error.localizedDescription)")
+        }
+    }
+
+    /// The interception authority a physical device installs, in proxy mode.
+    var interceptionAuthorityDER: Data? {
+        guard config.device.isPhysical, config.proxy?.intercepts == true else { return nil }
+        return try? config.proxy?.authority?.certificateDER()
+    }
+
+    private func interceptionPage() -> NetworkPages.Interception? {
+        guard interceptionAuthorityDER != nil, let proxy = config.proxy else { return nil }
+        return NetworkPages.Interception(fingerprint: proxy.authority?.fingerprint(), hosts: proxy.network.intercept)
+    }
+
+    func proxyStatus() -> ProxyStatusPayload {
+        proxyHost?.status() ?? ProxyStatusPayload(active: false, intercepting: false, port: nil, intercept: [], authority: nil, hosts: [], launches: [], warnings: [])
+    }
+
+    /// What the proxy saw, attributed to the launch it came from: the app and,
+    /// when the launch said it, its process.
+    private func ingestProxy(_ records: [ProxyRecord]) {
+        inspectorEvents.publish { changes in
+            let events = trackingLaunches(&changes) {
+                records.map { record -> NetworkLoggerEvent in
+                    var event = record.event
+                    let launch = proxyHost?.launch(for: record.launchLabel)
+                    event.appBundleID = launch?.bundleId ?? (config.device.isPhysical ? deviceApp.running : servedApp.current)
+                    if let pid = launch?.pid {
+                        event.pid = pid
+                        event.launchId = launches.observe(pid: pid, app: event.appBundleID, timestamp: event.timestamp)
+                    } else {
+                        event.launchId = launches.currentLaunchId()
+                    }
+                    return event
+                }
+            }
+            networkLoggerEvents.ingest(events)
+            changes.emit(.network, NetworkTopicPayload(events: events))
+        }
     }
 
     /// The variables an app launched on the device gets: the loggers, armed
     /// to report to this server over the network, and the proxy — under the
     /// launch's own.
-    func deviceLaunchEnvironment(merging own: [String: String] = [:]) -> [String: String] {
+    func deviceLaunchEnvironment(bundleId: String? = nil, merging own: [String: String] = [:]) -> [String: String] {
         // The unified log mirrored to stderr, as Xcode runs an app: a device's
         // OSLog reaches the Mac through the console only.
         var environment = ["OS_ACTIVITY_DT_MODE": "YES"]
         if let url = deviceFacingURL {
             environment.merge(config.appLoggers.launchEnvironment(serverURL: url)) { $1 }
-            if let proxyURL { environment[PhysicalDevices.proxyEnvironmentKey] = proxyURL }
+            if let proxyURL {
+                environment[PhysicalDevices.proxyEnvironmentKey] = bundleId.flatMap { proxyHost?.deviceProxyURL(base: url, bundleId: $0) } ?? proxyURL
+            }
         }
-        return environment.merging(own) { $1 }
+        var merged = environment.merging(own) { $1 }
+        // The proxy logs the app's calls: its own logger stays off.
+        if proxyHost?.intercepts == true, let url = environment[PhysicalDevices.proxyEnvironmentKey] {
+            merged[PhysicalDevices.proxyEnvironmentKey] = url
+            merged["SIMTOOL_NETWORK_LOGGER"] = "0"
+        }
+        return merged
     }
 
     /// Launches the app on the device through devicectl, its console's lines
@@ -1034,7 +1136,7 @@ public final class StreamServer: @unchecked Sendable {
             bundleId: app,
             deviceUDID: config.device.udid,
             arguments: record.arguments,
-            environment: deviceLaunchEnvironment(merging: record.environment)
+            environment: deviceLaunchEnvironment(bundleId: app, merging: record.environment)
         ) { [weak self] text in self?.recordConsoleLine(text, app: app) }
         return ProcessOutput(status: 0, stdout: Data("Launched \(app) on \(config.device.name)".utf8))
     }
@@ -1053,8 +1155,14 @@ public final class StreamServer: @unchecked Sendable {
     /// server took on from an install. `--app`'s come from the environment the
     /// server runs in.
     func launchEnvironment(of bundleId: String, merging own: [String: String] = [:]) -> [String: String] {
-        guard servedApp.armsLoggers(of: bundleId) else { return own }
-        return config.appLoggers.launchEnvironment(serverURL: appFacingURL).merging(own) { $1 }
+        var environment = servedApp.armsLoggers(of: bundleId) ? config.appLoggers.launchEnvironment(serverURL: appFacingURL).merging(own) { $1 } : own
+        // In proxy mode every launch goes through the proxy, under a launch of
+        // its own, and its network logger stays off — whatever a launch
+        // recorded earlier carried.
+        if !config.device.isPhysical, let proxy = proxyHost?.simulatorEnvironment(bundleId: bundleId), !proxy.isEmpty {
+            environment.merge(proxy) { _, fresh in fresh }
+        }
+        return environment
     }
 
     /// Where an app in the simulator reaches this server — which shares the
@@ -1126,6 +1234,11 @@ public final class StreamServer: @unchecked Sendable {
             self.jsonResponse(["status": "ok"])
         }
 
+        // SimTool's interception authority, for a test device to trust: on both doors.
+        server.GET[NetworkPages.interceptionAuthorityPath] = { _ in
+            guard let authority = self.interceptionAuthorityDER else { return .notFound }
+            return .raw(200, "OK", ["Content-Type": "application/x-x509-ca-cert", "Content-Length": "\(authority.count)"]) { try $0.write(authority) }
+        }
         // SimTool's certificate authority, for a device to trust once: on both doors.
         server.GET[NetworkPages.authorityPath] = { _ in
             guard let authority = self.config.network?.identity.authority else { return .notFound }
@@ -1385,6 +1498,7 @@ public final class StreamServer: @unchecked Sendable {
                 let record = try self.decodeJSON(AppLaunchRecord.self, from: request)
                 guard !record.bundleId.isEmpty else { throw SimToolError("Name the app: bundleId") }
                 self.appRelaunch.launched(record)
+                self.proxyHost?.launched(environment: record.environment, pid: record.pid)
                 return self.jsonResponse(["ok": true])
             } catch {
                 return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
@@ -1477,6 +1591,35 @@ public final class StreamServer: @unchecked Sendable {
 
         server.POST["/api/v1/network/events"] = { request in
             self.handleNetworkLoggerIngestion(request)
+        }
+
+        // SimTool's proxy: what it decrypts, the hosts it saw, what went wrong.
+        server.GET["/api/v1/proxy"] = { _ in
+            do {
+                return try self.jsonEncodedResponse(self.proxyStatus())
+            } catch {
+                return self.errorResponse(error)
+            }
+        }
+
+        // A degraded host back on decryption; without `host`, every one.
+        server.POST["/api/v1/proxy/reset"] = { request in
+            let host = (try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any])?["host"] as? String
+            let reset = self.proxyHost?.engine?.policy.reset(host.flatMap { $0.isEmpty ? nil : $0 }) ?? []
+            if !reset.isEmpty { self.inspectorEvents.publish(.network, NetworkTopicPayload(proxy: self.proxyStatus())) }
+            return self.jsonResponse(["ok": true, "reset": reset])
+        }
+
+        // What a launch made outside the server (a test run, `simtool app
+        // launch`) gets in proxy mode; the simulator trusts the proxy first.
+        server.POST["/api/v1/proxy/launch"] = { request in
+            let app = ((try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any])?["bundleId"] as? String) ?? ""
+            return self.asyncJSONResponse {
+                guard !app.isEmpty else { throw SimToolError("Name the app: bundleId") }
+                await self.trustInterceptionAuthority()
+                let environment = self.config.device.isPhysical ? [:] : (self.proxyHost?.simulatorEnvironment(bundleId: app) ?? [:])
+                return ProxyLaunchEnvironmentPayload(intercepting: !environment.isEmpty, environment: environment)
+            }
         }
 
         server.GET["/api/v1/network/events"] = { request in
@@ -2025,7 +2168,8 @@ public final class StreamServer: @unchecked Sendable {
             network: NetworkTopicPayload(
                 events: networkLoggerEvents.query().events,
                 mocks: mockRules.list(since: nil).rules,
-                logger: loggerPeer.lastReport
+                logger: loggerPeer.lastReport,
+                proxy: proxyHost == nil ? nil : proxyStatus()
             ),
             logs: LogsTopicPayload(entries: logs.entries, droppedCount: logs.droppedCount ?? 0),
             simtoolLogs: {
@@ -2750,6 +2894,11 @@ public final class StreamServer: @unchecked Sendable {
             guard !data.isEmpty else { throw SimToolError("Request body must be JSON") }
             // Event by event: one this server cannot read costs the batch nothing else.
             let (batch, rejected) = try NetworkLoggerBatchPayload.decodingEachEvent(from: data, decoder: JSON.decoder)
+            // An app launched in proxy mode is logged by the proxy: its own
+            // logger reporting anyway would show each call twice.
+            if proxyHost?.dropsLoggerBatch(pid: batch.pid) == true {
+                return try jsonEncodedResponse(NetworkLoggerIngestionResponse(acceptedCount: 0, rejectedCount: batch.events.count))
+            }
             return try jsonEncodedResponse(inspectorEvents.publish { changes in
                 // The release the logger reports rides with its calls, in one message;
                 // a viewer is told only when it is not the one heard before.

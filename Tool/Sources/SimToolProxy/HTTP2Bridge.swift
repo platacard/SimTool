@@ -1,0 +1,521 @@
+import Foundation
+import NIOCore
+import NIOHPACK
+import NIOHTTP2
+import SimToolCore
+import SimToolNetworkLogger
+
+/// One decrypted connection: the app's HTTP/2 on one side, the backend's on
+/// the other, one to one — no pool, no other app's streams. Each stream the
+/// app opens gets one of the backend's; GOAWAY and the end of either
+/// connection reach the other. The proxy answers the app's PINGs itself and
+/// asks the backend in turn, so an app's keepalive still learns when the
+/// backend is gone.
+final class H2Session: @unchecked Sendable {
+    let server: ProxyServer
+    let connection: ConnectionFacts
+    let client: Channel
+    let upstream: Channel
+    private var timing: ConnectionTiming?
+    private(set) var upstreamMultiplexer: NIOHTTP2Handler.StreamMultiplexer?
+    /// The newest stream the app opened: what a GOAWAY passed on to it names.
+    private(set) var newestClientStream = HTTP2StreamID.rootStream
+    private var pingDeadline: Scheduled<Void>?
+    private var pings: UInt64 = 0
+
+    init(server: ProxyServer, connection: ConnectionFacts, client: Channel, upstream: Channel) {
+        self.server = server
+        self.connection = connection
+        self.client = client
+        self.upstream = upstream
+    }
+
+    static func connectionConfiguration(server: Bool) -> NIOHTTP2Handler.ConnectionConfiguration {
+        var configuration = NIOHTTP2Handler.ConnectionConfiguration()
+        var settings: HTTP2Settings = [
+            HTTP2Setting(parameter: .maxHeaderListSize, value: 256 * 1024),
+            HTTP2Setting(parameter: .initialWindowSize, value: 1 << 20),
+        ]
+        // The app may open as many streams as a backend usually lets it; a
+        // backend never pushes to the proxy.
+        settings.append(server ? HTTP2Setting(parameter: .maxConcurrentStreams, value: 256) : HTTP2Setting(parameter: .enablePush, value: 0))
+        configuration.initialSettings = settings
+        configuration.targetWindowSize = 4 << 20
+        return configuration
+    }
+
+    static var streamConfiguration: NIOHTTP2Handler.StreamConfiguration {
+        var configuration = NIOHTTP2Handler.StreamConfiguration()
+        configuration.targetWindowSize = 1 << 20
+        return configuration
+    }
+
+    /// HTTP/2 to the backend, at once: its SETTINGS arrive right after the
+    /// handshake, before the app is answered.
+    func configureUpstream() throws {
+        let upstreamPipeline = upstream.pipeline.syncOperations
+        upstreamMultiplexer = try upstreamPipeline.configureHTTP2Pipeline(
+            mode: .client,
+            connectionConfiguration: Self.connectionConfiguration(server: false),
+            streamConfiguration: Self.streamConfiguration,
+            streamDelegate: nil,
+            position: .last
+        ) { channel in
+            // A stream the backend opens (a push it was told not to send).
+            channel.close()
+        }
+        try upstreamPipeline.addHandler(RootFrameHandler(session: self, side: .upstream))
+        // Until the app is answered, the setup holds the session.
+    }
+
+    /// HTTP/2 to the app, behind the TLS the proxy answers it with.
+    func configureClient(timing: ConnectionTiming) throws {
+        self.timing = timing
+        let clientPipeline = client.pipeline.syncOperations
+        _ = try clientPipeline.configureHTTP2Pipeline(
+            mode: .server,
+            connectionConfiguration: Self.connectionConfiguration(server: true),
+            streamConfiguration: Self.streamConfiguration,
+            streamDelegate: nil,
+            position: .last
+        ) { [weak self] channel in
+            guard let self else { return channel.close() }
+            return channel.eventLoop.makeCompletedFuture {
+                try channel.pipeline.syncOperations.addHandler(ClientStreamHandler(exchange: H2Exchange(session: self)))
+            }
+        }
+        try clientPipeline.addHandler(RootFrameHandler(session: self, side: .client))
+        let upstream = upstream, client = client
+        client.closeFuture.whenComplete { _ in upstream.close(promise: nil) }
+        upstream.closeFuture.whenComplete { _ in client.close(promise: nil) }
+    }
+
+    /// The setup's timing, for the first exchange on the connection.
+    func takeTiming() -> ConnectionTiming? {
+        defer { timing = nil }
+        return timing
+    }
+
+    func clientHandshake(_ result: Result<String?, Error>, took milliseconds: Double) {
+        switch result {
+        case .success:
+            if timing != nil { timing?.clientTLSMs = milliseconds }
+        case let .failure(error):
+            guard TLSFailure.isRejection(error) else {
+                client.close(promise: nil)
+                return
+            }
+            let reason = "the app did not trust SimTool's interception authority for \(connection.host) (\(TLSFailure.describe(error))): trust the authority, or the app pins its certificates; the host goes through as it is from now on"
+            server.degrade(connection.host, reason: reason)
+            server.recorder.tlsFailure(connection, at: Date(), reason: reason)
+            client.close(promise: nil)
+        }
+    }
+
+    func noteClientStream(_ channel: Channel) {
+        if let id = try? channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID), id > newestClientStream {
+            newestClientStream = id
+        }
+    }
+
+    // MARK: Root frames
+
+    func clientPinged() {
+        guard pingDeadline == nil else { return }
+        pings &+= 1
+        upstream.writeAndFlush(HTTP2Frame(streamID: .rootStream, payload: .ping(HTTP2PingData(withInteger: pings), ack: false)), promise: nil)
+        pingDeadline = upstream.eventLoop.scheduleTask(in: server.configuration.upstreamPingTimeout) { [weak self] in
+            guard let self else { return }
+            DebugLog.write("proxy", "\(self.connection.host) did not answer a PING: the app's connection is closed")
+            self.client.close(promise: nil)
+            self.upstream.close(promise: nil)
+        }
+    }
+
+    func upstreamPingAcknowledged() {
+        pingDeadline?.cancel()
+        pingDeadline = nil
+    }
+
+    /// The backend takes no new streams: neither does the proxy on this
+    /// connection, the app opens a new one.
+    func upstreamWentAway() {
+        client.writeAndFlush(HTTP2Frame(streamID: .rootStream, payload: .goAway(lastStreamID: newestClientStream, errorCode: .noError, opaqueData: nil)), promise: nil)
+    }
+}
+
+/// Watches a connection's own frames (stream 0) behind its HTTP/2 handler.
+final class RootFrameHandler: ChannelInboundHandler {
+    typealias InboundIn = HTTP2Frame
+
+    enum Side { case client, upstream }
+
+    /// The app's side holds the session for as long as its connection is
+    /// open; the pipeline lets go of it as the connection closes.
+    private var session: H2Session?
+    private let side: Side
+
+    init(session: H2Session, side: Side) {
+        self.session = session
+        self.side = side
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        session = nil
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let frame = unwrapInboundIn(data)
+        switch (side, frame.payload) {
+        case (.client, .ping(_, ack: false)):
+            session?.clientPinged()
+        case (.upstream, .ping(_, ack: true)):
+            session?.upstreamPingAcknowledged()
+        case (.upstream, .goAway):
+            session?.upstreamWentAway()
+        default:
+            break
+        }
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        // A connection error closes the connection; the other follows.
+        context.close(promise: nil)
+    }
+}
+
+// MARK: - One stream
+
+/// One request of the app and its answer: the app's stream on one side, the
+/// backend's on the other. Frames pass as they come — a side that cannot
+/// take more stops the other from reading, so flow control holds end to end
+/// — and the exchange is logged once it ends: as a call, or, for a gRPC
+/// stream (a second message either way), as a session of events as they come.
+final class H2Exchange: @unchecked Sendable {
+    let session: H2Session
+    let id = UUID().uuidString
+    private(set) var client: Channel?
+    private var upstream: Channel?
+    private enum Upstream { case none, opening, open, failed }
+    private var upstreamState = Upstream.none
+    private var queued: [HTTP2Frame.FramePayload] = []
+
+    private var requestHeaders: [(String, String)] = []
+    private var responseHeaders: [(String, String)]?
+    private var trailers: [(String, String)]?
+    private var path = ""
+    private var isGRPC = false
+    private var request = BodyCapture()
+    private var response = BodyCapture()
+    private var requestReader = GRPCMessageReader()
+    private var responseReader = GRPCMessageReader()
+    private let startedAt = Date()
+    private var upstreamStart: Date?
+    private var upstreamEnd: Date?
+    private var timing: ConnectionTiming?
+    private var finished = false
+    private var mockRuleId: String?
+
+    // A gRPC stream, logged as it goes.
+    private var streaming = false
+    private var connectedSaid = false
+    private var connectedAt: Date?
+    private var sequence = 0
+    private var early: [(direction: NetworkLoggerStreamDirection, message: GRPCMessage, at: Date)] = []
+
+    init(session: H2Session) {
+        self.session = session
+    }
+
+    private var recorder: ExchangeRecorder { session.server.recorder }
+
+    func clientAdded(_ channel: Channel) {
+        client = channel
+    }
+
+    // MARK: The app's side
+
+    func clientFrame(_ payload: HTTP2Frame.FramePayload) {
+        switch payload {
+        case let .headers(headers):
+            if requestHeaders.isEmpty {
+                start(headers.headers)
+            }
+            send(payload)
+        case let .data(data):
+            let bytes = Self.bytes(of: data)
+            if isGRPC {
+                for message in requestReader.append(bytes) { note(.outgoing, message) }
+            } else {
+                request.append(bytes)
+            }
+            send(payload)
+        case let .rstStream(code):
+            if upstreamState == .open { upstream?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.cancel), promise: nil) }
+            upstreamState = .failed
+            finish(error: code == .cancel ? "cancelled by the app" : "the app reset the stream (\(code))", cancelled: true)
+        default:
+            break
+        }
+    }
+
+    private func start(_ headers: HPACKHeaders) {
+        requestHeaders = headers.map { ($0.name, $0.value) }
+        path = ExchangeRecorder.value(":path", in: requestHeaders) ?? "/"
+        isGRPC = ExchangeRecorder.isGRPC(requestHeaders)
+        timing = session.takeTiming()
+        if let client { session.noteClientStream(client) }
+        openUpstream()
+    }
+
+    private func openUpstream() {
+        guard upstreamState == .none, let multiplexer = session.upstreamMultiplexer, let client else { return }
+        upstreamState = .opening
+        let promise = client.eventLoop.makePromise(of: Channel.self)
+        multiplexer.createStreamChannel(promise: promise) { [self] channel in
+            channel.eventLoop.makeCompletedFuture {
+                try channel.pipeline.syncOperations.addHandler(UpstreamStreamHandler(exchange: self))
+            }
+        }
+        promise.futureResult.whenComplete { [self] result in
+            switch result {
+            case let .success(channel):
+                guard upstreamState == .opening else { channel.close(promise: nil); return }
+                upstream = channel
+                upstreamState = .open
+                let pending = queued
+                queued.removeAll()
+                for payload in pending { write(payload, to: channel) }
+            case let .failure(error):
+                upstreamState = .failed
+                queued.removeAll()
+                client.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.refusedStream), promise: nil)
+                finish(error: "no stream to the backend: \(error)")
+            }
+        }
+    }
+
+    private func send(_ payload: HTTP2Frame.FramePayload) {
+        switch upstreamState {
+        case .open: if let upstream { write(payload, to: upstream) }
+        case .opening, .none: queued.append(payload)
+        case .failed: break
+        }
+    }
+
+    private func write(_ payload: HTTP2Frame.FramePayload, to channel: Channel) {
+        if upstreamStart == nil, case .headers = payload { upstreamStart = Date() }
+        channel.writeAndFlush(payload, promise: nil)
+    }
+
+    // MARK: The backend's side
+
+    func upstreamFrame(_ payload: HTTP2Frame.FramePayload) {
+        switch payload {
+        case let .headers(headers):
+            let fields = headers.headers.map { ($0.name, $0.value) }
+            if responseHeaders == nil {
+                responseHeaders = fields
+                if streaming { sayConnected(at: Date()) }
+            } else {
+                trailers = fields
+            }
+            // The exchange ends before its last frame goes on: passing it
+            // closes the app's stream at once.
+            if headers.endStream { upstreamEnded() }
+            client?.writeAndFlush(payload, promise: nil)
+        case let .data(data):
+            let bytes = Self.bytes(of: data)
+            if isGRPC {
+                for message in responseReader.append(bytes) { note(.incoming, message) }
+            } else {
+                response.append(bytes)
+            }
+            if data.endStream { upstreamEnded() }
+            client?.writeAndFlush(payload, promise: nil)
+        case let .rstStream(code):
+            upstreamEnd = Date()
+            finish(error: "the backend reset the stream (\(code))")
+            client?.writeAndFlush(payload, promise: nil)
+        default:
+            break
+        }
+    }
+
+    private func upstreamEnded() {
+        upstreamEnd = Date()
+        finish(error: nil)
+    }
+
+    // MARK: Messages
+
+    private func note(_ direction: NetworkLoggerStreamDirection, _ message: GRPCMessage) {
+        let now = Date()
+        if direction == .outgoing { request.appendMessage(message) } else { response.appendMessage(message) }
+        if streaming {
+            say(.message(direction: direction, payload: message.payload, compressed: message.compressed, size: message.payload.count), at: now)
+            return
+        }
+        early.append((direction, message, now))
+        let count = direction == .outgoing ? request.messages : response.messages
+        if count >= 2 { becomeStream() }
+    }
+
+    /// A second message one way: a stream. Said from its start.
+    private func becomeStream() {
+        streaming = true
+        sayConnected(at: early.first?.at ?? Date())
+        for entry in early {
+            say(.message(direction: entry.direction, payload: entry.message.payload, compressed: entry.message.compressed, size: entry.message.payload.count), at: entry.at)
+        }
+        early.removeAll()
+    }
+
+    private func sayConnected(at date: Date) {
+        guard !connectedSaid else { return }
+        connectedSaid = true
+        connectedAt = date
+        say(.connected, at: date)
+    }
+
+    private func say(_ kind: StreamFacts.Kind, at date: Date, since: Date? = nil) {
+        recorder.stream(StreamFacts(
+            exchangeId: id,
+            sequence: sequence,
+            connection: session.connection,
+            path: path,
+            requestHeaders: requestHeaders,
+            responseHeaders: responseHeaders,
+            at: date,
+            since: since,
+            kind: kind,
+            mockRuleId: mockRuleId
+        ))
+        sequence += 1
+    }
+
+    // MARK: The end
+
+    private func finish(error: String?, cancelled: Bool = false) {
+        guard !finished else { return }
+        finished = true
+        let now = Date()
+        if streaming {
+            if let error, !cancelled {
+                say(.error(error), at: now, since: connectedAt)
+            } else {
+                let status = ExchangeRecorder.value("grpc-status", in: trailers ?? responseHeaders ?? []).flatMap(Int.init)
+                let message = ExchangeRecorder.value("grpc-message", in: trailers ?? responseHeaders ?? []).map(GRPCStatus.decodeMessage)
+                say(.disconnected(code: cancelled ? nil : status, reason: cancelled ? error : message), at: now, since: connectedAt)
+            }
+            return
+        }
+        recorder.exchange(ExchangeFacts(
+            id: id,
+            connection: session.connection,
+            timing: timing,
+            startedAt: startedAt,
+            endedAt: now,
+            upstreamStart: upstreamStart,
+            upstreamEnd: upstreamEnd,
+            requestHeaders: requestHeaders,
+            responseHeaders: responseHeaders,
+            trailers: trailers,
+            request: request,
+            response: response,
+            error: error,
+            mockRuleId: mockRuleId
+        ))
+    }
+
+    func clientClosed() {
+        guard !finished else { return }
+        if upstreamState == .open { upstream?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.cancel), promise: nil) }
+        finish(error: "the app's stream closed before the answer ended", cancelled: true)
+    }
+
+    func upstreamClosed() {
+        guard !finished else { return }
+        client?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.internalError), promise: nil)
+        finish(error: "the backend's stream closed before its answer ended")
+    }
+
+    // MARK: Flow control
+
+    func clientWritabilityChanged(_ writable: Bool) {
+        _ = upstream?.setOption(ChannelOptions.autoRead, value: writable)
+    }
+
+    func upstreamWritabilityChanged(_ writable: Bool) {
+        _ = client?.setOption(ChannelOptions.autoRead, value: writable)
+    }
+
+    static func bytes(of data: HTTP2Frame.FramePayload.Data) -> [UInt8] {
+        if case let .byteBuffer(buffer) = data.data { return Array(buffer.readableBytesView) }
+        return []
+    }
+}
+
+/// The app's end of a stream.
+final class ClientStreamHandler: ChannelInboundHandler {
+    typealias InboundIn = HTTP2Frame.FramePayload
+    typealias OutboundOut = HTTP2Frame.FramePayload
+
+    let exchange: H2Exchange
+
+    init(exchange: H2Exchange) {
+        self.exchange = exchange
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        exchange.clientAdded(context.channel)
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        exchange.clientFrame(unwrapInboundIn(data))
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        exchange.clientClosed()
+        context.fireChannelInactive()
+    }
+
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        exchange.clientWritabilityChanged(context.channel.isWritable)
+        context.fireChannelWritabilityChanged()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        context.close(promise: nil)
+    }
+}
+
+/// The backend's end of a stream.
+final class UpstreamStreamHandler: ChannelInboundHandler {
+    typealias InboundIn = HTTP2Frame.FramePayload
+    typealias OutboundOut = HTTP2Frame.FramePayload
+
+    let exchange: H2Exchange
+
+    init(exchange: H2Exchange) {
+        self.exchange = exchange
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        exchange.upstreamFrame(unwrapInboundIn(data))
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        exchange.upstreamClosed()
+        context.fireChannelInactive()
+    }
+
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        exchange.upstreamWritabilityChanged(context.channel.isWritable)
+        context.fireChannelWritabilityChanged()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        context.close(promise: nil)
+    }
+}
