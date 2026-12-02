@@ -67,9 +67,13 @@ happened, on the logger's own task, and never affect the app's networking;
 parameters whose names look secret (`authorization`, `cookie`, `…token…`,
 `…secret…`, `api-key`, `password`) are redacted on the device. Bodies and
 payloads are kept as a bounded preview (2 KB by default) when
-`captureBodyPreviews` is on, as it is for a logger SimTool armed. Mock rules
-answer the calls an app's interceptor asks `MockStore` about — gRPC today;
-other protocols and streams are reported, not mocked.
+`captureBodyPreviews` is on, as it is for a logger SimTool armed. Without
+SimTool's proxy, mock rules answer the calls an app's interceptor asks
+`MockStore` about (polled by `MockRulePoller`, deprecated) — unary gRPC only.
+With the proxy no interceptor is needed: it logs every call it decrypts and
+answers mock rules on the wire, unary and streaming gRPC, HTTP and
+WebSockets ([SimTool's proxy](proxy.md)). That is the way to go for a new
+app; the logger stays for what the proxy cannot see.
 
 ## How SimTool arms it
 

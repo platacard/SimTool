@@ -68,7 +68,8 @@ if [[ -z "$BINARY_UUID" || "$BINARY_UUID" != "$DSYM_UUID" ]]; then
 fi
 # A local function's address, from the binary before the strip, reads back as
 # its name from the dSYM.
-PROBE="$(nm "$BUILT" | awk '$2 == "t" && $3 ~ /SimToolCLI/ { print $1; exit }')"
+# awk reads to the end: an early exit would cut nm's pipe, and pipefail would fail the release.
+PROBE="$(nm "$BUILT" | awk '$2 == "t" && $3 ~ /SimToolCLI/ && !found { print $1; found = 1 }')"
 if [[ -z "$PROBE" ]] || [[ "$(atos -o "$DSYM_PATH/Contents/Resources/DWARF/simtool" -arch "$ARCH" -l 0x100000000 "0x$PROBE")" == 0x* ]]; then
   echo "The dSYM does not symbolicate the binary's functions" >&2
   exit 1

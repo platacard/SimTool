@@ -2,6 +2,9 @@ import Foundation
 
 /// App-side, thread-safe matching engine. Holds the rule set fetched from the SimTool server and
 /// answers per-call mock decisions, tracking per-rule hit counts for `skip`/`times` semantics.
+///
+/// It stays as the engine of an app's own mocks (a debug menu's, say). SimTool's mock rules in
+/// proxy mode do not go through it: SimTool's proxy matches and answers them itself.
 public final class MockStore: @unchecked Sendable {
     private let lock = NSLock()
     private var rules: [MockRule] = []
