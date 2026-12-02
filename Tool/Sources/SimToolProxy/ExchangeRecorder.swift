@@ -91,6 +91,9 @@ struct StreamFacts: Sendable {
     var since: Date?
     var kind: Kind
     var mockRuleId: String?
+    /// What the session's event says beyond the wire: a message SimTool put
+    /// in, an end it made.
+    var metadata: [String: String] = [:]
 }
 
 /// Builds the log's events from what the proxy saw, off the event loops: the
@@ -361,11 +364,13 @@ final class ExchangeRecorder: @unchecked Sendable {
         switch facts.kind {
         case .connected:
             stream.kind = .connected
+            stream.metadata = facts.metadata
             request.metadata = fields(facts.requestHeaders)
             if let response = facts.responseHeaders { stream.metadata = fields(response) }
         case let .message(direction, payload, compressed, size):
             stream.direction = direction
             stream.payloadByteCount = size
+            stream.metadata = facts.metadata
             if bodies.isSensitive(path: path) {
                 raw["redacted"] = .string("method")
             } else {
@@ -381,9 +386,11 @@ final class ExchangeRecorder: @unchecked Sendable {
             stream.kind = .disconnected
             stream.code = code
             stream.reason = reason
+            stream.metadata = facts.metadata
         case let .error(message):
             stream.kind = .error
             stream.reason = message
+            stream.metadata = facts.metadata
             error = NetworkLoggerError(domain: "proxy", message: message)
         }
         let duration: Double

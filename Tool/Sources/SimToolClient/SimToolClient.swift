@@ -260,6 +260,33 @@ public struct SimToolClient: Sendable {
         try await sendJSON(type, path: "proxy/protobuf/refresh", payload: [String: String](), method: "POST")
     }
 
+    /// The gRPC streams open through SimTool's proxy.
+    public func openStreams() async throws -> [[String: String]] {
+        struct Answer: Decodable { var streams: [[String: String?]] }
+        return try await getJSON(Answer.self, path: "network/streams").streams.map { $0.compactMapValues { $0 } }
+    }
+
+    /// A message into the app's side of a live stream: JSON text through the
+    /// method's schema, or bytes as base64.
+    public func injectIntoStream(session: String, json: String?, bodyBase64: String?) async throws {
+        struct Body: Encodable { var message: String?; var bodyBase64: String? }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/inject", payload: Body(message: json, bodyBase64: bodyBase64), method: "POST")
+    }
+
+    /// Ends a live stream with a gRPC status.
+    public func endStream(session: String, status: String?, message: String?, trailers: [String: String]) async throws {
+        struct Body: Encodable { var status: String?; var message: String?; var trailers: [String: String] }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/end", payload: Body(status: status, message: message, trailers: trailers), method: "POST")
+    }
+
+    /// Cuts a live stream off.
+    public func resetStream(session: String) async throws {
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/reset", payload: [String: String](), method: "POST")
+    }
+
     /// Puts a host the proxy gave up on back on decryption; nil: every one.
     /// Answers the hosts reset.
     public func resetProxy(host: String?) async throws -> [String] {

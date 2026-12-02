@@ -163,3 +163,41 @@ enum BodyDecompression {
         }
     }
 }
+
+/// Where a gRPC body passed on stands: inside a message, or between two —
+/// where SimTool may put a message of its own without cutting one in half.
+struct GRPCBoundaryTracker {
+    private var prefix: [UInt8] = []
+    private var remaining = 0
+
+    var atBoundary: Bool { prefix.isEmpty && remaining == 0 }
+
+    mutating func consume(_ bytes: [UInt8]) {
+        var index = 0
+        while index < bytes.count {
+            if remaining > 0 {
+                let take = min(remaining, bytes.count - index)
+                remaining -= take
+                index += take
+                continue
+            }
+            prefix.append(bytes[index])
+            index += 1
+            if prefix.count == 5 {
+                remaining = Int(prefix[1]) << 24 | Int(prefix[2]) << 16 | Int(prefix[3]) << 8 | Int(prefix[4])
+                prefix.removeAll()
+            }
+        }
+    }
+}
+
+/// A stream the proxy holds open: one SimTool may write into, end or cut.
+public struct OpenStream: Codable, Equatable, Sendable {
+    /// The session's id, as its events carry it (`stream.sessionId`).
+    public var session: String
+    public var path: String
+    public var host: String
+    /// Answered by a mock rule, not the backend.
+    public var mockRuleId: String?
+    public var since: String
+}

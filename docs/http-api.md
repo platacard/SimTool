@@ -48,6 +48,10 @@ GET /api/v1/proxy
 POST /api/v1/proxy/reset
 POST /api/v1/proxy/launch
 POST /api/v1/proxy/protobuf/refresh
+GET /api/v1/network/streams
+POST /api/v1/network/streams/<session>/inject
+POST /api/v1/network/streams/<session>/end
+POST /api/v1/network/streams/<session>/reset
 GET /api/v1/activity?since=<revision>&limit=200
 POST /api/v1/activity
 GET /api/v1/tests/<session-id>/evidence/<file>
@@ -580,3 +584,17 @@ can give (`passthrough`, `reset`, `bodyBase64`, an HTTP status or headers). The
 rule model's proxy-only fields: `match.host`, `match.protocol`,
 `match.httpMethod`, `response.bodyBase64`, `response.httpStatus`,
 `response.headers`, `response.passthrough`, `response.reset`.
+
+`GET /api/v1/network/streams` lists the gRPC streams open through the proxy:
+`session` (the `stream.sessionId` of their events), `path`, `host`,
+`mockRuleId` when a rule answers it, `since`. On one of them:
+
+- `POST …/streams/<session>/inject` with `{"message": {…}}` (or the JSON as a
+  string) or `{"bodyBase64": "…"}` puts a message into the app's side, between
+  the backend's messages;
+- `POST …/end` with `{"status": "unavailable", "message": "…", "trailers":
+  {…}}` ends the app's side with that status and cancels the backend's;
+- `POST …/reset` cuts the stream off.
+
+A session that has ended answers an error saying so. A rule's `stream` steps:
+`[{message | bodyBase64, delayMs, end: {grpcStatus, message, trailers}, hold}]`.

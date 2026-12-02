@@ -66,6 +66,8 @@ public final class ProxyServer: @unchecked Sendable {
     /// The mock rules, as the server holds them; nil: every request goes to
     /// the backend.
     public var mocks: MockEngine?
+    /// The gRPC streams open now, for the API to write into, end or cut.
+    let streams = StreamRegistry()
 
     public init(configuration: ProxyConfiguration, threads: Int = 2, deliver: @escaping @Sendable ([ProxyRecord]) -> Void) {
         self.configuration = configuration
@@ -669,5 +671,85 @@ enum TLSFailure: Error, CustomStringConvertible {
         }
         if let error = error as? ChannelError, error == .eof || error == .ioOnClosedChannel { return true }
         return false
+    }
+}
+
+// MARK: - Live streams
+
+/// The gRPC streams open through the proxy, by session.
+final class StreamRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: (exchange: H2Exchange, loop: EventLoop, info: OpenStream)] = [:]
+
+    func add(_ exchange: H2Exchange, on loop: EventLoop, _ info: OpenStream) {
+        lock.withLock { entries[info.session] = (exchange, loop, info) }
+    }
+
+    func remove(_ session: String) {
+        lock.withLock { _ = entries.removeValue(forKey: session) }
+    }
+
+    var open: [OpenStream] {
+        lock.withLock { entries.values.map(\.info).sorted { $0.since < $1.since } }
+    }
+
+    /// Runs `action` on the stream's own event loop.
+    func perform(_ session: String, _ action: @escaping (H2Exchange) throws -> Void) async throws {
+        guard let entry = lock.withLock({ entries[session] }) else {
+            throw SimToolError("No open stream \(session): it ended, or it is not a gRPC stream through SimTool's proxy")
+        }
+        try await entry.loop.submit { try action(entry.exchange) }.get()
+    }
+
+    func sessions(of ruleId: String) -> [String] {
+        lock.withLock { entries.values.filter { $0.info.mockRuleId == ruleId }.map(\.info.session) }
+    }
+}
+
+extension ProxyServer {
+    /// The gRPC streams open now.
+    public var openStreams: [OpenStream] { streams.open }
+
+    /// The method a session calls, for writing a message of its response type.
+    public func streamPath(_ session: String) -> String? {
+        streams.open.first { $0.session == session }?.path
+    }
+
+    /// A message into the app's side of a live stream: JSON through the
+    /// method's schema, or bytes.
+    public func inject(session: String, json: String?, bytes: Data?) async throws {
+        let payload: [UInt8]
+        if let bytes {
+            payload = Array(bytes)
+        } else {
+            guard let path = streamPath(session) else { throw SimToolError("No open stream \(session)") }
+            guard let schemas = configuration.bodies.schemas else {
+                throw SimToolError("No schema for \(path): give the project's descriptor sets (network.protobuf), or the message as bodyBase64")
+            }
+            do {
+                payload = Array(try schemas.encodeResponse(path: path, json: try ProtoJSONValue.parse(json ?? "{}")))
+            } catch let error as ProtoJSONError {
+                throw SimToolError(error.message)
+            }
+        }
+        try await streams.perform(session) { try $0.inject(payload) }
+    }
+
+    /// Ends a live stream with a status and trailers.
+    public func endStream(session: String, status: String?, message: String?, trailers: [String: String]) async throws {
+        guard let code = GRPCStatus.code(named: status ?? "ok") else { throw SimToolError("Unknown gRPC status \(status ?? "")") }
+        try await streams.perform(session) { try $0.end(status: code, message: message, trailers: trailers) }
+    }
+
+    /// Cuts a live stream off.
+    public func cutStream(session: String) async throws {
+        try await streams.perform(session) { try $0.cut() }
+    }
+
+    /// The streams a removed rule held open end: its backend is gone.
+    public func endStreams(ofRule ruleId: String) {
+        for session in streams.sessions(of: ruleId) {
+            Task { try? await self.endStream(session: session, status: "unavailable", message: "SimTool mock \(ruleId) was removed", trailers: [:]) }
+        }
     }
 }

@@ -5,6 +5,43 @@ public enum MockResponseKind: String, Codable, Equatable, Sendable {
     case error
 }
 
+/// One step of a mocked gRPC stream (SimTool's proxy only): a message — JSON
+/// through the method's schema, or bytes — a pause, the end with a status, or
+/// holding the stream open.
+public struct MockStreamStep: Codable, Equatable, Sendable {
+    /// A message as JSON text, written through the method's response type.
+    public var message: String?
+    /// A message as bytes, base64.
+    public var bodyBase64: String?
+    /// A pause before the next step, milliseconds.
+    public var delayMs: Int?
+    /// The end of the stream: its status and trailers.
+    public var end: MockStreamEnd?
+    /// The stream stays open until the rule goes or it is ended through the API.
+    public var hold: Bool?
+
+    public init(message: String? = nil, bodyBase64: String? = nil, delayMs: Int? = nil, end: MockStreamEnd? = nil, hold: Bool? = nil) {
+        self.message = message
+        self.bodyBase64 = bodyBase64
+        self.delayMs = delayMs
+        self.end = end
+        self.hold = hold
+    }
+}
+
+public struct MockStreamEnd: Codable, Equatable, Sendable {
+    /// A gRPC status name or number; `ok` when left out.
+    public var grpcStatus: String?
+    public var message: String?
+    public var trailers: [String: String]?
+
+    public init(grpcStatus: String? = nil, message: String? = nil, trailers: [String: String]? = nil) {
+        self.grpcStatus = grpcStatus
+        self.message = message
+        self.trailers = trailers
+    }
+}
+
 public struct MockResponse: Codable, Equatable, Sendable {
     public var kind: MockResponseKind
     /// JSON encoding of the typed protobuf response, used when `kind == .success`.
@@ -27,6 +64,8 @@ public struct MockResponse: Codable, Equatable, Sendable {
     /// The request cut off as a failing network would — the stream reset —
     /// instead of an answer (SimTool's proxy only).
     public var reset: Bool?
+    /// A gRPC stream answered step by step instead of one message (SimTool's proxy only).
+    public var stream: [MockStreamStep]?
 
     public init(
         kind: MockResponseKind,
@@ -38,7 +77,8 @@ public struct MockResponse: Codable, Equatable, Sendable {
         httpStatus: Int? = nil,
         headers: [String: String]? = nil,
         passthrough: Bool? = nil,
-        reset: Bool? = nil
+        reset: Bool? = nil,
+        stream: [MockStreamStep]? = nil
     ) {
         self.kind = kind
         self.bodyJSON = bodyJSON
@@ -50,12 +90,13 @@ public struct MockResponse: Codable, Equatable, Sendable {
         self.headers = headers
         self.passthrough = passthrough
         self.reset = reset
+        self.stream = stream
     }
 
     /// Whether only SimTool's proxy can give this answer: an app's own mock
     /// engine (`MockStore`) knows `success` with a JSON body and `error`.
     public var needsProxy: Bool {
-        passthrough == true || reset == true || bodyBase64 != nil || httpStatus != nil || headers != nil
+        passthrough == true || reset == true || bodyBase64 != nil || httpStatus != nil || headers != nil || stream != nil
     }
 }
 

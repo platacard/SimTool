@@ -116,3 +116,68 @@ struct ProxyCommand: AsyncParsableCommand {
         }
     }
 }
+
+// MARK: - Live gRPC streams (`simtool network streams|inject|end|reset`)
+
+struct NetworkStreams: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "streams", abstract: "The gRPC streams open through SimTool's proxy: their sessions, methods and hosts.")
+    @OptionGroup var server: Mock.ServerOptions
+    @OptionGroup var common: CommonJSON
+
+    func run() async throws {
+        let streams = try await SimToolClient(baseURL: try server.baseURL()).openStreams()
+        if common.json { return try printJSON(streams) }
+        if streams.isEmpty { return print("No gRPC stream is open through SimTool's proxy.") }
+        for stream in streams {
+            print("\(stream["session"] ?? "?")  \(stream["path"] ?? "")  \(stream["host"] ?? "")\(stream["mockRuleId"].map { "  (mock \($0))" } ?? "")  since \(stream["since"] ?? "")")
+        }
+    }
+}
+
+struct NetworkInject: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "inject",
+        abstract: "Put a message into a live gRPC stream, on the app's side, between the backend's messages."
+    )
+    @Option(help: "The stream's session, as `simtool network streams` and the Network tab show it.") var session: String
+    @Option(help: "The message as JSON, written through the method's response type.") var message: String?
+    @Option(name: .customLong("body-base64"), help: "The message as bytes, base64 — no schemas needed.") var bodyBase64: String?
+    @OptionGroup var server: Mock.ServerOptions
+
+    func run() async throws {
+        guard (message == nil) != (bodyBase64 == nil) else { throw SimToolError("Give the message as --message (JSON) or --body-base64.") }
+        try await SimToolClient(baseURL: try server.baseURL()).injectIntoStream(session: session, json: message, bodyBase64: bodyBase64)
+        print("Injected into \(session).")
+    }
+}
+
+struct NetworkEnd: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "end", abstract: "End a live gRPC stream with a status, as its backend would; the backend's side is cancelled.")
+    @Option(help: "The stream's session.") var session: String
+    @Option(help: "A gRPC status name or number (ok by default).") var status: String?
+    @Option(help: "Its message.") var message: String?
+    @Option(name: .customLong("trailer"), help: "A trailer, key=value (repeatable).") var trailer: [String] = []
+    @OptionGroup var server: Mock.ServerOptions
+
+    func run() async throws {
+        var trailers: [String: String] = [:]
+        for pair in trailer {
+            let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { throw SimToolError("Invalid --trailer '\(pair)'; expected key=value.") }
+            trailers[parts[0]] = parts[1]
+        }
+        try await SimToolClient(baseURL: try server.baseURL()).endStream(session: session, status: status, message: message, trailers: trailers)
+        print("Ended \(session).")
+    }
+}
+
+struct NetworkReset: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "reset", abstract: "Cut a live gRPC stream off, as a failing network would.")
+    @Option(help: "The stream's session.") var session: String
+    @OptionGroup var server: Mock.ServerOptions
+
+    func run() async throws {
+        try await SimToolClient(baseURL: try server.baseURL()).resetStream(session: session)
+        print("Cut \(session) off.")
+    }
+}

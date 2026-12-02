@@ -193,7 +193,9 @@ mocks:
 ```
 
 `protocol: grpc|http` and `httpMethod:` narrow a rule further; `trailers:`
-adds gRPC trailers. A rule's `skip`/`times` count for as long as the rule
+adds gRPC trailers; `stream:` answers a gRPC stream step by step — `message`
+or `bodyBase64`, `delay`, `end: { status, message, trailers }` or `hold: true`
+([SimTool's proxy](proxy.md#grpc-streams)). A rule's `skip`/`times` count for as long as the rule
 lives — posting another one does not start them over. A `strict:` rule that
 never answered makes the run `infra`; so does an app that never connected
 through the proxy at all.

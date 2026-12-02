@@ -892,7 +892,7 @@ struct Network: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "network",
         abstract: "Read simulator network-related diagnostics, and emulate a bad network for the app.",
-        subcommands: [Snapshot.self, Events.self, NetworkConditionCommand.self]
+        subcommands: [Snapshot.self, Events.self, NetworkConditionCommand.self, NetworkStreams.self, NetworkInject.self, NetworkEnd.self, NetworkReset.self]
     )
 }
 

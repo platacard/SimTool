@@ -218,6 +218,14 @@ final class H2Exchange: @unchecked Sendable {
     /// The backend's answer is held until then (a `passthrough` mock with a delay).
     private var holdUntil: NIODeadline?
     private var held: [HTTP2Frame.FramePayload] = []
+    /// Where the answer passed on to the app stands, message by message: a
+    /// message of SimTool's goes in only between two.
+    private var responseBoundary = GRPCBoundaryTracker()
+    private var responseHeadersSent = false
+    private var pendingInjections: [(message: GRPCMessage, source: String)] = []
+    private var registered = false
+    /// What the session's end says it was: SimTool ended or cut it.
+    private var endedBy: [String: String] = [:]
 
     // A gRPC stream, logged as it goes.
     private var streaming = false
@@ -256,9 +264,11 @@ final class H2Exchange: @unchecked Sendable {
             // A rule that matches on the body decides once the body is in.
             if upstreamState == .deciding, (isGRPC && request.messages > 0) || data.endStream { decideMock() }
         case let .rstStream(code):
-            if upstreamState == .open { upstream?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.cancel), promise: nil) }
+            // Recorded first: resetting the backend's stream closes it at once.
+            let wasOpen = upstreamState == .open
             upstreamState = .failed
             finish(error: code == .cancel ? "cancelled by the app" : "the app reset the stream (\(code))", cancelled: true)
+            if wasOpen { upstream?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.cancel), promise: nil) }
         default:
             break
         }
@@ -319,6 +329,11 @@ final class H2Exchange: @unchecked Sendable {
         upstreamState = .mocked
         queued.removeAll()
         guard let client else { return }
+        if isGRPC, let steps = rule.response.stream {
+            let start = { [self] in runStreamMock(rule, steps: steps, on: client) }
+            if rule.delayMs > 0 { client.eventLoop.scheduleTask(in: delay) { start() } } else { start() }
+            return
+        }
         let answer = { [self] in
             guard !finished else { return }
             if rule.response.reset == true {
@@ -477,15 +492,21 @@ final class H2Exchange: @unchecked Sendable {
             // closes the app's stream at once.
             if headers.endStream { upstreamEnded() }
             client?.writeAndFlush(payload, promise: nil)
+            if !headers.endStream {
+                responseHeadersSent = true
+                flushInjections()
+            }
         case let .data(data):
             let bytes = Self.bytes(of: data)
             if isGRPC {
                 for message in responseReader.append(bytes) { note(.incoming, message) }
+                responseBoundary.consume(bytes)
             } else {
                 response.append(bytes)
             }
             if data.endStream { upstreamEnded() }
             client?.writeAndFlush(payload, promise: nil)
+            if !data.endStream { flushInjections() }
         case let .rstStream(code):
             upstreamEnd = Date()
             finish(error: "the backend reset the stream (\(code))")
@@ -532,9 +553,24 @@ final class H2Exchange: @unchecked Sendable {
         connectedSaid = true
         connectedAt = date
         say(.connected, at: date)
+        register()
     }
 
-    private func say(_ kind: StreamFacts.Kind, at date: Date, since: Date? = nil) {
+    /// An open stream SimTool may write into, end or cut, through the API.
+    private func register() {
+        guard isGRPC, !registered, !finished, let client else { return }
+        registered = true
+        let authority = ExchangeRecorder.value(":authority", in: requestHeaders) ?? session.connection.host
+        session.server.streams.add(self, on: client.eventLoop, OpenStream(
+            session: id,
+            path: path,
+            host: authority.split(separator: ":").first.map(String.init) ?? authority,
+            mockRuleId: mockRuleId,
+            since: NetworkLoggerTimestamp.string(from: connectedAt ?? Date())
+        ))
+    }
+
+    private func say(_ kind: StreamFacts.Kind, at date: Date, since: Date? = nil, metadata: [String: String] = [:]) {
         recorder.stream(StreamFacts(
             exchangeId: id,
             sequence: sequence,
@@ -545,7 +581,8 @@ final class H2Exchange: @unchecked Sendable {
             at: date,
             since: since,
             kind: kind,
-            mockRuleId: mockRuleId
+            mockRuleId: mockRuleId,
+            metadata: metadata
         ))
         sequence += 1
     }
@@ -555,14 +592,15 @@ final class H2Exchange: @unchecked Sendable {
     private func finish(error: String?, cancelled: Bool = false) {
         guard !finished else { return }
         finished = true
+        if registered { session.server.streams.remove(id) }
         let now = Date()
         if streaming {
             if let error, !cancelled {
-                say(.error(error), at: now, since: connectedAt)
+                say(.error(error), at: now, since: connectedAt, metadata: endedBy)
             } else {
                 let status = ExchangeRecorder.value("grpc-status", in: trailers ?? responseHeaders ?? []).flatMap(Int.init)
                 let message = ExchangeRecorder.value("grpc-message", in: trailers ?? responseHeaders ?? []).map(GRPCStatus.decodeMessage)
-                say(.disconnected(code: cancelled ? nil : status, reason: cancelled ? error : message), at: now, since: connectedAt)
+                say(.disconnected(code: cancelled ? nil : status, reason: cancelled ? error : message), at: now, since: connectedAt, metadata: endedBy)
             }
             return
         }
@@ -586,8 +624,10 @@ final class H2Exchange: @unchecked Sendable {
 
     func clientClosed() {
         guard !finished else { return }
-        if upstreamState == .open { upstream?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.cancel), promise: nil) }
+        let wasOpen = upstreamState == .open
+        upstreamState = .failed
         finish(error: "the app's stream closed before the answer ended", cancelled: true)
+        if wasOpen { upstream?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.cancel), promise: nil) }
     }
 
     func upstreamClosed() {
@@ -596,6 +636,115 @@ final class H2Exchange: @unchecked Sendable {
         guard !finished, holdUntil == nil else { return }
         client?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.internalError), promise: nil)
         finish(error: "the backend's stream closed before its answer ended")
+    }
+
+    // MARK: A live stream, from the API
+
+    /// Puts a message into the app's side of the stream, between the
+    /// backend's messages — never inside one.
+    func inject(_ payload: [UInt8], from source: String = "injected") throws {
+        guard isGRPC, !finished, client != nil else { throw SimToolError("The stream has ended") }
+        pendingInjections.append((GRPCMessage(compressed: false, payload: payload), source))
+        flushInjections()
+    }
+
+    private func flushInjections() {
+        guard !pendingInjections.isEmpty, !finished, responseHeadersSent, responseBoundary.atBoundary, let client else { return }
+        let messages = pendingInjections
+        pendingInjections.removeAll()
+        for (message, source) in messages {
+            var buffer = client.allocator.buffer(capacity: message.payload.count + 5)
+            buffer.writeBytes(message.framed)
+            client.write(HTTP2Frame.FramePayload.data(.init(data: .byteBuffer(buffer), endStream: false)), promise: nil)
+            response.appendMessage(message)
+            say(.message(direction: .incoming, payload: message.payload, compressed: false, size: message.payload.count), at: Date(), metadata: ["simtool": source])
+        }
+        client.flush()
+    }
+
+    /// Ends the app's side with a status, as the backend would; the backend's
+    /// side is cancelled.
+    func end(status: Int, message: String?, trailers extra: [String: String]) throws {
+        guard isGRPC, !finished, let client else { throw SimToolError("The stream has ended") }
+        var head = HPACKHeaders()
+        if !responseHeadersSent {
+            head.add(name: ":status", value: "200")
+            head.add(name: "content-type", value: ExchangeRecorder.value("content-type", in: requestHeaders) ?? "application/grpc")
+        }
+        head.add(name: "grpc-status", value: String(status))
+        if let message { head.add(name: "grpc-message", value: GRPCStatus.encodeMessage(message)) }
+        for (name, value) in extra { head.add(name: name.lowercased(), value: value) }
+        trailers = head.map { ($0.name, $0.value) }
+        let wasOpen = upstreamState == .open
+        upstreamState = .failed
+        endedBy = ["simtool": "ended"]
+        finish(error: nil)
+        client.writeAndFlush(HTTP2Frame.FramePayload.headers(.init(headers: head, endStream: true)), promise: nil)
+        if wasOpen { upstream?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.cancel), promise: nil) }
+    }
+
+    /// Cuts the stream off, as a failing network would.
+    func cut() throws {
+        guard !finished, let client else { throw SimToolError("The stream has ended") }
+        let wasOpen = upstreamState == .open
+        upstreamState = .failed
+        endedBy = ["simtool": "reset"]
+        finish(error: "cut off through SimTool")
+        client.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.internalError), promise: nil)
+        if wasOpen { upstream?.writeAndFlush(HTTP2Frame.FramePayload.rstStream(.cancel), promise: nil) }
+    }
+
+    /// A rule's stream: its headers, then its steps — messages, pauses — to
+    /// its end, or held open for the API.
+    private func runStreamMock(_ rule: MockRule, steps: [MockStreamStep], on client: Channel) {
+        guard !finished else { return }
+        streaming = true
+        let head: HPACKHeaders = [":status": "200", "content-type": ExchangeRecorder.value("content-type", in: requestHeaders) ?? "application/grpc"]
+        responseHeaders = head.map { ($0.name, $0.value) }
+        client.writeAndFlush(HTTP2Frame.FramePayload.headers(.init(headers: head)), promise: nil)
+        responseHeadersSent = true
+        sayConnected(at: Date())
+        runStep(0, of: steps, rule: rule, on: client)
+    }
+
+    private func runStep(_ index: Int, of steps: [MockStreamStep], rule: MockRule, on client: Channel) {
+        guard !finished else { return }
+        guard index < steps.count else {
+            try? end(status: 0, message: nil, trailers: [:])
+            return
+        }
+        let step = steps[index]
+        if step.message != nil || step.bodyBase64 != nil {
+            do {
+                try inject(try streamMessage(step), from: "mock")
+            } catch {
+                try? end(status: 13, message: "SimTool mock \(rule.id) could not write message \(index + 1): \(error)", trailers: [:])
+                return
+            }
+        }
+        let next = { [self] in
+            if let end = step.end {
+                try? self.end(status: GRPCStatus.code(named: end.grpcStatus ?? "ok") ?? 2, message: end.message, trailers: end.trailers ?? [:])
+            } else if step.hold == true {
+                return
+            } else {
+                runStep(index + 1, of: steps, rule: rule, on: client)
+            }
+        }
+        if let delay = step.delayMs, delay > 0 {
+            client.eventLoop.scheduleTask(in: .milliseconds(Int64(delay))) { next() }
+        } else {
+            next()
+        }
+    }
+
+    private func streamMessage(_ step: MockStreamStep) throws -> [UInt8] {
+        if let base64 = step.bodyBase64 {
+            guard let bytes = Data(base64Encoded: base64) else { throw ProtoJSONError("bodyBase64 is not base64") }
+            return Array(bytes)
+        }
+        guard let schemas = session.server.configuration.bodies.schemas else { throw ProtoJSONError("no schema for \(path)") }
+        return Array(try schemas.encodeResponse(path: path, json: try ProtoJSONValue.parse(step.message ?? "{}")))
     }
 
     // MARK: Flow control

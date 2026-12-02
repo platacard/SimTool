@@ -1605,6 +1605,52 @@ public final class StreamServer: @unchecked Sendable {
             }
         }
 
+        // The gRPC streams open through the proxy, and what SimTool may do to
+        // one: a message in between the backend's, an end with a status, a cut.
+        server.GET["/api/v1/network/streams"] = { _ in
+            self.jsonResponse(["streams": (self.proxyHost?.engine?.openStreams ?? []).map { stream in
+                ["session": stream.session, "path": stream.path, "host": stream.host, "mockRuleId": stream.mockRuleId as Any, "since": stream.since]
+            }])
+        }
+        server.POST["/api/v1/network/streams/:session/inject"] = { request in
+            let session = request.params[":session"] ?? ""
+            let body = (try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any]) ?? [:]
+            return self.asyncJSONResponse {
+                guard let engine = self.proxyHost?.engine else { throw SimToolError("SimTool's proxy is not running") }
+                let bytes = try (body["bodyBase64"] as? String).map { text -> Data in
+                    guard let data = Data(base64Encoded: text) else { throw SimToolError("bodyBase64 is not base64") }
+                    return data
+                }
+                var json: String?
+                if let text = body["message"] as? String {
+                    json = text
+                } else if let object = body["message"], JSONSerialization.isValidJSONObject(object) {
+                    json = String(data: try JSONSerialization.data(withJSONObject: object), encoding: .utf8)
+                }
+                guard bytes != nil || json != nil else { throw SimToolError("Give the message as `message` (JSON) or `bodyBase64`") }
+                try await engine.inject(session: session, json: json, bytes: bytes)
+                return ["ok": true]
+            }
+        }
+        server.POST["/api/v1/network/streams/:session/end"] = { request in
+            let session = request.params[":session"] ?? ""
+            let body = (try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any]) ?? [:]
+            return self.asyncJSONResponse {
+                guard let engine = self.proxyHost?.engine else { throw SimToolError("SimTool's proxy is not running") }
+                let status = (body["status"] as? String) ?? (body["status"] as? Int).map(String.init)
+                try await engine.endStream(session: session, status: status, message: body["message"] as? String, trailers: (body["trailers"] as? [String: String]) ?? [:])
+                return ["ok": true]
+            }
+        }
+        server.POST["/api/v1/network/streams/:session/reset"] = { request in
+            let session = request.params[":session"] ?? ""
+            return self.asyncJSONResponse {
+                guard let engine = self.proxyHost?.engine else { throw SimToolError("SimTool's proxy is not running") }
+                try await engine.cutStream(session: session)
+                return ["ok": true]
+            }
+        }
+
         // The project's protobuf schemas built again, whatever their key says.
         server.POST["/api/v1/proxy/protobuf/refresh"] = { _ in
             self.asyncJSONResponse {
@@ -1712,6 +1758,8 @@ public final class StreamServer: @unchecked Sendable {
                 if removed { changes.emit(.network, NetworkTopicPayload(mocks: self.mockRules.list(since: nil).rules)) }
                 return removed
             }
+            // A stream the rule held open ends with it.
+            if removed { self.proxyHost?.engine?.endStreams(ofRule: id) }
             if removed {
                 let (actor, via) = self.activityActor(of: request)
                 self.activity.record(actor: actor, via: via, kind: "mock", title: "Mock removed: " + id)
@@ -1720,6 +1768,8 @@ public final class StreamServer: @unchecked Sendable {
         }
 
         server.DELETE["/api/v1/mocks"] = { request in
+            let ids = self.mockRules.list(since: nil).rules.map(\.id)
+            defer { for id in ids { self.proxyHost?.engine?.endStreams(ofRule: id) } }
             let removed = self.inspectorEvents.publish { changes in
                 let removed = self.mockRules.clear()
                 if removed > 0 { changes.emit(.network, NetworkTopicPayload(mocks: [])) }

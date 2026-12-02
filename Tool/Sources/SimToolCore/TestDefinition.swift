@@ -779,7 +779,7 @@ public enum TestDefinitionParser {
                 "method", "matchHeaders", "matchBody", "body", "error", "message",
                 "delay", "skip", "times", "strict",
                 // SimTool's proxy only.
-                "host", "protocol", "httpMethod", "status", "headers", "trailers", "bodyBase64", "passthrough", "reset",
+                "host", "protocol", "httpMethod", "status", "headers", "trailers", "bodyBase64", "passthrough", "reset", "stream",
             ]
             if let unknown = dictionary.keys.first(where: { !known.contains($0) }) {
                 throw SimToolError("\(context): unknown key `\(unknown)`. Known keys: \(known.sorted().joined(separator: ", ")).")
@@ -805,7 +805,8 @@ public enum TestDefinitionParser {
             let reset = try boolean(dictionary["reset"], context: "\(context).reset") ?? false
             let bodyBase64 = dictionary["bodyBase64"].map(scalarString)
             let httpStatus = try integer(dictionary["status"], context: "\(context).status")
-            let answers = [dictionary["body"] != nil, dictionary["error"] != nil, bodyBase64 != nil, passthrough, reset].filter { $0 }.count
+            let streamSteps = try parseStreamSteps(dictionary["stream"], context: "\(context).stream")
+            let answers = [dictionary["body"] != nil, dictionary["error"] != nil, bodyBase64 != nil, passthrough, reset, streamSteps != nil].filter { $0 }.count
             if let base64 = bodyBase64, Data(base64Encoded: base64) == nil {
                 throw SimToolError("\(context).bodyBase64 is not base64.")
             }
@@ -830,9 +831,9 @@ public enum TestDefinitionParser {
                 )
             case (nil, nil) where answers == 1 || (answers == 0 && httpStatus != nil):
                 // bodyBase64, passthrough, reset — or an HTTP status alone.
-                response = MockResponse(kind: .success, bodyBase64: bodyBase64, passthrough: passthrough ? true : nil, reset: reset ? true : nil)
+                response = MockResponse(kind: .success, bodyBase64: bodyBase64, passthrough: passthrough ? true : nil, reset: reset ? true : nil, stream: streamSteps)
             default:
-                throw SimToolError("\(context): provide exactly one of `body`, `error`, `bodyBase64`, `passthrough` or `reset`.")
+                throw SimToolError("\(context): provide exactly one of `body`, `error`, `bodyBase64`, `stream`, `passthrough` or `reset`.")
             }
             response.httpStatus = httpStatus
             response.headers = try stringMap(dictionary["headers"], context: "\(context).headers")
@@ -859,6 +860,48 @@ public enum TestDefinitionParser {
             return TestMock(
                 draft: draft,
                 strict: try boolean(dictionary["strict"], context: "\(context).strict") ?? false
+            )
+        }
+    }
+
+    /// `stream:` — a mocked gRPC stream's steps: `message` (YAML or JSON) or
+    /// `bodyBase64`, `delay`, `end: { status, message, trailers }`, `hold`.
+    private static func parseStreamSteps(_ raw: Any?, context: String) throws -> [MockStreamStep]? {
+        guard let raw else { return nil }
+        guard let list = raw as? [Any], !list.isEmpty else {
+            throw SimToolError("\(context) must be a list of steps: message, bodyBase64, delay, end or hold.")
+        }
+        return try list.enumerated().map { index, element in
+            let where_ = "\(context)[\(index)]"
+            guard let step = element as? [String: Any] else { throw SimToolError("\(where_) must be a mapping.") }
+            let known: Set<String> = ["message", "bodyBase64", "delay", "end", "hold"]
+            if let unknown = step.keys.first(where: { !known.contains($0) }) {
+                throw SimToolError("\(where_): unknown key `\(unknown)`. Known keys: \(known.sorted().joined(separator: ", ")).")
+            }
+            var end: MockStreamEnd?
+            if let rawEnd = step["end"] {
+                if let mapping = rawEnd as? [String: Any] {
+                    let status = mapping["status"].map(scalarString)
+                    if let status, !MockGRPCStatus.names.contains(status) {
+                        throw SimToolError("\(where_).end: unknown gRPC status `\(status)`. Expected one of: \(MockGRPCStatus.sortedNames)")
+                    }
+                    end = MockStreamEnd(grpcStatus: status, message: mapping["message"].map(scalarString), trailers: try stringMap(mapping["trailers"], context: "\(where_).end.trailers"))
+                } else {
+                    let status = scalarString(rawEnd)
+                    guard MockGRPCStatus.names.contains(status) else {
+                        throw SimToolError("\(where_).end: unknown gRPC status `\(status)`. Expected one of: \(MockGRPCStatus.sortedNames)")
+                    }
+                    end = MockStreamEnd(grpcStatus: status)
+                }
+            }
+            let bodyBase64 = step["bodyBase64"].map(scalarString)
+            if let bodyBase64, Data(base64Encoded: bodyBase64) == nil { throw SimToolError("\(where_).bodyBase64 is not base64.") }
+            return MockStreamStep(
+                message: try step["message"].map { try jsonText(from: $0, context: "\(where_).message") },
+                bodyBase64: bodyBase64,
+                delayMs: try integer(step["delay"], context: "\(where_).delay"),
+                end: end,
+                hold: try boolean(step["hold"], context: "\(where_).hold")
             )
         }
     }

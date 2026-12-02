@@ -786,6 +786,31 @@ final class TestDefinitionParserTests: XCTestCase {
         XCTAssertEqual(old, MockRuleDraft(match: MockMatch(method: "*/GetPromo"), response: MockResponse(kind: .success, bodyJSON: "{\"items\":[]}")))
     }
 
+    func testParsesStreamMocks() throws {
+        let test = try TestDefinitionParser.parse("""
+        mocks:
+          - method: "*/Watch"
+            stream:
+              - message: { name: one }
+                delay: 500
+              - bodyBase64: "CgVoZWxsbw=="
+              - end: { status: unavailable, message: gone, trailers: { x-a: b } }
+          - method: "*/Events"
+            stream:
+              - message: '{"id":"1"}'
+              - hold: true
+        steps:
+          - wait: 1
+        """)
+        let steps = try XCTUnwrap(test.mocks[0].draft.response.stream)
+        XCTAssertEqual(steps[0], MockStreamStep(message: "{\"name\":\"one\"}", delayMs: 500))
+        XCTAssertEqual(steps[1].bodyBase64, "CgVoZWxsbw==")
+        XCTAssertEqual(steps[2].end, MockStreamEnd(grpcStatus: "unavailable", message: "gone", trailers: ["x-a": "b"]))
+        XCTAssertEqual(test.mocks[1].draft.response.stream?.last?.hold, true)
+        XCTAssertThrowsError(try TestDefinitionParser.parse("mocks:\n  - method: \"*/X\"\n    stream:\n      - end: exploded\nsteps:\n  - wait: 1\n"))
+        XCTAssertThrowsError(try TestDefinitionParser.parse("mocks:\n  - method: \"*/X\"\n    stream:\n      - sing: true\nsteps:\n  - wait: 1\n"))
+    }
+
     func testRejectsBrokenProxyMocks() {
         for (rule, says) in [
             ("bodyBase64: \"not base64!\"", "not base64"),

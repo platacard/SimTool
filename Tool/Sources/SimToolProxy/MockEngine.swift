@@ -178,8 +178,17 @@ public enum MockValidation {
             return Outcome(error: nil, warnings: warnings)
         }
         let answersWithJSON = response.kind == .success && response.passthrough != true && response.reset != true
-            && response.bodyBase64 == nil && !(response.bodyJSON ?? "").isEmpty
-        guard answersWithJSON || draft.match.bodyMatch != nil else { return Outcome(error: nil, warnings: warnings) }
+            && response.bodyBase64 == nil && !(response.bodyJSON ?? "").isEmpty && response.stream == nil
+        for (index, step) in (response.stream ?? []).enumerated() {
+            if let base64 = step.bodyBase64, Data(base64Encoded: base64) == nil {
+                return Outcome(error: "stream[\(index)].bodyBase64 is not base64", warnings: warnings)
+            }
+            if let end = step.end, GRPCStatus.code(named: end.grpcStatus ?? "ok") == nil {
+                return Outcome(error: "stream[\(index)].end: unknown gRPC status \(end.grpcStatus ?? "")", warnings: warnings)
+            }
+        }
+        let streamJSON = (response.stream ?? []).enumerated().compactMap { index, step in step.message.map { (index, $0) } }
+        guard answersWithJSON || draft.match.bodyMatch != nil || !streamJSON.isEmpty else { return Outcome(error: nil, warnings: warnings) }
         guard let schemas else {
             let why = schemaReason.map { " (\($0))" } ?? ""
             return Outcome(error: "no schema for \(draft.match.method)\(why): give the project's descriptor sets (network.protobuf), or answer with bodyBase64 or error", warnings: warnings)
@@ -187,6 +196,22 @@ public enum MockValidation {
         let methods = schemas.methods(matching: draft.match.method)
         guard !methods.isEmpty else {
             return Outcome(error: "no gRPC method in the schemas matches \(draft.match.method)", warnings: warnings)
+        }
+        for (index, text) in streamJSON {
+            let json: ProtoJSONValue
+            do {
+                json = try ProtoJSONValue.parse(text)
+            } catch {
+                return Outcome(error: "stream[\(index)].message is not JSON: \(error)", warnings: warnings)
+            }
+            for method in methods {
+                do {
+                    _ = try ProtoJSON.encode(json, messageType: method.outputType, pool: schemas.pool, path: "stream[\(index)].message")
+                } catch {
+                    let message = (error as? ProtoJSONError)?.message ?? "\(error)"
+                    return Outcome(error: "\(method.path) streams \(method.outputType): \(message)", warnings: warnings)
+                }
+            }
         }
         if answersWithJSON, let text = response.bodyJSON {
             let json: ProtoJSONValue

@@ -516,6 +516,11 @@ extension AgentSkill {
           answers without schemas; `--passthrough --delay N` holds the real answer
           back; `--reset` cuts the request off. A call the app answers itself (its own
           debug mocks, a cache) never reaches the proxy, so no rule fires for it.
+        - **gRPC streams in proxy mode**: `simtool network streams` lists the open ones;
+          `simtool network inject --session <id> --message '{…}'` puts a message into
+          one (between the backend's messages), `end --status …` ends it, `reset` cuts
+          it. A test's rule can answer a stream with `stream:` steps (`message`,
+          `delay`, `end`, `hold`).
         - Mocked calls carry a **Mock** tag in the viewer's Network tab, and **Copy as
           YAML mock** on any call gives a `mocks:` entry that answers it the same way.
         - **For a test, declare the rules in the test's `mocks:` block instead.** Rules

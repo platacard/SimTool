@@ -167,6 +167,20 @@ final class BackendStreamHandler: ChannelInboundHandler {
                 send(.headers(.init(headers: ["grpc-status": "0"], endStream: true)))
             case "/test.Echo/Fail":
                 send(.headers(.init(headers: ["grpc-status": "5", "grpc-message": "no%20such%20thing"], endStream: true)))
+            case "/simtool.test.v1.Auth/Chat":
+                // A slow stream: its first message in two halves 400 ms apart,
+                // a second one 400 ms later, then OK.
+                let first = GRPCMessage(compressed: false, payload: [0x0A, 0x05] + Array("first".utf8)).framed
+                let second = GRPCMessage(compressed: false, payload: [0x0A, 0x06] + Array("second".utf8)).framed
+                let half = first.count / 2
+                send(data(Array(first[..<half])))
+                context.eventLoop.scheduleTask(in: .milliseconds(400)) {
+                    send(data(Array(first[half...])))
+                    context.eventLoop.scheduleTask(in: .milliseconds(400)) {
+                        send(data(second))
+                        send(.headers(.init(headers: ["grpc-status": "0"], endStream: true)))
+                    }
+                }
             case "/simtool.test.v1.Auth/Lookup", "/simtool.test.v1.Auth/SignIn", "/simtool.test.v1.Auth/Watch":
                 let profile = Array(Data(base64Encoded: Fixtures.sensitiveProfileBase64) ?? Data())
                 send(data(GRPCMessage(compressed: false, payload: profile).framed))

@@ -222,6 +222,43 @@ asked.
   blocks — never reaches the proxy, so no rule fires for it and a `strict:`
   rule makes the test `infra`; the app's OSLog is where such a call shows.
 
+### gRPC streams
+
+A server stream or a bidirectional one (known from its method's descriptor;
+without schemas, from a second message either way) is a session in the
+Network tab: connected, each message each way as it passes, the end with its
+status. While it is open SimTool can act on it — `simtool network streams`
+lists the open ones by session, as the Network tab shows them:
+
+- `simtool network inject --session <id> --message '{…}'` (or
+  `--body-base64`) puts a message into the app's side, written through the
+  method's response type. It goes in between the backend's messages, never
+  inside one: a message the backend is still sending is let through first.
+- `simtool network end --session <id> --status unavailable --message …
+  [--trailer k=v]` ends the app's side with that status, as the backend
+  would; the backend's side is cancelled.
+- `simtool network reset --session <id>` cuts the stream off, as a failing
+  network would.
+
+A message SimTool put in carries `"simtool": "injected"` in its event's
+metadata; an end it made, `"simtool": "ended"` or `"reset"`.
+
+A rule answers a stream step by step:
+
+```yaml
+mocks:
+  - method: "*/WatchOrders"
+    stream:
+      - message: { id: "1", state: NEW }     # through the schema
+        delay: 500                           # then a pause
+      - bodyBase64: "CgEy"                   # or the message's bytes
+      - end: { status: ok }                  # or `hold: true`: open until the rule goes
+```
+
+The backend is not called. A held stream takes `inject`, `end` and `reset`
+like a live one, and ends with `unavailable` when its rule is removed — the
+app then reconnects to the real backend.
+
 "Copy as YAML mock" on a call gives a rule that answers it the same way: its
 JSON body with schemas (a hidden value left as `"<redacted>"` with a comment
 to fill it in), its bytes (`bodyBase64`) without, an HTTP call by host, path
