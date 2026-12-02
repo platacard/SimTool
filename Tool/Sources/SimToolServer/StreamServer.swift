@@ -1046,7 +1046,7 @@ public final class StreamServer: @unchecked Sendable {
         // simctl launch from here goes through the proxy too, the app's own
         // logger off — a launch made without the server's variables included.
         if let app = config.defaultLogApp {
-            for (key, value) in host.simulatorEnvironment(bundleId: app) { setenv("SIMCTL_CHILD_" + key, value, 1) }
+            for (key, value) in host.simulatorEnvironment(bundleId: app, standing: true) { setenv("SIMCTL_CHILD_" + key, value, 1) }
         }
         Task { await self.trustInterceptionAuthority() }
     }
@@ -3144,7 +3144,9 @@ public final class StreamServer: @unchecked Sendable {
                 captureStdout: captureStdout,
                 bundleID: app,
                 launchArguments: relaunch?.arguments ?? [],
-                launchEnvironment: app.map { launchEnvironment(of: $0, merging: relaunch?.environment ?? [:]) } ?? [:]
+                // Only the stdout capture launches: an environment made for
+                // nothing would leave the proxy a launch that never came.
+                launchEnvironment: captureStdout ? (app.map { launchEnvironment(of: $0, merging: relaunch?.environment ?? [:]) } ?? [:]) : [:]
             )
         ) { [weak self] draft in
             guard let self else { return }
@@ -3389,6 +3391,7 @@ public final class StreamServer: @unchecked Sendable {
                 environment: camera.isEmpty ? nil : SimulatorAppLifecycleClient.simctlChildEnvironment(launchEnvironment: camera)
             )
             if output.status == 0 {
+                proxyHost?.launched(environment: camera, pid: AppLaunchRecord.pid(fromLaunchOutput: output.stdoutString))
                 appRelaunch.launched(AppLaunchRecord(bundleId: bundleId, pid: AppLaunchRecord.pid(fromLaunchOutput: output.stdoutString)))
             }
             return output

@@ -50,6 +50,16 @@ final class ProxyHost: @unchecked Sendable {
         var pid: Int?
         var launchedAt: Date
         var connections = 0
+        /// Handed out before any launch (`serve --app` puts it in this
+        /// process's environment for every simctl launch from here): a
+        /// launch only once a process said it used it, or connected with it.
+        var standing = false
+
+        /// The latest launch that went quiet: past the grace, not one
+        /// connection through the proxy.
+        static func quiet(_ launches: [Launch], now: Date = Date()) -> Launch? {
+            launches.filter { !$0.standing && now.timeIntervalSince($0.launchedAt) > 10 && $0.connections == 0 }.last
+        }
     }
 
     init(settings: ProxySettings?, token: String) {
@@ -123,12 +133,14 @@ final class ProxyHost: @unchecked Sendable {
 
     // MARK: Launches
 
-    /// A label for one launch of `bundleId`.
-    func label(for bundleId: String) -> String {
+    /// A label for one launch of `bundleId`, or a standing one for launches
+    /// to come.
+    func label(for bundleId: String, standing: Bool = false) -> String {
         var bytes = [UInt8](repeating: 0, count: 6)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         let label = "l-" + bytes.map { String(format: "%02x", $0) }.joined()
-        lock.withLock { labels[label] = Launch(bundleId: bundleId, pid: nil, launchedAt: Date()) }
+        lock.withLock { labels[label] = Launch(bundleId: bundleId, pid: nil, launchedAt: Date(), standing: standing) }
+        guard !standing else { return label }
         // A launch quiet past the status's grace is said to the viewers.
         DispatchQueue.global().asyncAfter(deadline: .now() + 12) { [weak self] in
             guard let self, self.intercepts, self.lock.withLock({ self.labels[label]?.connections == 0 }) else { return }
@@ -139,10 +151,10 @@ final class ProxyHost: @unchecked Sendable {
 
     /// What an app launched in the simulator gets in proxy mode: the proxy on
     /// loopback with a launch of its own, and its network logger off.
-    func simulatorEnvironment(bundleId: String) -> [String: String] {
+    func simulatorEnvironment(bundleId: String, standing: Bool = false) -> [String: String] {
         guard intercepts, let port = engine?.port else { return [:] }
         return [
-            Self.proxyEnvironmentKey: "http://\(label(for: bundleId)):\(token)@127.0.0.1:\(port)",
+            Self.proxyEnvironmentKey: "http://\(label(for: bundleId, standing: standing)):\(token)@127.0.0.1:\(port)",
             "SIMTOOL_NETWORK_LOGGER": "0",
         ]
     }
@@ -161,9 +173,13 @@ final class ProxyHost: @unchecked Sendable {
     func launched(environment: [String: String], pid: Int?) {
         guard let raw = environment[Self.proxyEnvironmentKey], let label = URLComponents(string: raw)?.user else { return }
         lock.withLock {
-            if let pid {
+            if let pid, labels[label] != nil {
+                if labels[label]?.standing == true {
+                    labels[label]?.standing = false
+                    labels[label]?.launchedAt = Date()
+                }
                 labels[label]?.pid = pid
-                if labels[label] != nil { proxiedProcesses.insert(pid) }
+                proxiedProcesses.insert(pid)
             }
         }
     }
@@ -177,6 +193,7 @@ final class ProxyHost: @unchecked Sendable {
         guard let label else { return }
         let first = lock.withLock { () -> Bool in
             labels[label]?.connections += 1
+            labels[label]?.standing = false
             return labels[label]?.connections == 1
         }
         if first { changed?() }
@@ -198,8 +215,8 @@ final class ProxyHost: @unchecked Sendable {
     // MARK: Status
 
     func status() -> ProxyStatusPayload {
-        let launches = lock.withLock { labels.values.sorted { $0.launchedAt < $1.launchedAt } }
-        let notThrough = launches.filter { Date().timeIntervalSince($0.launchedAt) > 10 && $0.connections == 0 }.last
+        let launches = lock.withLock { labels.values.filter { !$0.standing }.sorted { $0.launchedAt < $1.launchedAt } }
+        let notThrough = Launch.quiet(launches)
         var warnings: [String] = []
         if intercepts, let quiet = notThrough {
             warnings.append("\(quiet.bundleId) did not connect through SimTool's proxy since it was launched: call SimToolProxy.routeConnections() at its start (SimToolNetworkLogger 1.3 or later), or serve with --no-intercept")
