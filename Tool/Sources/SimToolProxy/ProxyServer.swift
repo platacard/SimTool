@@ -17,6 +17,8 @@ public struct ProxyConfiguration: Sendable {
     /// What signs the hosts' certificates; nil: nothing is decrypted.
     public var authority: InterceptionAuthority?
     public var bodies: ProxyBodies
+    /// WebSocket paths read with a protocol's decoder (`network.websocket`).
+    public var websocketDecoders: [ProjectNetworkConfig.WebSocketDecoder] = []
     /// Roots a backend's certificate may chain to beyond this Mac's trust —
     /// for tests that run their own backend. The product never sets them.
     var additionalTrustRoots: [NIOSSLCertificate] = []
@@ -413,8 +415,19 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
                             return closeAll(context)
                         }
                         answerApp(context, name: name, session: session)
+                    } else if negotiated == nil || negotiated == "http/1.1" {
+                        // HTTP/1.1: plain requests and WebSockets.
+                        var facts = connection
+                        facts.httpVersion = "1.1"
+                        let session = H1Session(server: server, connection: facts, client: context.channel, upstream: upstream)
+                        do {
+                            try session.configureUpstream()
+                        } catch {
+                            server.degrade(host, reason: "HTTP/1.1 to the backend could not start: \(error)")
+                            return closeAll(context)
+                        }
+                        answerAppH1(context, name: name, protocols: negotiated.map { [$0] } ?? [], session: session)
                     } else {
-                        // HTTP/1.1 (a WebSocket, a plain request): passed as it is.
                         replayBlind(context, note: "the backend chose \(negotiated ?? "no protocol"): passed as it is")
                     }
                 case let .failure(error):
@@ -465,6 +478,49 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
                 timing.leafMs = issuedMs
                 do {
                     try bridge(context, tls: tls, session: session)
+                } catch {
+                    server.degrade(host, reason: "the bridge could not start: \(error)")
+                    closeAll(context)
+                }
+            }
+        }
+    }
+
+    /// The backend speaks HTTP/1.1: the app gets SimTool's certificate and
+    /// the same protocol, and its requests go one by one to the backend's.
+    private func answerAppH1(_ context: ChannelHandlerContext, name: String, protocols: [String], session: H1Session) {
+        guard let leafs = server.leafs else { return replayBlind(context, note: "nothing signs certificates") }
+        leafs.context(host: name, protocols: protocols, on: context.eventLoop).whenComplete { [self] result in
+            guard context.channel.isActive else { session.upstream.close(promise: nil); return }
+            switch result {
+            case let .failure(error):
+                server.degrade(host, reason: "no certificate for \(name): \(error)")
+                replayBlind(context, note: "no certificate for \(name): passed as it is")
+            case let .success((tls, issuedMs)):
+                timing.leafMs = issuedMs
+                do {
+                    let handshakeBegun = Date()
+                    let pipeline = context.pipeline.syncOperations
+                    let serverTLS = NIOSSLServerHandler(context: tls)
+                    try pipeline.addHandler(serverTLS, position: .after(self))
+                    let connection = connection, server = server, timing = timing
+                    let watcher = TLSHandshakeWatcher { result in
+                        if case let .failure(error) = result, TLSFailure.isRejection(error) {
+                            let reason = "the app did not trust SimTool's interception authority for \(connection.host) (\(TLSFailure.describe(error))): trust the authority, or the app pins its certificates; the host goes through as it is from now on"
+                            server.degrade(connection.host, reason: reason)
+                            server.recorder.tlsFailure(connection, at: Date(), reason: reason)
+                        }
+                        _ = handshakeBegun
+                    }
+                    try pipeline.addHandler(watcher, position: .after(serverTLS))
+                    try session.configureClient(timing: timing)
+                    phase = .done
+                    timeout?.cancel()
+                    if let bytes = buffer, bytes.readableBytes > 0 {
+                        buffer = nil
+                        context.fireChannelRead(wrapInboundOut(bytes))
+                    }
+                    context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
                 } catch {
                     server.degrade(host, reason: "the bridge could not start: \(error)")
                     closeAll(context)
@@ -676,13 +732,14 @@ enum TLSFailure: Error, CustomStringConvertible {
 
 // MARK: - Live streams
 
-/// The gRPC streams open through the proxy, by session.
+/// The streams open through the proxy, by session: gRPC streams and
+/// WebSockets.
 final class StreamRegistry: @unchecked Sendable {
     private let lock = NSLock()
-    private var entries: [String: (exchange: H2Exchange, loop: EventLoop, info: OpenStream)] = [:]
+    private var entries: [String: (session: AnyObject, loop: EventLoop, info: OpenStream)] = [:]
 
-    func add(_ exchange: H2Exchange, on loop: EventLoop, _ info: OpenStream) {
-        lock.withLock { entries[info.session] = (exchange, loop, info) }
+    func add(_ session: AnyObject, on loop: EventLoop, _ info: OpenStream) {
+        lock.withLock { entries[info.session] = (session, loop, info) }
     }
 
     func remove(_ session: String) {
@@ -693,12 +750,15 @@ final class StreamRegistry: @unchecked Sendable {
         lock.withLock { entries.values.map(\.info).sorted { $0.since < $1.since } }
     }
 
-    /// Runs `action` on the stream's own event loop.
-    func perform(_ session: String, _ action: @escaping (H2Exchange) throws -> Void) async throws {
+    /// Runs `action` on the session's own event loop.
+    func perform<Session>(_ session: String, as type: Session.Type, _ action: @escaping (Session) throws -> Void) async throws {
         guard let entry = lock.withLock({ entries[session] }) else {
-            throw SimToolError("No open stream \(session): it ended, or it is not a gRPC stream through SimTool's proxy")
+            throw SimToolError("No open stream \(session): it ended, or it does not go through SimTool's proxy")
         }
-        try await entry.loop.submit { try action(entry.exchange) }.get()
+        guard let typed = entry.session as? Session else {
+            throw SimToolError("Stream \(session) is a \(entry.info.kind) session: \(entry.info.kind == "websocket" ? "send, close, drop or publish into it" : "inject into it, end or reset it")")
+        }
+        try await entry.loop.submit { try action(typed) }.get()
     }
 
     func sessions(of ruleId: String) -> [String] {
@@ -732,18 +792,18 @@ extension ProxyServer {
                 throw SimToolError(error.message)
             }
         }
-        try await streams.perform(session) { try $0.inject(payload) }
+        try await streams.perform(session, as: H2Exchange.self) { try $0.inject(payload) }
     }
 
     /// Ends a live stream with a status and trailers.
     public func endStream(session: String, status: String?, message: String?, trailers: [String: String]) async throws {
         guard let code = GRPCStatus.code(named: status ?? "ok") else { throw SimToolError("Unknown gRPC status \(status ?? "")") }
-        try await streams.perform(session) { try $0.end(status: code, message: message, trailers: trailers) }
+        try await streams.perform(session, as: H2Exchange.self) { try $0.end(status: code, message: message, trailers: trailers) }
     }
 
     /// Cuts a live stream off.
     public func cutStream(session: String) async throws {
-        try await streams.perform(session) { try $0.cut() }
+        try await streams.perform(session, as: H2Exchange.self) { try $0.cut() }
     }
 
     /// The streams a removed rule held open end: its backend is gone.

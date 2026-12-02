@@ -58,11 +58,12 @@ certificate for that host from **SimTool's interception authority** and the
 protocol the backend chose.
 
 - **HTTP/2** (gRPC, Connect, HTTP/2 requests) is decrypted and logged.
-- **HTTP/1.1** — a WebSocket, a plain HTTPS request — goes through as it is
-  for now: the proxy steps back before it answered the app, and replays the
-  app's ClientHello to the backend byte for byte.
-- A backend whose TLS fails from this Mac goes through as it is the same way;
-  the app sees what it would see without the proxy. The log names the reason.
+- **HTTP/1.1** — plain HTTPS requests and WebSockets — is decrypted too: the
+  app's requests go one by one to the backend's connection.
+- A backend whose TLS fails from this Mac goes through as it is: the proxy
+  steps back before it answered the app and replays the app's ClientHello to
+  the backend byte for byte, so the app sees what it would see without the
+  proxy. The log names the reason.
 
 Every other host — analytics, crash reporters, CDNs — goes through as it is,
 so their certificate pinning is never in the way.
@@ -258,6 +259,46 @@ mocks:
 The backend is not called. A held stream takes `inject`, `end` and `reset`
 like a live one, and ends with `unavailable` when its rule is removed — the
 app then reconnects to the real backend.
+
+### WebSockets and Centrifugo
+
+A WebSocket to a listed host is a session in the Network tab: `connecting`
+with the upgrade's headers (secrets hidden), `connected`, each message each
+way (text, or bytes as base64), pings and pongs, the close with its code. The
+upgrade reaches the backend without `Sec-WebSocket-Extensions`, so no
+compression is agreed and every frame can be read; each frame is passed on
+as it came, masked toward the backend.
+
+A socket that speaks [Centrifugo](https://centrifugal.dev)'s client protocol
+— the `centrifuge-protobuf` subprotocol, or a path named in
+`network.websocket` (`[{path: "*/connection/websocket", decoder: centrifugo}]`,
+for its JSON protocol) — is read as that protocol: `connect` and `connected`
+(the client id, the server's version, its ping interval), `subscribing` and
+`subscribed` (or `subscriptionError`) by channel with the offset and epoch,
+each `publication` with its channel, data (the application's JSON as text)
+and offset, `join`, `leave`, `disconnect`, and the empty commands and replies
+that are its pings. Connect and subscribe tokens are hidden.
+
+While a socket is open (`simtool network streams` lists it):
+
+- `simtool network send --session <id> --text …` (or `--body-base64`) puts a
+  message into it, to the app — `--to-backend` the other way — never inside a
+  message still arriving in fragments;
+- `simtool network publish --session <id> --channel <channel> --data '{…}'
+  [--tag k=v]` puts a publication into a Centrifugo channel, to the app,
+  **without an offset**: the app's place in the channel's history does not
+  move, so its recovery after a reconnect is not disturbed;
+- `simtool network close --session <id> --code 3005 --reason …` sends the app
+  a close frame with that code — Centrifugo's disconnect codes included — and
+  closes the backend's side; what the app does with the code is its own;
+- `simtool network drop --session <id>` drops both connections without a
+  close frame, as a failing network would: the app reconnects and, with
+  Centrifugo, recovers from the real server.
+
+A rule on the upgrade request answers it like any HTTP request: `status:
+503` refuses the upgrade, `reset: true` cuts the connection off. SimTool
+does not play a Centrifugo server: a socket's connect and subscriptions are
+the real server's.
 
 "Copy as YAML mock" on a call gives a rule that answers it the same way: its
 JSON body with schemas (a hidden value left as `"<redacted>"` with a comment

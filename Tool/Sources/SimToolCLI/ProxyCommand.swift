@@ -120,7 +120,7 @@ struct ProxyCommand: AsyncParsableCommand {
 // MARK: - Live gRPC streams (`simtool network streams|inject|end|reset`)
 
 struct NetworkStreams: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "streams", abstract: "The gRPC streams open through SimTool's proxy: their sessions, methods and hosts.")
+    static let configuration = CommandConfiguration(commandName: "streams", abstract: "The gRPC streams and WebSockets open through SimTool's proxy: their sessions, paths and hosts.")
     @OptionGroup var server: Mock.ServerOptions
     @OptionGroup var common: CommonJSON
 
@@ -129,7 +129,7 @@ struct NetworkStreams: AsyncParsableCommand {
         if common.json { return try printJSON(streams) }
         if streams.isEmpty { return print("No gRPC stream is open through SimTool's proxy.") }
         for stream in streams {
-            print("\(stream["session"] ?? "?")  \(stream["path"] ?? "")  \(stream["host"] ?? "")\(stream["mockRuleId"].map { "  (mock \($0))" } ?? "")  since \(stream["since"] ?? "")")
+            print("\(stream["session"] ?? "?")  \(stream["kind"] ?? "grpc")  \(stream["path"] ?? "")  \(stream["host"] ?? "")\(stream["subprotocol"].map { "  [\($0)]" } ?? "")\(stream["mockRuleId"].map { "  (mock \($0))" } ?? "")  since \(stream["since"] ?? "")")
         }
     }
 }
@@ -179,5 +179,66 @@ struct NetworkReset: AsyncParsableCommand {
     func run() async throws {
         try await SimToolClient(baseURL: try server.baseURL()).resetStream(session: session)
         print("Cut \(session) off.")
+    }
+}
+
+// MARK: - WebSockets (`simtool network send|close|drop|publish`)
+
+struct NetworkSend: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "send", abstract: "Put a message into a WebSocket through SimTool's proxy: to the app, or to the backend.")
+    @Option(help: "The socket's session, as `simtool network streams` shows it.") var session: String
+    @Option(help: "The message as text.") var text: String?
+    @Option(name: .customLong("body-base64"), help: "The message as bytes, base64.") var bodyBase64: String?
+    @Flag(name: .customLong("to-backend"), help: "Send it to the backend instead of the app.") var toBackend = false
+    @OptionGroup var server: Mock.ServerOptions
+
+    func run() async throws {
+        guard (text == nil) != (bodyBase64 == nil) else { throw SimToolError("Give the message as --text or --body-base64.") }
+        try await SimToolClient(baseURL: try server.baseURL()).sendIntoSocket(session: session, text: text, bodyBase64: bodyBase64, toApp: !toBackend)
+        print("Sent into \(session).")
+    }
+}
+
+struct NetworkClose: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "close", abstract: "Close a WebSocket toward the app with a close code (for Centrifugo, its disconnect code); the backend's side closes.")
+    @Option(help: "The socket's session.") var session: String
+    @Option(help: "The close code (1000 by default).") var code: Int = 1000
+    @Option(help: "Its reason.") var reason: String?
+    @OptionGroup var server: Mock.ServerOptions
+
+    func run() async throws {
+        try await SimToolClient(baseURL: try server.baseURL()).closeSocket(session: session, code: code, reason: reason)
+        print("Closed \(session) with \(code).")
+    }
+}
+
+struct NetworkDrop: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "drop", abstract: "Drop a WebSocket without a close frame, as a failing network would — to see the app reconnect and recover.")
+    @Option(help: "The socket's session.") var session: String
+    @OptionGroup var server: Mock.ServerOptions
+
+    func run() async throws {
+        try await SimToolClient(baseURL: try server.baseURL()).dropSocket(session: session)
+        print("Dropped \(session).")
+    }
+}
+
+struct NetworkPublish: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "publish", abstract: "Put a publication into a Centrifugo channel of a live socket, to the app — without an offset, so its place in the channel stays.")
+    @Option(help: "The socket's session.") var session: String
+    @Option(help: "The channel, as the app subscribed to it.") var channel: String
+    @Option(help: "The publication's data: JSON or text.") var data: String
+    @Option(name: .customLong("tag"), help: "A tag, key=value (repeatable).") var tag: [String] = []
+    @OptionGroup var server: Mock.ServerOptions
+
+    func run() async throws {
+        var tags: [String: String] = [:]
+        for pair in tag {
+            let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { throw SimToolError("Invalid --tag '\(pair)'; expected key=value.") }
+            tags[parts[0]] = parts[1]
+        }
+        try await SimToolClient(baseURL: try server.baseURL()).publish(session: session, channel: channel, data: data, tags: tags)
+        print("Published into \(channel) on \(session).")
     }
 }

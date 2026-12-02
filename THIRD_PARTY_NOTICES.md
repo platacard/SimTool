@@ -70,6 +70,14 @@ ISC licenses (see its `LICENSE` file). SwiftNIO depends on swift-atomics,
 swift-collections and swift-system (Apple, Apache License 2.0) and swift-log
 (Apple, Apache License 2.0).
 
+## Centrifugo protocol
+
+SimTool's proxy reads and writes Centrifugo's client protocol with the
+descriptor of `client.proto` from https://github.com/centrifugal/protocol
+(tag v0.23.1), Copyright (c) 2023 Centrifugal Labs LTD, licensed under the MIT
+License. The file and its licence are in `Vendor/Centrifugo`; the descriptor
+built from it is embedded in `Tool/Sources/SimToolProxy/Centrifugo`.
+
 ## Noora
 
 Noora is provided by Tuist and licensed under the MIT License:

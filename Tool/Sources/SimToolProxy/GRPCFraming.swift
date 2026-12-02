@@ -195,9 +195,13 @@ struct GRPCBoundaryTracker {
 public struct OpenStream: Codable, Equatable, Sendable {
     /// The session's id, as its events carry it (`stream.sessionId`).
     public var session: String
+    /// `grpc` or `websocket`.
+    public var kind: String = "grpc"
     public var path: String
     public var host: String
     /// Answered by a mock rule, not the backend.
     public var mockRuleId: String?
+    /// A WebSocket's subprotocol, as the backend chose it.
+    public var subprotocol: String?
     public var since: String
 }

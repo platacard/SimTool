@@ -79,7 +79,9 @@ final class ProxyHost: @unchecked Sendable {
             requireSchema: network.redact.requireSchema
         )
         let patterns = intercepts ? InterceptPatterns(network.intercept) : InterceptPatterns([])
-        let engine = ProxyServer(configuration: ProxyConfiguration(patterns: patterns, token: token, authority: intercepts ? settings?.authority : nil, bodies: bodies), deliver: deliver)
+        var configuration = ProxyConfiguration(patterns: patterns, token: token, authority: intercepts ? settings?.authority : nil, bodies: bodies)
+        configuration.websocketDecoders = network.websocket
+        let engine = ProxyServer(configuration: configuration, deliver: deliver)
         engine.connected = { [weak self] label, _ in self?.connected(label) }
         engine.degraded = { host, reason in degraded(host, reason) }
         if intercepts { engine.mocks = MockEngine(rules: mockRules) }

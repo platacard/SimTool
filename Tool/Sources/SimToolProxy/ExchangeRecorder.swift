@@ -146,6 +146,26 @@ final class ExchangeRecorder: @unchecked Sendable {
         }
     }
 
+    /// One event of a WebSocket session: the upgrade (with its headers), a
+    /// message, a ping, the close.
+    func websocket(_ connection: ConnectionFacts, url: String, path: String, headers: [(String, String)], stream: NetworkLoggerStream, since: Date?, error: String?) {
+        let now = Date()
+        queue.async { [self] in
+            var request = NetworkLoggerRequest(method: "GET", url: bodies.redactedURL(url), host: connection.host, path: path)
+            if !headers.isEmpty { request.headers = fields(headers) }
+            let event = NetworkLoggerEvent(
+                timestamp: NetworkLoggerTimestamp.string(from: now),
+                networkProtocol: .websocket,
+                durationMilliseconds: since.map { now.timeIntervalSince($0) * 1000 } ?? 0,
+                request: request,
+                error: error.map { NetworkLoggerError(domain: "proxy", message: $0) },
+                rawMetadata: ["source": .string("proxy"), "httpVersion": .string("1.1")],
+                stream: stream
+            )
+            emit(ProxyRecord(event: event, launchLabel: connection.launchLabel))
+        }
+    }
+
     /// The app refused the proxy's certificate for a host it decrypts.
     func tlsFailure(_ connection: ConnectionFacts, at: Date, reason: String) {
         queue.async { [self] in

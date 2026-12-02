@@ -52,6 +52,11 @@ GET /api/v1/network/streams
 POST /api/v1/network/streams/<session>/inject
 POST /api/v1/network/streams/<session>/end
 POST /api/v1/network/streams/<session>/reset
+POST /api/v1/network/streams/<session>/send
+POST /api/v1/network/streams/<session>/close
+POST /api/v1/network/streams/<session>/drop
+POST /api/v1/network/streams/<session>/centrifugo/publish
+POST /api/v1/network/streams/<session>/centrifugo/disconnect
 GET /api/v1/activity?since=<revision>&limit=200
 POST /api/v1/activity
 GET /api/v1/tests/<session-id>/evidence/<file>
@@ -598,3 +603,14 @@ rule model's proxy-only fields: `match.host`, `match.protocol`,
 
 A session that has ended answers an error saying so. A rule's `stream` steps:
 `[{message | bodyBase64, delayMs, end: {grpcStatus, message, trailers}, hold}]`.
+
+A WebSocket session (`kind: websocket`, with its `subprotocol`) takes instead:
+
+- `POST …/send` with `{"direction": "in"|"out", "text": "…"}` or
+  `"bodyBase64"` — a message to the app (`in`) or to the backend (`out`);
+- `POST …/close` (or `…/centrifugo/disconnect`) with `{"code": 3005,
+  "reason": "…"}` — a close frame to the app, the backend's side closed;
+- `POST …/drop` — both connections dropped without a close frame;
+- `POST …/centrifugo/publish` with `{"channel": "…", "data": {…} | "text",
+  "tags": {…}}` — a publication into a Centrifugo channel, to the app, without
+  an offset.

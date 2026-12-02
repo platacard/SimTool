@@ -74,6 +74,8 @@ server:                             # optional viewer settings
 #     sensitiveOptions: [pkg.sensitive.field]  # option marks on fields, messages, methods
 #     requireSchema: false          # true: no gRPC bodies at all without schemas
 #   previewBytes: 16384             # how much of a rendered body a call keeps
+#   websocket:                      # sockets read with a protocol's decoder (Centrifugo's protobuf one is found by itself)
+#     - { path: "*/connection/websocket", decoder: centrifugo }
 deeplinks:
   - name: Details
     url: myapp://items/42

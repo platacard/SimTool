@@ -515,6 +515,10 @@ polls the server (~2s) and applies rules on the fly — no relaunch. Flag syntax
   one (between the backend's messages), `end --status …` ends it, `reset` cuts
   it. A test's rule can answer a stream with `stream:` steps (`message`,
   `delay`, `end`, `hold`).
+- **WebSockets in proxy mode** (Centrifugo read by itself): `simtool network
+  send|close|drop --session <id>`, and `simtool network publish --session <id>
+  --channel <c> --data '{…}'` for a Centrifugo channel; `drop` makes the app
+  reconnect and recover.
 - Mocked calls carry a **Mock** tag in the viewer's Network tab, and **Copy as
   YAML mock** on any call gives a `mocks:` entry that answers it the same way.
 - **For a test, declare the rules in the test's `mocks:` block instead.** Rules

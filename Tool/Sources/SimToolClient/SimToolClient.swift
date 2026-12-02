@@ -287,6 +287,34 @@ public struct SimToolClient: Sendable {
         _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/reset", payload: [String: String](), method: "POST")
     }
 
+    /// A message into a WebSocket through SimTool's proxy: to the app (`in`)
+    /// or to the backend (`out`), as text or bytes (base64).
+    public func sendIntoSocket(session: String, text: String?, bodyBase64: String?, toApp: Bool) async throws {
+        struct Body: Encodable { var text: String?; var bodyBase64: String?; var direction: String }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/send", payload: Body(text: text, bodyBase64: bodyBase64, direction: toApp ? "in" : "out"), method: "POST")
+    }
+
+    /// Closes a WebSocket toward the app with a code; the backend's side closes.
+    public func closeSocket(session: String, code: Int, reason: String?) async throws {
+        struct Body: Encodable { var code: Int; var reason: String? }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/close", payload: Body(code: code, reason: reason), method: "POST")
+    }
+
+    /// Drops a WebSocket without a close frame.
+    public func dropSocket(session: String) async throws {
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/drop", payload: [String: String](), method: "POST")
+    }
+
+    /// A publication into a Centrifugo channel of a WebSocket, to the app.
+    public func publish(session: String, channel: String, data: String, tags: [String: String]) async throws {
+        struct Body: Encodable { var channel: String; var data: String; var tags: [String: String] }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/centrifugo/publish", payload: Body(channel: channel, data: data, tags: tags), method: "POST")
+    }
+
     /// Puts a host the proxy gave up on back on decryption; nil: every one.
     /// Answers the hosts reset.
     public func resetProxy(host: String?) async throws -> [String] {

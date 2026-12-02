@@ -1609,7 +1609,7 @@ public final class StreamServer: @unchecked Sendable {
         // one: a message in between the backend's, an end with a status, a cut.
         server.GET["/api/v1/network/streams"] = { _ in
             self.jsonResponse(["streams": (self.proxyHost?.engine?.openStreams ?? []).map { stream in
-                ["session": stream.session, "path": stream.path, "host": stream.host, "mockRuleId": stream.mockRuleId as Any, "since": stream.since]
+                ["session": stream.session, "kind": stream.kind, "path": stream.path, "host": stream.host, "mockRuleId": stream.mockRuleId as Any, "subprotocol": stream.subprotocol as Any, "since": stream.since]
             }])
         }
         server.POST["/api/v1/network/streams/:session/inject"] = { request in
@@ -1647,6 +1647,62 @@ public final class StreamServer: @unchecked Sendable {
             return self.asyncJSONResponse {
                 guard let engine = self.proxyHost?.engine else { throw SimToolError("SimTool's proxy is not running") }
                 try await engine.cutStream(session: session)
+                return ["ok": true]
+            }
+        }
+
+        // A WebSocket through the proxy: a message either way, a close with a
+        // code, a drop without one; a publication into a Centrifugo channel.
+        server.POST["/api/v1/network/streams/:session/send"] = { request in
+            let session = request.params[":session"] ?? ""
+            let body = (try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any]) ?? [:]
+            return self.asyncJSONResponse {
+                guard let engine = self.proxyHost?.engine else { throw SimToolError("SimTool's proxy is not running") }
+                let toApp = ((body["direction"] as? String) ?? "in").lowercased() != "out"
+                if let text = body["text"] as? String {
+                    try await engine.send(session: session, data: Data(text.utf8), text: true, toApp: toApp)
+                } else if let base64 = body["bodyBase64"] as? String, let data = Data(base64Encoded: base64) {
+                    try await engine.send(session: session, data: data, text: false, toApp: toApp)
+                } else {
+                    throw SimToolError("Give the message as `text` or `bodyBase64`, and `direction`: in (to the app) or out (to the backend)")
+                }
+                return ["ok": true]
+            }
+        }
+        for close in ["close", "centrifugo/disconnect"] {
+            server.POST["/api/v1/network/streams/:session/" + close] = { request in
+                let session = request.params[":session"] ?? ""
+                let body = (try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any]) ?? [:]
+                return self.asyncJSONResponse {
+                    guard let engine = self.proxyHost?.engine else { throw SimToolError("SimTool's proxy is not running") }
+                    try await engine.close(session: session, code: (body["code"] as? Int) ?? 1000, reason: body["reason"] as? String)
+                    return ["ok": true]
+                }
+            }
+        }
+        server.POST["/api/v1/network/streams/:session/drop"] = { request in
+            let session = request.params[":session"] ?? ""
+            return self.asyncJSONResponse {
+                guard let engine = self.proxyHost?.engine else { throw SimToolError("SimTool's proxy is not running") }
+                try await engine.drop(session: session)
+                return ["ok": true]
+            }
+        }
+        server.POST["/api/v1/network/streams/:session/centrifugo/publish"] = { request in
+            let session = request.params[":session"] ?? ""
+            let body = (try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any]) ?? [:]
+            return self.asyncJSONResponse {
+                guard let engine = self.proxyHost?.engine else { throw SimToolError("SimTool's proxy is not running") }
+                guard let channel = body["channel"] as? String, !channel.isEmpty else { throw SimToolError("Name the channel: `channel`") }
+                let data: Data
+                if let text = body["data"] as? String {
+                    data = Data(text.utf8)
+                } else if let object = body["data"], JSONSerialization.isValidJSONObject(object) {
+                    data = try JSONSerialization.data(withJSONObject: object)
+                } else {
+                    throw SimToolError("Give the publication's `data`: JSON, or text")
+                }
+                try await engine.publish(session: session, channel: channel, data: data, tags: (body["tags"] as? [String: String]) ?? [:])
                 return ["ok": true]
             }
         }

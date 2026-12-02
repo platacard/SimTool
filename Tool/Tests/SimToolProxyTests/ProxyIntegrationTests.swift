@@ -174,25 +174,23 @@ final class ProxyIntegrationTests: XCTestCase {
         XCTAssertFalse(sink.events.contains { $0.networkProtocol == .grpc })
     }
 
-    func testBackendSpeakingHTTP1IsPassedAsItIs() throws {
-        backend.stop()
-        backend = try TestBackend(certificates: certificates, protocols: ["http/1.1"])
+    func testABackendThisMacDoesNotTrustIsPassedAsItIs() throws {
+        // A proxy that does not trust the backend's authority: its TLS to the
+        // backend fails, and the app's ClientHello goes to it as it came.
+        proxy.stop()
+        sink = RecordSink()
+        var configuration = ProxyConfiguration(patterns: InterceptPatterns([testHost]), token: token, authority: certificates.interception)
+        configuration.connectAddress = { _ in "127.0.0.1" }
+        let sink = sink!
+        proxy = ProxyServer(configuration: configuration) { sink.append($0) }
+        try proxy.start()
         let client = TestClient()
         let (channel, _) = try client.connect(proxyPort: proxy.port, target: target, token: token)
-        var tls = TLSConfiguration.makeClientConfiguration()
-        tls.trustRoots = .certificates([try certificates.backendRoot()])
-        tls.applicationProtocols = ["h2", "http/1.1"]
-        let context = try NIOSSLContext(configuration: tls)
-        let handshake = channel.eventLoop.makePromise(of: String?.self)
-        try channel.eventLoop.submit {
-            try channel.pipeline.syncOperations.addHandler(try NIOSSLClientHandler(context: context, serverHostname: testHost))
-            try channel.pipeline.syncOperations.addHandler(TLSHandshakeWatcher { handshake.completeWith($0) })
-        }.wait()
         // The backend's own certificate, through the late switch to a tunnel.
-        XCTAssertEqual(try waitFor(handshake.futureResult), "http/1.1")
+        XCTAssertEqual(try waitFor(try client.startHTTP2(on: channel, roots: [try certificates.backendRoot()])), "h2")
         client.close()
         let tunnel = sink.wait { $0.contains { $0.networkProtocol == "tunnel" } }.first { $0.networkProtocol == "tunnel" }
-        XCTAssertTrue(tunnel?.rawMetadata["note"].map { "\($0)" }?.contains("http/1.1") == true)
+        XCTAssertTrue(tunnel?.rawMetadata["note"].map { "\($0)" }?.contains("failed") == true, "\(String(describing: tunnel?.rawMetadata["note"]))")
     }
 
     func testWithoutTheTokenTheProxyAsksForIt() throws {
