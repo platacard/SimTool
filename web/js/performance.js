@@ -4,12 +4,10 @@
 // it. Polling this tab reads nothing by itself: it shows what was read.
 
 const PERF_WINDOWS = [[300, "5 min"], [900, "15 min"], [1800, "30 min"]];
-// What the viewer itself costs the device: its Instruments hub answering this tab, and the screen
-// encoded for the viewer's picture (avconferenced also runs FaceTime's video, when a call is on).
+// What the viewer itself costs the device: its Instruments hub answering this tab.
 const PERF_OWN_COST = {
   DTServiceHub: ["measurement", "The device's Instruments hub, working for this tab"],
-  sysmond: ["measurement", "The device's system monitor, sampling for this tab"],
-  avconferenced: ["video", "Encodes the device's screen for the viewer's picture"]
+  sysmond: ["measurement", "The device's system monitor, sampling for this tab"]
 };
 const PERF_PAD = { left: 40, right: 8, top: 6 };
 const PERF_PLOT_HEIGHT = 96;
@@ -24,8 +22,6 @@ const perf = {
   frozenEnd: null,                         // the window's end while a pointer is on the charts
   epoch: 0,                                // a clear starts a new one; an answer of the old is dropped
   colors: null,
-  picturePaused: false,                    // the device's picture is paused, as the server says
-  pictureBusy: false,                      // a pause or a resume is on its way
   recording: null                          // { id, name, startedAt } while the server records
 };
 
@@ -39,9 +35,6 @@ const perfWindowControl = segmented("Time window", PERF_WINDOWS.map(([seconds, l
 });
 const perfExport = el("button", { class: "btn btn-sm", type: "button", "data-tip": "Save every sample as a CSV file", html: icon("download") + "Export CSV" });
 const perfClear = el("button", { class: "tb-btn", type: "button", "aria-label": "Clear the samples and marks", "data-tip": "Clear the samples and marks", html: icon("trash") });
-const PERF_PICTURE_TIP = "Pause the picture: the device stops capturing and encoding its screen — which takes its camera and microphone from apps and costs it about three quarters of a core. Every viewer keeps the last frame; touches still reach the device.";
-// Under the device, right of the keyboard: a physical device's only (viewer.css hides it for a simulator).
-const perfPicture = $("pictureButton");
 const PERF_START_TIP = "Start reading the device, once a second, until you pause it — this tab open or not. Reading costs the device a few percent of a core.";
 const perfSampling = el("button", { class: "btn btn-sm", type: "button", "data-tip": PERF_START_TIP, html: icon("play") + "Start" });
 
@@ -77,7 +70,7 @@ for (const chart of PERF_CHARTS) {
 }
 const perfSummaryBox = el("div", { class: "perf-summary-box" });
 const perfProcessesBox = el("div", { class: "perf-procs-box" });
-const perfNote = el("p", { class: "perf-note", hidden: true, text: "Click a chart to mark that moment; click a mark to delete it. Watching costs the device too: DTServiceHub and sysmond are its Instruments hub working for this tab, and avconferenced encodes the screen the viewer shows. Compare runs made the same way." });
+const perfNote = el("p", { class: "perf-note", hidden: true, text: "Click a chart to mark that moment; click a mark to delete it. Watching costs the device too: DTServiceHub and sysmond are its Instruments hub working for this tab. Compare runs made the same way." });
 
 // The controls of the live view sit in one wrapper, so the Recordings view hides them together.
 // Two rows: what is going on, the view and Record above; what the live view does below — the window,
@@ -117,46 +110,6 @@ perfClear.addEventListener("click", async () => {
   } catch (error) { fail("Could not clear the samples", error); }
 });
 
-// ---- The device's picture, paused while measuring ----
-
-// The server's word on it — the `device` topic, a Performance answer — for every viewer, not only
-// the one that paused it: the screen keeps its last frame, dimmed, and says why.
-function applyPicturePaused(paused) {
-  perf.picturePaused = paused === true;
-  if (perf.picturePaused) app.dataset.picturePaused = "true"; else delete app.dataset.picturePaused;
-  $("pictureNote").hidden = !perf.picturePaused;
-  renderPerfPicture();
-}
-
-function renderPerfPicture() {
-  const physical = !perf.data || perf.data.supported !== false;
-  perfPicture.hidden = !physical || !deviceInfo.physical;
-  perfPicture.disabled = perf.pictureBusy;
-  perfPicture.setAttribute("aria-pressed", perf.picturePaused ? "true" : "false");
-  perfPicture.innerHTML = icon(perf.picturePaused ? "play" : "pause");
-  perfPicture.setAttribute("aria-label", perf.picturePaused ? "Resume the picture" : "Pause the picture");
-  perfPicture.dataset.tip = perf.picturePaused ? "Resume the picture" : PERF_PICTURE_TIP;
-}
-
-async function setPicturePaused(paused) {
-  if (perf.pictureBusy) return;
-  perf.pictureBusy = true;
-  renderPerfPicture();
-  try {
-    const answer = await apiJSON("api/v1/performance/picture", { method: "POST", body: JSON.stringify({ paused }), headers: { "X-SimTool-Source": "viewer" } });
-    applyPicturePaused(answer.paused);
-    toast(answer.paused ? "Picture paused: the device does not encode its screen" : "Picture on again", { icon: answer.paused ? "pause" : "play" });
-    poller.poke("performance");
-  } catch (error) {
-    fail(paused ? "Could not pause the picture" : "Could not turn the picture on", error);
-  } finally {
-    perf.pictureBusy = false;
-    renderPerfPicture();
-  }
-}
-
-perfPicture.addEventListener("click", () => setPicturePaused(!perf.picturePaused));
-
 // ---- Sampling: nothing reads the device until a person starts it ----
 
 function renderPerfSampling() {
@@ -184,7 +137,6 @@ perfSampling.addEventListener("click", async () => {
     renderPerformance();
   }
 });
-$("pictureResume").addEventListener("click", () => setPicturePaused(false));
 
 // ---- Polling ----
 
@@ -208,7 +160,6 @@ function applyPerformance(data) {
   const { samples, marks, ...meta } = data;
   perf.data = meta;
   perf.recording = data.recording && data.recording.id ? data.recording : null;
-  if (typeof data.picturePaused === "boolean" && data.picturePaused !== perf.picturePaused) applyPicturePaused(data.picturePaused);
   if (data.supported === false) {
     perf.held = { samples: [], marks: [], seq: 0 };
   } else {
@@ -539,10 +490,6 @@ function renderPerformance() {
     perfBanners.append(el("div", { class: "callout warn", html: icon("warn") + "<div>Connected by cable: the device charges, and charging heats it — measure heat over Wi‑Fi.</div>" }));
   }
   renderPerfSampling();
-  if (supported && perf.picturePaused) {
-    perfBanners.append(el("div", { class: "callout course", html: icon("pause") + "<div>Picture paused: the device does not capture or encode its screen, so the charts show it without the viewer's video. Every viewer keeps the last frame; touches still reach the device.</div>" }));
-  }
-  renderPerfPicture();
   renderPerfRecordControls();
   if (supported && data && data.state === "unavailable" && data.message && !hasSamples) perfStatus.classList.add("err"); else perfStatus.classList.remove("err");
 

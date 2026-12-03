@@ -1,7 +1,8 @@
 // Start an app with launch arguments: a button in the Device group opens a
 // list of the device's apps; the one in hand opens a submenu beside it with
-// Launch, the project's launch profiles, the launches made through SimTool
-// before, and a form for arguments and environment of one's own.
+// Launch, the project's launch profiles, the agent's last launches spelled out
+// in full, the launches made here before, and a form for arguments and
+// environment of one's own.
 
 const launch = {
   apps: null,       // the last answer of api/v1/apps, kept to show at once the next time
@@ -169,6 +170,31 @@ function launchSubItem(label, args, ago, run) {
   return item;
 }
 
+// An agent's launch: its arguments and every environment entry in full, a line
+// each — what it started the app with is what a person wants to see. A click
+// launches it the same way.
+const LAUNCH_AGENT_ENV_LINES = 8;
+function launchAgentItem(app, entry) {
+  const lines = launchEntryLines(entry);
+  const shown = lines.environment.length > LAUNCH_AGENT_ENV_LINES ? lines.environment.slice(0, LAUNCH_AGENT_ENV_LINES - 1) : lines.environment;
+  const more = lines.environment.length - shown.length;
+  const item = el("button", {
+    type: "button", class: "l-item l-agent", role: "menuitem", tabindex: "-1",
+    title: [lines.arguments, ...lines.environment].join("\n"),
+    "aria-label": "Launch again: " + [lines.arguments, ...lines.environment].join(", ")
+  },
+    el("span", { html: icon("chev-r") }),
+    el("span", { class: "l-lines" },
+      el("span", { class: "l-cmd", text: lines.arguments }),
+      ...shown.map((line) => el("span", { class: "l-env", text: line })),
+      more ? el("span", { class: "l-env", text: "+" + more + " more" }) : null),
+    el("span", { class: "l-time", text: launchAgo(entry.launchedAt) }));
+  item.addEventListener("click", () => launchApp(app, {
+    profile: entry.profile || undefined, arguments: entry.arguments || [], environment: entry.environment || {}
+  }));
+  return item;
+}
+
 function renderLaunchSub(app) {
   const sub = $("launchSub");
   sub.innerHTML = "";
@@ -178,6 +204,11 @@ function renderLaunchSub(app) {
   if (profiles.length) {
     sub.append(el("div", { class: "m-caption", role: "presentation", text: "Profiles" }));
     for (const profile of profiles) sub.append(launchSubItem(profile.name, launchArgumentsPreview(profile.arguments, 48), "", () => launchApp(app, { profile: profile.name })));
+  }
+  const byAgent = app.agentLaunches || [];
+  if (byAgent.length) {
+    sub.append(el("div", { class: "m-caption", role: "presentation", text: "Launched by the agent" }));
+    for (const entry of byAgent) sub.append(launchAgentItem(app, entry));
   }
   const recent = app.recent || [];
   if (recent.length) {

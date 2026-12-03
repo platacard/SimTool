@@ -1,11 +1,15 @@
 # A physical iPhone or iPad
 
-SimTool streams and drives a real iPhone or iPad the way it does a simulator:
-the same viewer, the same `--device`, the same `simtool input` and `simtool ax`
+SimTool drives a real iPhone or iPad the way it does a simulator: the same
+viewer, the same `--device`, the same `simtool input` and `simtool ax`
 commands. It reaches the device through [AXe](https://github.com/cameroncooke/AXe)
-2, which sends touches, keys and buttons and reads the screen and the
-accessibility tree over the connection Xcode's CoreDevice keeps — by cable or
-over the network.
+2, which sends touches, keys and buttons and reads the accessibility tree over
+the connection Xcode's CoreDevice keeps — by cable or over the network.
+
+It does not show the device's screen: the device is in your hand. The viewer is
+there for what the screen does not tell — the app's network calls, logs and
+state, the accessibility tree, performance — and for the device's buttons and
+keys.
 
 ## What it needs
 
@@ -18,7 +22,7 @@ over the network.
   `simtool axe doctor --udid <udid>` checks each of these and says what to do.
 - Apple silicon and macOS 14, as for the rest of SimTool.
 
-## Finding and streaming it
+## Finding and serving it
 
 ```sh
 simtool devices                       # simulators, then the physical devices
@@ -32,6 +36,28 @@ their model, iOS version and whether they are ready; `--json` marks each with
 a part of it — `Alex's iPhone` matches `Alex’s iPhone`). A device is never
 picked for you: `booted` and an empty `--device` still mean a simulator.
 
+### A person allows it first
+
+A device is somebody's own, so SimTool asks before it connects to one: an alert
+on the Mac's screen — *Allow SimTool to connect to “My iPhone”?* — naming the
+command and the directory it was started in, with **Don't Allow** as its default
+button.
+
+- `simtool serve` asks every time it starts on a device (`--detach` too: the
+  alert comes before the session is reported).
+- A command that drives a device — `simtool input …`, `simtool ax …`,
+  `simtool app install` — asks unless a server of SimTool's is
+  on that device, or a command was allowed on it in the last ten minutes: a run
+  of taps is one question.
+- Nothing is remembered beyond that, and there is no flag or variable that
+  answers for a person. Don't Allow, no answer in two minutes, or no screen to
+  ask on (SSH, a CI machine) all end the command with an error, and SimTool
+  does not connect.
+
+The alert guards against surprise — a script or an agent taking the phone on
+your desk — not against intent: it is SimTool's own check, and `simtool axe`
+(AXe itself) and Xcode's tools reach a paired device without it.
+
 `serve` prints `Device: <name> — a physical device…` and the viewer shows
 *physical device* in its status bar. Nothing is booted, leased or shut down:
 `--asleep` and `--idle-timeout` have nothing to do for a device, and stopping
@@ -41,11 +67,11 @@ the server leaves the device as it is.
 
 | | On a physical device |
 |---|---|
-| **The picture** | The device's own H.264 stream (`axe stream-video --format h264`, 60 frames a second on an iPhone Air), decoded, cut to the screen (a device codes it in whole macroblocks: an iPhone Air's 1260 × 2736 arrives as 1264 × 2752) and sent to every viewer as a simulator's is — its frame rate, bitrate and size settings apply. It is turned upright as the interface turns. When Xcode's Device Hub shows the screen it takes the device's one native stream; SimTool then falls back to AXe's screenshot stream (fewer frames, up to 30 a second, upright as it is) and says so in its log. Close Device Hub's screen view and restart `serve` to get the native stream back. |
-| **The viewer's finger** | Taps, long presses, swipes, flings, scrolls, drags, and two fingers. Through SimTool's own AXe the finger goes to the device as it moves — down, every move, up (`axe touch-stream`) — so the content follows it as on a simulator, a moment behind (the picture's own delay, about a tenth of a second); a finger held still is reported still, so a scroll stops where it stopped. The first touch after half a minute without input waits for AXe to check that the device is unlocked (about half a second). Another AXe (`SIMTOOL_AXE`, PATH) takes a gesture as one command: the finger is gathered until it lifts and replayed then, faster than it moved — one lifted in motion as a swipe at the speed it lifted with, one that came to rest along its path and kept still before it lifts — one finger only. |
+| **The screen** | Not shown, and not streamed: where a simulator's picture is, the viewer says so. The two ways a device gives its picture are no good for it — its own H.264 stream goes through the media engine of the device's calls (AVConference, `avconferenced`), and while it runs apps on the device get no camera and no microphone; its screenshots are PNGs of some 10 MB each, one or two a second (an iPhone Air with iOS 27.2.1, by cable). One picture when asked is still there: the viewer's screenshot button, `GET /api/v1/screenshot`. |
+| **Touches** | `simtool input tap / long-press / swipe / scroll / fling / drag` and `POST /api/v1/input`, in screen points — with no picture in the viewer there is nothing there to put a finger on, and a click where the screen would be does nothing. Through SimTool's own AXe a gesture goes to the device as it moves — down, every move, up (`axe touch-stream`); a finger held still is reported still, so a scroll stops where it stopped. The first touch after half a minute without input waits for AXe to check that the device is unlocked (about half a second). Another AXe (`SIMTOOL_AXE`, PATH) takes a gesture as one command, replayed once it is whole — one finger only. |
 | **Keys** | The viewer's keyboard mode presses each key on the device as it goes down, with ⌘ ⇧ ⌥ ⌃ held. |
 | **Buttons** | Home, Lock and Siri. Lock locks the device: a person has to unlock it again. |
-| **Rotation** | Rotate left / right in the viewer, `simtool input rotate`, the Device tab's orientation, through AXe — Orientation Lock must be off. iOS on a device follows its own motion sensors and may not keep a turn asked for in software (an iPhone Air with iOS 27.2.1 held upright did not turn, in any app): SimTool checks the screen afterwards and says so instead of reporting a turn that did not happen. For a device turned by hand SimTool reads its orientation every two seconds and turns the picture and the touches by it. |
+| **Rotation** | Rotate left / right in the viewer, `simtool input rotate`, the Device tab's orientation, through AXe — Orientation Lock must be off. iOS on a device follows its own motion sensors and may not keep a turn asked for in software (an iPhone Air with iOS 27.2.1 held upright did not turn, in any app): SimTool checks the screen afterwards and says so instead of reporting a turn that did not happen. For a device turned by hand SimTool reads its orientation every two seconds and turns the touches by it. |
 | **CLI** | `simtool input tap / long-press / swipe / scroll / fling / drag / type / button / rotate` and `simtool ax tree / find` with `--device`. `type` sends US key positions, up to 256 bytes a command (SimTool splits longer text); focus the field first. The device reads the keys with its own hardware keyboard layout: with a non-Latin keyboard in use (Russian, say) Latin text arrives as that layout's letters — `simtool axe` typed as `ышьещщд фчу` — so make an English keyboard the device's own before typing Latin text. |
 | **Accessibility and screenshots** | The Accessibility tab, `simtool ax`, `GET /api/v1/ax/tree` and `GET /api/v1/screenshot`. A device reads its tree in about a second, plus 44 ms an element, and AXe gives up after 20 seconds (`treeUnavailable`): a busy screen — an app's home with dozens of widgets — or a web page in Safari may not read at all, where a simulator's does; a modal alert hides the tree until it is closed on the device. |
 | **Performance** | The Performance tab and `GET /api/v1/performance`: frames on the screen, GPU, CPU, the app's energy impact and memory, the busiest processes — a sample a second from the device's Instruments hub once you press Start ([below](#performance-heat-and-frames)). |
@@ -154,23 +180,8 @@ same way:
 - **Over Wi-Fi, not by cable.** On a cable the device charges, and charging heats
   it; the tab says so when it is wired.
 - **Watching costs the device too.** The hub and `sysmond` take a few percent of a
-  core for the tab. The picture costs more: the device captures its screen every
-  frame (`backboardd`, and the GPU), encodes it (`avconferenced`) and sends it
-  through its tunnel (`kernel_task`, `remotepairingdeviced`) — about three quarters
-  of a core and a sixth of the GPU on an iPhone Air, at 60 frames a second at full
-  size whatever the viewer's stream settings, which shape only what the Mac sends
-  on. The pause button under the device, right of the keyboard (a physical
-  device's only), stops it: the device no longer sends its screen, every viewer
-  keeps the last frame, dimmed, and says why, touches still reach the device,
-  and the charts get a mark where it went off and on — the same button or
-  **Resume** turns it on again (a phone takes a few seconds to let the old
-  stream go). The process list marks what is the viewer's.
-- **The picture takes the camera and the microphone.** The device sends its
-  screen through the media engine of its calls (AVConference, `avconferenced`):
-  while it does, apps on it get no camera and no microphone — an iPhone Air with
-  iOS 27.2 showed it in Camera and Voice Memos. Pause the picture to use them, or
-  to measure an app that does: they come back once the device has ended the
-  stream, about 15 seconds after the pause.
+  core for the tab; the process list marks what the tab itself costs. Nothing
+  else of SimTool's runs on the device: its screen is not captured.
 - **Minutes, not seconds.** A device warms slowly and slows itself down when it
   is hot — the frame rate drops a while after the load began. Keep the same
   screen up for several minutes, and set a mark where it changes.
@@ -179,8 +190,8 @@ same way:
 
 **Record** on the tab names a recording and starts it; **Stop** keeps it in the
 project, `.simtool/performance/<id>.json`, with every sample, the marks set
-meanwhile, and what they come to — as a whole and between each two marks (the
-picture's own *Picture off* / *Picture on* marks included): frames (avg, p5),
+meanwhile, and what they come to — as a whole and between each two marks:
+frames (avg, p5),
 GPU, the device's and the app's CPU, the app's energy impact (avg, p95) and its
 memory. The live charts get a mark where a recording started and where it
 stopped; the recording itself leaves those two out — they are its edges. While
@@ -192,11 +203,11 @@ compare them: a table of each figure side by side with the difference — green
 where B does better, red where worse — the same for the stretches whose marks
 share a name in both ("Effect open"), and both runs on one chart each, from
 their starts. The comparison says when the two were not made the same way:
-another device or app, the picture paused in one and not the other, a cable.
+another device or app, a cable.
 Download keeps a recording as JSON; Delete removes it from the project.
 
-For a fair comparison record the same screen the same way, minutes each, with
-the picture paused, over Wi-Fi — and name the marks the same in both runs.
+For a fair comparison record the same screen the same way, minutes each, over
+Wi-Fi — and name the marks the same in both runs.
 
 `GET /api/v1/performance` answers the same samples, and the recordings have
 their routes ([HTTP API](http-api.md)).
@@ -211,8 +222,7 @@ settings (appearance, text size, accessibility, status bar, location, biometrics
 push, permissions, keychain), the camera, network conditions, the app card,
 log capture of an app SimTool did not launch, screen recordings, test runs and
 test sessions. The
-viewer hides the buttons for them; the Device tab keeps the stream settings
-and the orientation.
+viewer hides the buttons for them; the Device tab keeps the orientation.
 
 ## When something goes wrong
 
@@ -232,18 +242,13 @@ and the orientation.
 - **A gesture or a key did not land** — SimTool's own log (the Logs tab's
   SimTool source, or `serve --verbose`) carries AXe's reason: the device locked,
   the connection lost, the orientation still changing.
-- **The picture is frozen** — the screen may simply be still; a picture that
-  stays frozen while the device changes means the stream stopped: SimTool starts
-  it again by itself and logs why — at once after a stream that gave pictures,
-  less often while the device does not answer (locked, out of reach); three
-  starts in a row without a picture switch to AXe's screenshot stream.
 
 ## Trying the device path on a simulator
 
 For working on this code without a device at hand, `SIMTOOL_DRIVE_WITH_AXE`
 names simulators (UDIDs, comma-separated) that SimTool then drives as it would a
-device: touches, keys and buttons through AXe, the picture from AXe's screenshot
-stream, and the same refusals. It is a development aid, not a feature.
+device: touches, keys and buttons through AXe, no picture of its screen, and
+the same refusals. It is a development aid, not a feature.
 
 ```sh
 SIMTOOL_DRIVE_WITH_AXE=<simulator udid> simtool serve --device <simulator udid> --web

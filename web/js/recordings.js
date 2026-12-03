@@ -197,7 +197,6 @@ function perfStat(recording, key, stat) {
 function perfRecordingBadges(recording) {
   const badges = [];
   if (recording.device && recording.device.transport === "wired") badges.push(["cable", "Recorded over cable: the device was charging"]);
-  if (recording.picturePaused) badges.push(["picture off", "The device's picture was paused while recording"]);
   return badges.map(([text, title]) => '<span class="perf-rec-badge" title="' + escapeHTML(title) + '">' + text + "</span>").join("");
 }
 

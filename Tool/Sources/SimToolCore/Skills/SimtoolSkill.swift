@@ -96,7 +96,13 @@ extension AgentSkill {
           first and says so (see *Simulator lifecycle* below). List devices:
           `simtool devices --json`.
         - **Physical device**: a paired iPhone or iPad (`"kind": "physical"` in
-          `simtool devices --json`) is driven only when named with `--device`: `serve`,
+          `simtool devices --json`) is driven only when named with `--device`, and only
+          after a person allows it: `serve` (every start) and a command with no server
+          on the device (once in ten minutes) put an alert on the Mac's screen and wait
+          up to two minutes for Allow — tell the person it is there; a refusal, no
+          answer or no screen is an error, not something to retry or work around.
+          Its screen is not streamed — the viewer shows none, `GET /api/v1/screenshot`
+          takes one picture; `serve`,
           `input` (tap, long-press, swipe, scroll, fling, drag, type, button, rotate)
           and `ax` go through SimTool's own AXe (by cable or Wi-Fi), each gesture as one command and `type` in US key
           positions (a non-Latin keyboard in use on the device turns Latin text into
@@ -109,9 +115,7 @@ extension AgentSkill {
           mirrored onto it (no levels, no subsystems); `GET /api/v1/performance` (the viewer's Performance
           tab) shows the device's frames, GPU, CPU, the app's energy impact and the busiest processes a
           second at a time, read from `POST /api/v1/performance/sampling {"on":true}` until `{"on":false}`
-          (a server starts paused) — mark moments with `POST /api/v1/performance/marks`, and
-          pause the device's picture while measuring (`POST /api/v1/performance/picture {"paused":true}`:
-          the device stops encoding its screen, about three quarters of a core); record a run to compare
+          (a server starts paused) — mark moments with `POST /api/v1/performance/marks`; record a run to compare
           later with `POST /api/v1/performance/recording` … `/recording/stop` — kept in the project's
           `.simtool/performance/`, listed and read at `GET /api/v1/performance/recordings[/<id>]` with a
           summary per stretch between marks;
@@ -458,7 +462,9 @@ extension AgentSkill {
           /api/v1/app/launch` (`{"bundleId", "profile", "arguments", "environment"}`) launches an
           installed app with the server's loggers armed — `profile` is a launch profile of the project
           config, its `${VAR}` from the server's environment; `GET /api/v1/apps` lists the device's apps,
-          most recently launched first, with the ways each was launched and the project's profiles.
+          most recently launched first, with the ways each was launched — yours (`simtool app launch`, the
+          API) apart as `agentLaunches`, which the viewer's apps menu shows to the person in full,
+          environment values included: pass no secret you would not show them — and the project's profiles.
 
         The same changes are `POST /api/v1/device` (`{"action": "appearance", "value":
         "dark"}`, …; `GET /api/v1/device` reads them), `POST /api/v1/input`

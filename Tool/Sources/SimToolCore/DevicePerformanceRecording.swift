@@ -94,8 +94,6 @@ public struct DevicePerformanceRecording: Codable, Equatable, Sendable {
     public var device: Device
     /// The app followed, by bundle id.
     public var app: String?
-    /// Whether the device's picture was paused as the recording started: it then did not encode its screen.
-    public var picturePaused: Bool
     public var intervalSeconds: Double
     public var summary: DevicePerformanceSummary
     public var segments: [DevicePerformanceSegment]
@@ -105,12 +103,12 @@ public struct DevicePerformanceRecording: Codable, Equatable, Sendable {
 
     /// The recording of `samples` and `marks` between `start` and `end`, with its summary and segments.
     public static func make(id: String, name: String, start: Double, end: Double, device: Device, app: String?,
-                            picturePaused: Bool, intervalSeconds: Double,
+                            intervalSeconds: Double,
                             samples: [DevicePerformanceSample], marks: [DevicePerformanceMark]) -> DevicePerformanceRecording {
         let kept = samples.filter { $0.time >= start && $0.time <= end }.sorted { $0.time < $1.time }
         let within = marks.filter { $0.time >= start && $0.time <= end }.sorted { $0.time < $1.time }
         return DevicePerformanceRecording(id: id, name: name, startedAt: start, endedAt: end, device: device, app: app,
-            picturePaused: picturePaused, intervalSeconds: intervalSeconds, summary: .of(kept),
+            intervalSeconds: intervalSeconds, summary: .of(kept),
             segments: segments(of: kept, marks: within, start: start, end: end), marks: within, samples: kept)
     }
 

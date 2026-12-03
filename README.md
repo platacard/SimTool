@@ -24,7 +24,7 @@ SimTool runs a local server beside a simulator and gives you:
 - **An HTTP API** — what the viewer and the CLI use, open to your own tools.
 - **A physical iPhone or iPad** — paired in Xcode, by cable or over the
   network: the same viewer and `--device`, with touches, typing, buttons and
-  the accessibility tree through [AXe](https://github.com/cameroncooke/AXe) 2
+  the accessibility tree — its screen stays on the device — through [AXe](https://github.com/cameroncooke/AXe) 2
   ([physical devices](docs/physical-devices.md)).
 
 ## Install

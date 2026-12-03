@@ -204,8 +204,6 @@ public struct DevicePerformanceSnapshot: Codable, Equatable, Sendable {
     public var seq: Int
     public var samples: [DevicePerformanceSample]
     public var marks: [DevicePerformanceMark]
-    /// Whether the device's picture is paused, so that it does not encode its screen while it is measured.
-    public var picturePaused: Bool?
     /// A recording under way (`POST /api/v1/performance/recording`).
     public var recording: DevicePerformanceActiveRecording?
     /// Whether the device is being read: started (`POST /api/v1/performance/sampling`) and not paused.
@@ -260,12 +258,10 @@ public final class DevicePerformanceMonitor: @unchecked Sendable {
     public struct RecordingContext: Sendable {
         public var device: DevicePerformanceRecording.Device
         public var app: String?
-        public var picturePaused: Bool
 
-        public init(device: DevicePerformanceRecording.Device, app: String?, picturePaused: Bool) {
+        public init(device: DevicePerformanceRecording.Device, app: String?) {
             self.device = device
             self.app = app
-            self.picturePaused = picturePaused
         }
     }
 
@@ -343,7 +339,7 @@ public final class DevicePerformanceMonitor: @unchecked Sendable {
             log.mark("Recording “\(recording.active.name)” stopped", at: time.timeIntervalSince1970)
             return DevicePerformanceRecording.make(id: recording.active.id, name: recording.active.name,
                 start: recording.active.startedAt, end: time.timeIntervalSince1970, device: recording.context.device,
-                app: recording.context.app, picturePaused: recording.context.picturePaused, intervalSeconds: Self.interval,
+                app: recording.context.app, intervalSeconds: Self.interval,
                 samples: recording.samples, marks: recording.marks)
         }
         if made != nil { stopUnlessWanted() }
@@ -613,11 +609,3 @@ public struct DevicePerformanceMarkRequest: Codable, Sendable {
     }
 }
 
-/// `POST /api/v1/performance/picture`: the device's picture off while it is measured, or on again.
-public struct DevicePerformancePictureRequest: Codable, Sendable {
-    public var paused: Bool
-
-    public init(paused: Bool) {
-        self.paused = paused
-    }
-}

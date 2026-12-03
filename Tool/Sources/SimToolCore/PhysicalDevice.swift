@@ -27,7 +27,7 @@ extension SimulatorDevice {
 public enum PhysicalDevices {
     /// For trying the physical-device path out on a simulator: the UDIDs it
     /// names, comma-separated, are driven through AXe as a device would be —
-    /// touches, keys, the picture (as AXe's screenshot stream) — and refuse
+    /// touches, keys, no picture of its screen — and refuse
     /// what a device refuses. A development aid, not a feature.
     public static let axeDrivenEnvironmentKey = "SIMTOOL_DRIVE_WITH_AXE"
 
@@ -180,8 +180,7 @@ public enum PhysicalDevices {
 /// and how the interface is turned on it now.
 ///
 /// The interface rotation is `(currentOrientation + nativeOrientation) mod
-/// 360`; a frame of the panel as it scans out — native H.264 — shows the
-/// interface upright once turned `currentOrientation` degrees clockwise.
+/// 360`.
 public struct PhysicalDisplay: Equatable, Sendable {
     /// The panel's own size in pixels.
     public var nativeWidth: Int
@@ -224,9 +223,6 @@ public struct PhysicalDisplay: Equatable, Sendable {
 
     /// How the interface is turned from the device held upright: 0, 90, 180, 270.
     public var interfaceRotation: Int { (currentOrientation + nativeOrientation) % 360 }
-
-    /// Clockwise degrees that turn a frame of the panel upright for the interface.
-    public var frameRotation: Int { currentOrientation }
 
     public var isLandscape: Bool { interfaceRotation % 180 == 90 }
 
