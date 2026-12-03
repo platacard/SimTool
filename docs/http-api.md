@@ -55,7 +55,6 @@ GET /api/v1/recording/<id>/video
 GET /api/v1/performance?after=<seq>
 POST /api/v1/performance/marks
 DELETE /api/v1/performance/marks/<id>
-POST /api/v1/performance/picture
 POST /api/v1/performance/sampling
 POST /api/v1/performance/recording
 POST /api/v1/performance/recording/stop
@@ -81,8 +80,10 @@ or `server.host` is refused too, so a DNS-rebinding page whose name resolves to
 Policy that allows only its own files from `/assets/`; nothing under `web/` may
 be inline script or `<style>`.
 
-A server streaming a physical iPhone or iPad ([physical devices](physical-devices.md))
-says so in `/config` — `"physical": true` and the device's `model` — and answers
+A server on a physical iPhone or iPad ([physical devices](physical-devices.md))
+says so in `/config` — `"physical": true` and the device's `model`. It does not
+stream the device's screen: `/stream.avcc` answers `409` with `{"error": "…",
+"picture": false}`, and `GET /api/v1/screenshot` takes one picture. It answers
 `501` with `{"error": "… works on a simulator only: <device> is a physical
 device. …"}` to what only a simulator does: `POST /api/v1/input/paste-image`,
 `/api/v1/photos`, `GET`/`POST /api/v1/device`, `GET /api/v1/app`, `POST
@@ -195,13 +196,7 @@ Xcode's energy impact `total`, `cpu`, `gpu`, `display`, `networking`,
 `performance/marks` sets a mark — `{"label": "…", "time": <Unix seconds>}`, now
 without a `time` — answered as `{"mark": {"id", "time", "label"}}`, and
 `DELETE /api/v1/performance/marks/<id>` takes one away (404 for an unknown id);
-every answer of `performance` lists them all. `performance/picture` with `{"paused":
-true}` pauses the device's picture so that it does not capture and encode its
-screen while it is measured — the viewers keep the last frame, the activity feed
-says who paused it, the samples get a *Picture off* mark — and `{"paused":
-false}` turns it on again; it answers `{"paused"}`, and every answer of
-`performance` carries `picturePaused` (409 for a simulator). The event stream's
-`device` topic carries `picturePaused` too. `performance/sampling` with `{"on":
+every answer of `performance` lists them all. `performance/sampling` with `{"on":
 true}` starts reading the device, watched or not, until `{"on": false}` or the
 server stops — a server starts with it paused; it answers `{"on"}`, and every
 answer of `performance` carries `sampling`. `performance/recording` starts a
@@ -212,7 +207,7 @@ device until `performance/recording/stop`, watched or not, which keeps it in the
 project's `.simtool/performance/<id>.json` and answers it. `performance/recordings`
 lists the project's recordings, newest first, on any server — each `id`, `name`,
 `startedAt`, `endedAt`, `device` (`name`, `model`, `osVersion`, `transport`),
-`app`, `picturePaused` (as it started), `intervalSeconds`, `summary`, `segments`
+`app`, `intervalSeconds`, `summary`, `segments`
 (one from the start and one from each mark: `label`, `start`, `end`, `summary`)
 and `marks`; `performance/recordings/<id>` is one with its `samples`, and DELETE
 removes it (404 for an unknown id). A `summary` has `seconds`, `samples` and, for
@@ -479,14 +474,19 @@ asks for it and is refused by a server that has none (a physical device served
 without `--network`, a simulator); a profile that does not exist, or a variable
 nothing defines, is refused (400) before anything launches — then the
 request's own, and its `deeplink` is opened once the app runs. Each launch is
-kept in the project's `.simtool/launch-history/<device>.json`: the profile by
-name and what the request added, never the profile's own values.
+kept in the project's `.simtool/launch-history/<device>.json` with who made it —
+`agent` without `X-SimTool-Source: viewer`, `viewer` with it, `test` during a
+test session: the profile by name and what the request added, never the
+profile's own values. `simtool app launch` adds its launches there too, as the
+agent's, whether a server runs or not.
 `GET /api/v1/apps` lists the device's apps for the viewer's apps menu — a
 simulator's user apps, a physical device's installed ones — as `apps`, launched
 through SimTool most recently first, then those that run, then by name: each
-`bundleId`, `name`, `version`, `running`, `lastLaunchedAt` and `recent` (its
-last ways of launching, newest first, each once: `profile`, `arguments`,
-`environment`, `launchedAt`); with `servedApp` and the project's `profiles`.
+`bundleId`, `name`, `version`, `running`, `lastLaunchedAt`, `agentLaunches`
+(the agent's last ways of launching it, newest first, each once: `profile`,
+`arguments`, `environment`, `launchedAt`) and `recent` (the same for everyone
+else's — the viewer's, a test run's); with `servedApp` and the project's
+`profiles`.
 `POST /api/v1/app/launched` (`{"bundleId", "arguments", "environment", "pid"}`)
 tells the server about a launch made outside it — `simtool app launch` and
 test runs send it — so that, if the simulator goes off and on again, the server

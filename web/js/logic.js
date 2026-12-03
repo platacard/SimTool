@@ -2149,9 +2149,6 @@ function perfCompareNotes(a, b) {
   const device = (r) => [r.device && (r.device.name || r.device.model), r.device && r.device.osVersion].filter(Boolean).join(" ");
   if (device(a) !== device(b)) notes.push("Different devices: A is " + (device(a) || "unknown") + ", B is " + (device(b) || "unknown") + ".");
   if ((a.app || null) !== (b.app || null)) notes.push("Different apps: A is " + (a.app || "none") + ", B is " + (b.app || "none") + ".");
-  if (!!a.picturePaused !== !!b.picturePaused) {
-    notes.push("The picture was paused for " + (a.picturePaused ? "A" : "B") + " but not for " + (a.picturePaused ? "B" : "A") + ": encoding the screen costs the device about three quarters of a core.");
-  }
   const wired = (r) => !!(r.device && r.device.transport === "wired");
   if (wired(a) || wired(b)) {
     const which = wired(a) && wired(b) ? "Both were" : (wired(a) ? "A was" : "B was");
@@ -2250,6 +2247,16 @@ function launchEntryLabel(entry, limit) {
   const env = Object.keys((entry && entry.environment) || {}).length;
   if (env) label += " · " + env + " env";
   return label;
+}
+
+// A launch spelled out in full, as the agent's are shown: the arguments in one
+// line — after the profile's name, when it started from one — and each
+// environment entry, KEY=value, in a line of its own, by key.
+function launchEntryLines(entry) {
+  const args = formatLaunchArguments((entry && entry.arguments) || []);
+  const head = entry && entry.profile ? "profile " + entry.profile + (args ? " + " + args : "") : (args || "No arguments");
+  const environment = (entry && entry.environment) || {};
+  return { arguments: head, environment: Object.keys(environment).sort().map((key) => key + "=" + environment[key]) };
 }
 
 // The filter of the app list: every word must be in the name or the bundle id.

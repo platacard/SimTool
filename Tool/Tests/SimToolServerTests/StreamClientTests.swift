@@ -29,6 +29,30 @@ final class StreamClientTests: XCTestCase {
         while !condition(), Date() < end { usleep(5_000) }
     }
 
+    func testAQuietConnectionIsAskedWhetherItIsStillThere() {
+        let client = StreamClient(id: 1)
+        var written: [[UInt8]] = []
+        let lock = NSLock()
+        client.setWriter { data in lock.withLock { written.append(Array(data)) }; return true }
+        client.probeIfQuiet(for: 2, now: Date().addingTimeInterval(1))
+        usleep(50_000)
+        XCTAssertTrue(lock.withLock { written.isEmpty }, "a second in, it is not quiet yet")
+        client.probeIfQuiet(for: 2, now: Date().addingTimeInterval(3))
+        settle(lock.withLock { written.count } == 1)
+        XCTAssertEqual(lock.withLock { written }, [[0, 0, 0, 0]], "a record of no length, which a viewer skips")
+        client.probeIfQuiet(for: 2)
+        usleep(50_000)
+        XCTAssertEqual(lock.withLock { written.count }, 1, "something was just written")
+    }
+
+    func testAViewerThatLeftAScreenWithNoPictureIsLetGo() {
+        let client = StreamClient(id: 1)
+        client.setWriter { _ in false }
+        client.probeIfQuiet(for: 2, now: Date().addingTimeInterval(3))
+        settle(client.send(frame(.description, 1)) == .closed)
+        XCTAssertEqual(client.send(frame(.description, 1)), .closed, "the write that failed closed it")
+    }
+
     func testANewClientStartsFromAKeyframe() {
         let client = StreamClient(id: 1)
         var written: [UInt8] = []

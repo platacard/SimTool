@@ -76,4 +76,11 @@ final class SimulatorHoldTests: XCTestCase {
         XCTAssertFalse(try Reap.parse([]).watch)
         XCTAssertEqual(try Run.parse(["--idle-timeout", "off"]).idleTimeout, "off")
     }
+
+    func testNamesTheCommandAsItWasTypedWithoutItsOptions() {
+        XCTAssertEqual(typedCommand(["/opt/bin/simtool", "input", "tap", "--x", "10", "--device", "My iPhone"]), "simtool input tap")
+        XCTAssertEqual(typedCommand(["simtool", "ax", "tree"]), "simtool ax tree")
+        XCTAssertEqual(typedCommand(["simtool", "install", "--device", "My iPhone", "App.app"]), "simtool install")
+        XCTAssertEqual(typedCommand(["simtool"]), "simtool")
+    }
 }

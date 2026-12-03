@@ -8,13 +8,17 @@ public struct AppLaunchHistoryEntry: Codable, Equatable, Sendable {
     public var arguments: [String]
     public var environment: [String: String]
     public var launchedAt: Double
+    /// Who launched it: `agent` — `simtool app launch`, or the API without the viewer — `viewer`, `test`.
+    /// Nil in a history kept before SimTool noted it.
+    public var by: DeviceActivityActor?
 
     public init(bundleId: String, profile: String? = nil, arguments: [String] = [], environment: [String: String] = [:],
-                launchedAt: Double = Date().timeIntervalSince1970) {
+                by: DeviceActivityActor? = nil, launchedAt: Double = Date().timeIntervalSince1970) {
         self.bundleId = bundleId
         self.profile = profile
         self.arguments = arguments
         self.environment = environment
+        self.by = by
         self.launchedAt = launchedAt
     }
 
@@ -35,12 +39,10 @@ public final class AppLaunchHistory: @unchecked Sendable {
         self.file = file
     }
 
-    /// `~/Library/Application Support/SimTool/launch-history/<device>.json`.
-    public static func file(forDevice udid: String) -> URL {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        let safe = String(udid.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" })
-        return support.appendingPathComponent("SimTool/launch-history/\(safe).json")
+    /// The history of `deviceUDID` in a project's `.simtool` directory — where its servers keep it, and
+    /// where `simtool app launch` adds the agent's launches to it.
+    public convenience init(simtoolDirectory: URL, deviceUDID: String) {
+        self.init(file: SimToolDirectory.launchHistoryFile(in: simtoolDirectory, deviceUDID: deviceUDID))
     }
 
     public var entries: [AppLaunchHistoryEntry] {
@@ -51,6 +53,8 @@ public final class AppLaunchHistory: @unchecked Sendable {
         lock.withLock {
             let kept = Array(([entry] + read()).prefix(Self.capacity))
             guard let data = try? JSON.data(kept, pretty: false) else { return }
+            // A `.simtool` made for it ignores itself in git: the history holds environment values.
+            try? SimToolDirectory.ensureEnclosing(file.deletingLastPathComponent())
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
         }
@@ -65,11 +69,13 @@ public final class AppLaunchHistory: @unchecked Sendable {
         return last
     }
 
-    /// The ways `bundleId` was launched, newest first, each way once.
-    public func recent(for bundleId: String, limit: Int = 5) -> [AppLaunchHistoryEntry] {
+    /// The ways `bundleId` was launched, newest first, each way once — by the agent only (`byAgent: true`),
+    /// by anyone else (`false`), or by anyone (nil).
+    public func recent(for bundleId: String, limit: Int = 5, byAgent: Bool? = nil) -> [AppLaunchHistoryEntry] {
         var seen = Set<[String]>()
         var recent: [AppLaunchHistoryEntry] = []
         for entry in entries.sorted(by: { $0.launchedAt > $1.launchedAt }) where entry.bundleId == bundleId {
+            if let byAgent, (entry.by == .agent) != byAgent { continue }
             guard seen.insert(entry.sameWay).inserted else { continue }
             recent.append(entry)
             if recent.count == limit { break }
@@ -98,16 +104,20 @@ public struct InstalledApp: Codable, Equatable, Sendable {
     public var version: String?
     public var running: Bool
     public var lastLaunchedAt: Double?
+    /// Its last ways of launching by a person — the viewer — or a test run.
     public var recent: [Recent]
+    /// Its last ways of launching by the agent: `simtool app launch`, or the API without the viewer.
+    public var agentLaunches: [Recent]
 
     public init(bundleId: String, name: String, version: String? = nil, running: Bool = false,
-                lastLaunchedAt: Double? = nil, recent: [Recent] = []) {
+                lastLaunchedAt: Double? = nil, recent: [Recent] = [], agentLaunches: [Recent] = []) {
         self.bundleId = bundleId
         self.name = name
         self.version = version
         self.running = running
         self.lastLaunchedAt = lastLaunchedAt
         self.recent = recent
+        self.agentLaunches = agentLaunches
     }
 }
 
@@ -138,9 +148,11 @@ public enum InstalledApps {
         let annotated = apps.map { app -> InstalledApp in
             var app = app
             app.lastLaunchedAt = last[app.bundleId]
-            app.recent = history.recent(for: app.bundleId).map {
-                .init(profile: $0.profile, arguments: $0.arguments, environment: $0.environment, launchedAt: $0.launchedAt)
+            let offered = { (entry: AppLaunchHistoryEntry) -> InstalledApp.Recent in
+                .init(profile: entry.profile, arguments: entry.arguments, environment: entry.environment, launchedAt: entry.launchedAt)
             }
+            app.recent = history.recent(for: app.bundleId, byAgent: false).map(offered)
+            app.agentLaunches = history.recent(for: app.bundleId, byAgent: true).map(offered)
             return app
         }
         return annotated.sorted { a, b in

@@ -91,4 +91,50 @@ final class InstalledAppsTests: XCTestCase {
         XCTAssertEqual(history.entries.count, AppLaunchHistory.capacity)
         XCTAssertEqual(history.recent(for: "com.example.app", limit: 3).map(\.arguments), [["204"], ["203"], ["202"]])
     }
+
+    func testTheAgentsLaunchesAreOfferedApartWithTheirArgumentsAndEnvironment() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("simtool-launches-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = AppLaunchHistory(file: directory.appendingPathComponent("device.json"))
+        history.record(.init(bundleId: "com.example.app", arguments: ["-Old"], launchedAt: 50))
+        history.record(.init(bundleId: "com.example.app", arguments: ["-UITests", "YES"], environment: ["API_URL": "https://example.test", "LOG": "1"],
+                             by: .agent, launchedAt: 100))
+        history.record(.init(bundleId: "com.example.app", arguments: ["-Mine"], by: .viewer, launchedAt: 200))
+        history.record(.init(bundleId: "com.example.app", arguments: ["-UITests", "YES"], environment: ["LOG": "1", "API_URL": "https://example.test"],
+                             by: .agent, launchedAt: 300))
+        history.record(.init(bundleId: "com.example.app", by: .agent, launchedAt: 400))
+
+        let app = try XCTUnwrap(InstalledApps.ordered([InstalledApp(bundleId: "com.example.app", name: "App")], history: history).first)
+        XCTAssertEqual(app.agentLaunches.map(\.launchedAt), [400, 300], "the agent's, newest first, the same way once")
+        XCTAssertEqual(app.agentLaunches.last?.arguments, ["-UITests", "YES"])
+        XCTAssertEqual(app.agentLaunches.last?.environment, ["API_URL": "https://example.test", "LOG": "1"])
+        XCTAssertEqual(app.recent.map(\.arguments), [["-Mine"], ["-Old"]], "a person's, and those kept before SimTool noted who")
+        XCTAssertEqual(app.lastLaunchedAt, 400, "an agent's launch puts the app on top too")
+
+        let json = String(decoding: try JSON.data(app, pretty: false), as: UTF8.self)
+        XCTAssertTrue(json.contains(#""agentLaunches":[{"#), json)
+    }
+
+    func testAHistoryKeptBeforeWhoLaunchedWasNotedStillReads() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("simtool-launches-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("device.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"[{"bundleId":"com.example.app","arguments":["-A"],"environment":{},"launchedAt":10}]"#.utf8).write(to: file)
+        let entries = AppLaunchHistory(file: file).entries
+        XCTAssertEqual(entries.map(\.arguments), [["-A"]])
+        XCTAssertNil(entries.first?.by)
+    }
+
+    func testTheAgentsHistoryIsTheProjectsAndStaysOutOfGit() throws {
+        let project = FileManager.default.temporaryDirectory.appendingPathComponent("simtool-project-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let simtool = project.appendingPathComponent(".simtool", isDirectory: true)
+        let history = AppLaunchHistory(simtoolDirectory: simtool, deviceUDID: "00008150-000A1B2C3D4E5F60")
+        XCTAssertEqual(history.file.path, simtool.appendingPathComponent("launch-history/00008150-000A1B2C3D4E5F60.json").path)
+        history.record(.init(bundleId: "com.example.app", environment: ["TOKEN": "x"], by: .agent))
+        XCTAssertEqual(try String(contentsOf: simtool.appendingPathComponent(".gitignore"), encoding: .utf8), "*\n",
+                       "the environment it keeps never reaches git")
+        XCTAssertEqual(history.entries.first?.by, .agent)
+    }
 }

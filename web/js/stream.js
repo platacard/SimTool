@@ -40,7 +40,7 @@ function setConnection(state, detail) {
   screenState.connection = state;
   app.dataset.conn = state;
   renderConnectionLabel();
-  $("placeholder").hidden = state !== "connecting" || screenState.width > 0;
+  $("placeholder").hidden = !screenState.noPicture && (state !== "connecting" || screenState.width > 0);
   if (detail) $("placeholder").textContent = detail;
   if (changed) for (const listener of connectionListeners) listener(state);
 }
@@ -260,8 +260,8 @@ onConnection(() => showPace(screenState.pace));
 const STREAM_SILENCE_MS = 5000;
 setInterval(() => {
   if (screenState.connection !== "live" || screenState.view3d || document.hidden) return;
-  // A physical device's picture paused while it is measured is quiet on purpose.
-  if (app.dataset.picturePaused === "true") return;
+  // A physical device gives no picture: there is nothing to go silent.
+  if (screenState.noPicture) return;
   if (performance.now() - (screenState.dataAt || 0) < STREAM_SILENCE_MS) return;
   setMessage("The video stream went silent — reconnecting", "err");
   restartStream();
@@ -311,6 +311,8 @@ async function runStream() {
       try { refusal = await response.json(); } catch (_) {}
       if (generation !== streamGeneration) return;   // a newer stream knows better
       if (refusal && refusal.power) { applyPower(refusal.power); return; }
+      // A physical device: its screen is not streamed, and asking again changes nothing.
+      if (refusal && refusal.picture === false) { showNoPicture(); return; }
     }
     if (!response.ok || !response.body) throw new Error("the server answered " + response.status);
     const demuxer = new Demuxer();
@@ -373,6 +375,17 @@ async function runStream() {
     if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch (_) {} }
     if (generation === streamGeneration) scheduleReconnect(error);
   }
+}
+
+// A physical device's screen is in a person's hand: the server is there, the
+// picture is not, and the page says so where the screen would be.
+function showNoPicture() {
+  screenState.noPicture = true;
+  screenState.attempt = 0;
+  screenState.stopped = null;
+  setConnection("live");
+  $("placeholder").textContent = "A physical device’s screen is not shown — look at the device. Buttons, keys, the accessibility tree and the tabs work as usual.";
+  $("placeholder").hidden = false;
 }
 
 function scheduleReconnect(error) {

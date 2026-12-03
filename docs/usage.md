@@ -23,9 +23,7 @@ between them that remembers where you leave it; in a narrow pane the inspector
 moves under the device instead of covering it. When the inspector is too narrow
 for every tab, its tab strip scrolls sideways — with the wheel or the trackpad —
 the tab you switch to comes into view, and a fade marks the side with more. Under the device are the rotate
-and keyboard buttons — for a physical device also the picture's pause, which
-gives its camera and microphone back to its apps ([A physical
-device](physical-devices.md#performance-heat-and-frames)) — then its size in points, the frame rate (frames that
+and keyboard buttons, then its size in points, the frame rate (frames that
 changed the screen in the last second; *idle* while it is still) and the
 pointer's position in points; the status bar at the bottom holds the session's facts —
 connection, device and runtime, UDID (click to copy), server, attached app, the
@@ -93,8 +91,11 @@ the feed.
 The play button after the screenshot button starts an app with arguments: a menu of
 the device's apps — the ones launched through SimTool most recently on top,
 those running marked — and, on an app, its ways to launch: as it is, with one
-of the project's launch profiles (the served app's), again the way it was
-launched recently, or with arguments and environment variables of your own.
+of the project's launch profiles (the served app's), again the way the agent
+launched it — its last launches (`simtool app launch`, or the API) spelled out
+in full, the arguments and every environment variable, a line each — again the
+way it was launched here recently, or with arguments and environment variables
+of your own.
 The launch terminates the app first if it runs; the activity feed names the
 profile rather than its values.
 

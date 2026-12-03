@@ -70,13 +70,16 @@ enum SimulatorHold {
 /// SimTool already holds on it is renewed.
 ///
 /// A physical iPhone or iPad is taken as it is, by the commands that drive
-/// one through AXe (`allowsPhysical`); every other command refuses it.
+/// one through AXe (`allowsPhysical`) — once a person has allowed it in an
+/// alert on the Mac (`PhysicalDeviceConsent`); every other command refuses it.
 func resolveDeviceToDrive(_ value: String?, allowsPhysical: Bool = false) async throws -> SimulatorDevice {
     let config = try ProjectConfigLoader.loadIfPresent()
     let device = try await SimulatorDeviceClient.resolve(value, configuredSimulator: config?.simulator)
     if device.isPhysical {
         guard allowsPhysical else { throw PhysicalDevices.unsupported("This command", device: device.name) }
         try await AxeClient.requireSupported(for: "A physical iPhone or iPad")
+        // A person's own device: asked for on the Mac's screen first.
+        try await PhysicalDeviceConsent.requireForCommand(device, command: typedCommand())
         return device
     }
     guard device.state != "Booted" else {
@@ -86,6 +89,11 @@ func resolveDeviceToDrive(_ value: String?, allowsPhysical: Bool = false) async 
     let idleTimeout = try SimulatorHold.idleTimeout(flag: nil, config: config)
     FileHandle.standardError.write(Data((SimulatorHold.bootNote(device, idleTimeout: idleTimeout) + "\n").utf8))
     return try await SimulatorHold.boot(device, idleTimeout: idleTimeout)
+}
+
+/// The command as it was typed, without its options: `simtool input tap`.
+func typedCommand(_ arguments: [String] = CommandLine.arguments) -> String {
+    (["simtool"] + arguments.dropFirst().prefix { !$0.hasPrefix("-") }.prefix(2)).joined(separator: " ")
 }
 
 /// The background reaper, `simtool reap --watch`: one per machine, running

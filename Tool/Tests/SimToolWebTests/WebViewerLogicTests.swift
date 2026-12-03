@@ -1208,12 +1208,11 @@ final class WebViewerReviewLogicTests: XCTestCase {
     func testComparisonNotesNameWhatSkewsIt() throws {
         let context = try makeContext()
         context.evaluateScript("""
-        var rec = (extra) => Object.assign({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'localNetwork' }, app: 'com.example.app', picturePaused: true }, extra || {});
+        var rec = (extra) => Object.assign({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'localNetwork' }, app: 'com.example.app' }, extra || {});
         """)
         XCTAssertEqual(value(context, "perfCompareNotes(rec(), rec()).length"), "0")
         XCTAssertEqual(value(context, "perfCompareNotes(rec(), rec({ device: { name: 'iPhone 15', osVersion: 'iOS 26.0' } }))[0]"), "Different devices: A is iPhone Air iOS 27.2.1, B is iPhone 15 iOS 26.0.")
         XCTAssertEqual(value(context, "perfCompareNotes(rec(), rec({ app: null }))[0]"), "Different apps: A is com.example.app, B is none.")
-        XCTAssertTrue(value(context, "perfCompareNotes(rec({ picturePaused: false }), rec())[0]").hasPrefix("The picture was paused for B but not for A"))
         XCTAssertTrue(value(context, "perfCompareNotes(rec(), rec({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'wired' } }))[0]").hasPrefix("B was recorded over cable"))
         XCTAssertTrue(value(context, "perfCompareNotes(rec({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'wired' } }), rec({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'wired' } }))[0]").hasPrefix("Both were recorded over cable"))
         XCTAssertEqual(value(context, "perfCompareNotes(rec({ device: null }), rec({ device: null })).length"), "0")
@@ -1303,6 +1302,17 @@ final class WebViewerReviewLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "launchEntryLabel({ profile: null, arguments: ['-UseProxy', 'YES'], environment: { LOG_LEVEL: 'debug', B: '1' } })"), "-UseProxy YES · 2 env")
         XCTAssertEqual(value(context, "launchEntryLabel({ profile: null, arguments: [], environment: {} })"), "No arguments")
         XCTAssertEqual(value(context, "launchEntryLabel({ profile: null, arguments: [], environment: { K: 'V' } })"), "No arguments · 1 env")
+    }
+
+    func testTheAgentsLaunchIsSpelledOutInFull() throws {
+        let context = try makeContext()
+        XCTAssertEqual(json(context, "launchEntryLines({ profile: null, arguments: ['-UITests', 'YES', '-Name', 'a b'], environment: { LOG: '1', API_URL: 'https://example.test/v1?x=1' } })"),
+                       #"{"arguments":"-UITests YES -Name \"a b\"","environment":["API_URL=https://example.test/v1?x=1","LOG=1"]}"#)
+        XCTAssertEqual(json(context, "launchEntryLines({ profile: 'staging', arguments: ['-Verbose'], environment: {} })"),
+                       #"{"arguments":"profile staging + -Verbose","environment":[]}"#)
+        XCTAssertEqual(json(context, "launchEntryLines({ profile: null, arguments: [], environment: {} })"),
+                       #"{"arguments":"No arguments","environment":[]}"#)
+        XCTAssertEqual(json(context, "launchEntryLines(null)"), #"{"arguments":"No arguments","environment":[]}"#)
     }
 
     func testTheAppFilterMatchesNameAndBundleIdByWords() throws {

@@ -1520,6 +1520,7 @@ extension AppCommand {
                     force: buildOptions.force,
                     cache: buildCache
                 )
+                noteAgentLaunch(bundleId: payload.build.bundleIdentifier, device: resolved)
                 let reporter = ActivityReporter(device: resolved)
                 await reporter.done(kind: "launch", title: "Launch " + payload.build.bundleIdentifier)
                 await reporter.launched(AppLaunchRecord(
@@ -1549,6 +1550,7 @@ extension AppCommand {
             )
             let buildAction = payload.build.xcodebuildRan ? "built" : "reused"
             let installAction = payload.installRan ? "installed" : "already installed"
+            noteAgentLaunch(bundleId: payload.build.bundleIdentifier, device: resolved)
             let reporter = ActivityReporter(device: resolved)
             await reporter.done(kind: "launch", title: "Launch " + payload.build.bundleIdentifier, detail: buildAction + ", " + installAction)
             await reporter.launched(AppLaunchRecord(
@@ -1567,6 +1569,15 @@ extension AppCommand {
                 takeaways.append("Launch args: \(payload.launchArguments.joined(separator: " "))")
             }
             makeNoora().success(.alert("Launched app", takeaways: takeaways))
+        }
+
+        /// The launch, kept in the project's launch history as the agent's: the viewer's apps menu
+        /// offers it again with its arguments and environment, whether a server watched it or not.
+        private func noteAgentLaunch(bundleId: String, device: SimulatorDevice) {
+            let simtoolDirectory = (try? ProjectConfigLoader.loadIfPresent())?.simtoolDirectory ?? SimToolDirectory.resolve()
+            AppLaunchHistory(simtoolDirectory: simtoolDirectory, deviceUDID: device.udid).record(AppLaunchHistoryEntry(
+                bundleId: bundleId, arguments: launchArguments,
+                environment: (try? SimulatorAppLifecycleClient.parseLaunchEnvironment(environment)) ?? [:], by: .agent))
         }
     }
 
@@ -2423,10 +2434,12 @@ struct Serve: AsyncParsableCommand {
         let booted: SimulatorDevice
         var startAsleep = false
         if let physical = try await SimulatorDeviceClient.physicalDevice(parameters.device) {
-            // A physical iPhone or iPad: streamed and driven through AXe, never
+            // A physical iPhone or iPad: driven through AXe, its screen not shown, never
             // booted or shut down by SimTool — `--asleep` and `--idle-timeout`
             // have nothing to do for it.
-            try await AxeClient.requireSupported(for: "Streaming a physical iPhone or iPad")
+            try await AxeClient.requireSupported(for: "Serving a physical iPhone or iPad")
+            // A person's own device: asked for on the Mac's screen, every time.
+            try await PhysicalDeviceConsent.requireForServer(physical)
             if !parameters.network, !(app ?? "").isEmpty {
                 FileHandle.standardError.write(Data("An app on a physical device reaches this server over the network only: without --network its network calls and state are not seen, and it gets no proxy to the Mac's VPN.\n".utf8))
             }
@@ -2720,7 +2733,7 @@ func reportDetachedSession(_ session: SessionInfo, json: Bool) throws {
 func deviceLine(_ device: SimulatorDevice) -> String {
     guard device.isPhysical else { return device.name }
     let model = device.model.map { $0 == device.name ? "" : " · \($0)" } ?? ""
-    return "\(device.name)\(model) — a physical device, through AXe: touches, typing, keys, buttons, the accessibility tree and screenshots; what only a simulator does is refused"
+    return "\(device.name)\(model) — a physical device, through AXe: touches, typing, keys, buttons, the accessibility tree and a screenshot when asked — its screen is not streamed; what only a simulator does is refused"
 }
 
 /// The browser viewer is opt-in: it opens only when the user passes `--web`, and
