@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 
 /// Where an accessibility tree's frames lie on the screen SimTool touches —
-/// the picture in points, as `simtool input` and the viewer read it.
+/// the picture in points, as the `input_*` tools and the viewer read it.
 ///
 /// AXe reports each process's frames in that process's own space. On a phone
 /// that is the screen. On an iPhone Duo it is not, two ways:

@@ -1,8 +1,8 @@
 # A physical iPhone or iPad
 
 SimTool drives a real iPhone or iPad the way it does a simulator: the same
-viewer, the same `--device`, the same `simtool input` and `simtool ax`
-commands. It reaches the device through [AXe](https://github.com/cameroncooke/AXe)
+viewer, the same `--device`, the same `input_*` and `ax_*`
+tools of [`simtool mcp`](mcp.md). It reaches the device through [AXe](https://github.com/cameroncooke/AXe)
 2, which sends touches, keys and buttons and reads the accessibility tree over
 the connection Xcode's CoreDevice keeps — by cable or over the network.
 
@@ -13,50 +13,53 @@ keys.
 
 ## What it needs
 
-- **AXe** — SimTool carries its own ([install](install.md)); `simtool doctor`
+- **AXe** — SimTool carries its own ([install](install.md)); the `doctor` tool
   names it and the devices it sees. A device on the network needs SimTool's: it
   reaches a device over Wi-Fi, where AXe's own release cannot (below).
 - **The device paired in Xcode**, with **Developer Mode** on, connected by cable
   or on the same network, and **unlocked**. Neither SimTool nor AXe pairs,
   enables Developer Mode, mounts the disk image or unlocks the device;
-  `simtool axe doctor --udid <udid>` checks each of these and says what to do.
+  `doctor {"device": "<udid>"}` checks each of these and says what to do.
 - Apple silicon and macOS 14, as for the rest of SimTool.
 
 ## Finding and serving it
 
+```
+devices {}                            // simulators, then the physical devices
+```
+
 ```sh
-simtool devices                       # simulators, then the physical devices
 simtool serve --device "My iPhone" --web
 simtool serve --device 00008150-000A1B2C3D4E5F60
 ```
 
-`simtool devices` lists the devices AXe can drive under the simulators, with
-their model, iOS version and whether they are ready; `--json` marks each with
-`"kind": "physical"`. `--device` takes a device's hardware UDID or its name (or
+The `devices` tool lists the devices AXe can drive under the simulators, with
+their model, iOS version and whether they are ready; each physical one is marked
+`"kind": "physical"`. `serve --device` and every tool's `device` take a device's hardware UDID or its name (or
 a part of it — `Alex's iPhone` matches `Alex’s iPhone`). A device is never
-picked for you: `booted` and an empty `--device` still mean a simulator.
+picked for you: `booted` and an empty `device` still mean a simulator.
 
 ### A person allows it first
 
 A device is somebody's own, so SimTool asks before it connects to one: an alert
 on the Mac's screen — *Allow SimTool to connect to “My iPhone”?* — naming the
-command and the directory it was started in, with **Don't Allow** as its default
+program (`simtool mcp` or `simtool serve`) and the directory it was started in, with **Don't Allow** as its default
 button.
 
 - `simtool serve` asks every time it starts on a device (`--detach` too: the
   alert comes before the session is reported).
-- A command that drives a device — `simtool input …`, `simtool ax …`,
-  `simtool app install` — asks unless a server of SimTool's is
-  on that device, or a command was allowed on it in the last ten minutes: a run
+- A tool that drives a device — `input_*`, `ax_*`,
+  `app_install` — asks unless a server of SimTool's is
+  on that device, or a tool was allowed on it in the last ten minutes: a run
   of taps is one question.
 - Nothing is remembered beyond that, and there is no flag or variable that
   answers for a person. Don't Allow, no answer in two minutes, or no screen to
-  ask on (SSH, a CI machine) all end the command with an error, and SimTool
+  ask on (SSH, a CI machine) all end the call with an error, and SimTool
   does not connect.
 
 The alert guards against surprise — a script or an agent taking the phone on
-your desk — not against intent: it is SimTool's own check, and `simtool axe`
-(AXe itself) and Xcode's tools reach a paired device without it.
+your desk — not against intent: it is SimTool's own check, and AXe itself
+and Xcode's tools reach a paired device without it.
 
 `serve` prints `Device: <name> — a physical device…` and the viewer shows
 *physical device* in its status bar. Nothing is booted, leased or shut down:
@@ -68,23 +71,26 @@ the server leaves the device as it is.
 | | On a physical device |
 |---|---|
 | **The screen** | Not shown, and not streamed: where a simulator's picture is, the viewer says so. The two ways a device gives its picture are no good for it — its own H.264 stream goes through the media engine of the device's calls (AVConference, `avconferenced`), and while it runs apps on the device get no camera and no microphone; its screenshots are PNGs of some 10 MB each, one or two a second (an iPhone Air with iOS 27.2.1, by cable). One picture when asked is still there: the viewer's screenshot button, `GET /api/v1/screenshot`. |
-| **Touches** | `simtool input tap / long-press / swipe / scroll / fling / drag` and `POST /api/v1/input`, in screen points — with no picture in the viewer there is nothing there to put a finger on, and a click where the screen would be does nothing. Through SimTool's own AXe a gesture goes to the device as it moves — down, every move, up (`axe touch-stream`); a finger held still is reported still, so a scroll stops where it stopped. The first touch after half a minute without input waits for AXe to check that the device is unlocked (about half a second). Another AXe (`SIMTOOL_AXE`, PATH) takes a gesture as one command, replayed once it is whole — one finger only. |
+| **Touches** | `input_tap`, `input_long_press`, `input_swipe`, `input_scroll`, `input_fling`, `input_drag` and `POST /api/v1/input`, in screen points — with no picture in the viewer there is nothing there to put a finger on, and a click where the screen would be does nothing. Through SimTool's own AXe a gesture goes to the device as it moves — down, every move, up (`axe touch-stream`); a finger held still is reported still, so a scroll stops where it stopped. The first touch after half a minute without input waits for AXe to check that the device is unlocked (about half a second). Another AXe (`SIMTOOL_AXE`, PATH) takes a gesture as one command, replayed once it is whole — one finger only. |
 | **Keys** | The viewer's keyboard mode presses each key on the device as it goes down, with ⌘ ⇧ ⌥ ⌃ held. |
 | **Buttons** | Home, Lock and Siri. Lock locks the device: a person has to unlock it again. |
-| **Rotation** | Rotate left / right in the viewer, `simtool input rotate`, the Device tab's orientation, through AXe — Orientation Lock must be off. iOS on a device follows its own motion sensors and may not keep a turn asked for in software (an iPhone Air with iOS 27.2.1 held upright did not turn, in any app): SimTool checks the screen afterwards and says so instead of reporting a turn that did not happen. For a device turned by hand SimTool reads its orientation every two seconds and turns the touches by it. |
-| **CLI** | `simtool input tap / long-press / swipe / scroll / fling / drag / type / button / rotate` and `simtool ax tree / find` with `--device`. `type` sends US key positions, up to 256 bytes a command (SimTool splits longer text); focus the field first. The device reads the keys with its own hardware keyboard layout: with a non-Latin keyboard in use (Russian, say) Latin text arrives as that layout's letters — `simtool axe` typed as `ышьещщд фчу` — so make an English keyboard the device's own before typing Latin text. |
-| **Accessibility and screenshots** | The Accessibility tab, `simtool ax`, `GET /api/v1/ax/tree` and `GET /api/v1/screenshot`. A device reads its tree in about a second, plus 44 ms an element, and AXe gives up after 20 seconds (`treeUnavailable`): a busy screen — an app's home with dozens of widgets — or a web page in Safari may not read at all, where a simulator's does; a modal alert hides the tree until it is closed on the device. |
+| **Rotation** | Rotate left / right in the viewer, `input_rotate`, the Device tab's orientation, through AXe — Orientation Lock must be off. iOS on a device follows its own motion sensors and may not keep a turn asked for in software (an iPhone Air with iOS 27.2.1 held upright did not turn, in any app): SimTool checks the screen afterwards and says so instead of reporting a turn that did not happen. For a device turned by hand SimTool reads its orientation every two seconds and turns the touches by it. |
+| **Tools** | The `input_*` tools (tap, long press, swipe, scroll, fling, drag, type, button, rotate) and `ax_tree` / `ax_find` with `device`. `input_type` sends US key positions, up to 256 bytes a call (SimTool splits longer text); focus the field first. The device reads the keys with its own hardware keyboard layout: with a non-Latin keyboard in use (Russian, say) Latin text arrives as that layout's letters — `hello` typed as `руддщ` — so make an English keyboard the device's own before typing Latin text. |
+| **Accessibility and screenshots** | The Accessibility tab, `ax_tree`, `GET /api/v1/ax/tree` and `GET /api/v1/screenshot`. A device reads its tree in about a second, plus 44 ms an element, and AXe gives up after 20 seconds (`treeUnavailable`): a busy screen — an app's home with dozens of widgets — or a web page in Safari may not read at all, where a simulator's does; a modal alert hides the tree until it is closed on the device. |
 | **Performance** | The Performance tab and `GET /api/v1/performance`: frames on the screen, GPU, CPU, the app's energy impact and memory, the busiest processes — a sample a second from the device's Instruments hub once you press Start ([below](#performance-heat-and-frames)). |
 
 ## Your app on the device
 
 A device takes a build for `iphoneos`, signed with a development (or ad hoc)
 profile that names it — `xcodebuild … -destination 'generic/platform=iOS'`;
-`simtool app build` builds for simulators. Install it, then launch it through
+`app_build` builds for simulators. Install it, then launch it through
 the server:
 
+```
+app_install {"path": "./DerivedData/Build/Products/Debug-iphoneos/MyApp.app", "device": "My iPhone"}
+```
+
 ```sh
-simtool app install ./DerivedData/Build/Products/Debug-iphoneos/MyApp.app --device "My iPhone"
 simtool serve --device "My iPhone" --app com.example.myapp --network
 curl -X POST http://127.0.0.1:3200/api/v1/app/launch \
   -H 'Content-Type: application/json' -d '{"bundleId":"com.example.myapp","arguments":["-SkipOnboarding"]}'
@@ -226,7 +232,7 @@ viewer hides the buttons for them; the Device tab keeps the orientation.
 
 ## When something goes wrong
 
-- **`simtool axe doctor --udid <udid>`** — pairing, Developer Mode, the
+- **`doctor` with `device`** (`doctor {"device": "<udid>"}`) — pairing, Developer Mode, the
   connection, the disk image, the lock and the screenshot service, each with its
   fix.
 - **"No route to host" from a device on Wi-Fi** — the tunnel macOS keeps to a
@@ -234,10 +240,10 @@ viewer hides the buttons for them; the Device tab keeps the orientation.
   release (2.2) dials it without one; on a cable it reaches the device all the
   same. SimTool's AXe dials through the tunnel's interface
   ([`Vendor/AXe`](../Vendor/AXe/README.md)): the error means another AXe runs —
-  `simtool doctor` says which.
+  the `doctor` tool says which.
 - **"The CoreDevice service directory port was not found"** — this Mac hides
   network connections from AXe; the error ends with a line to paste in
-  Terminal (`axe device-port …`; with SimTool's AXe, `simtool axe device-port …`),
+  Terminal (`axe device-port …`; with SimTool's AXe, `libexec/axe/axe` of the install),
   which saves the port until the device's tunnel is recreated.
 - **A gesture or a key did not land** — SimTool's own log (the Logs tab's
   SimTool source, or `serve --verbose`) carries AXe's reason: the device locked,

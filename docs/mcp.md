@@ -1,15 +1,18 @@
-# SimTool as an MCP server
+# SimTool for coding agents: `simtool mcp`
 
 `simtool mcp` serves SimTool to a coding agent over the Model Context Protocol:
 the agent starts it, talks to it on stdin and stdout (newline-delimited
-JSON-RPC 2.0), and gets SimTool's commands as tools — launch the app, tap, type,
-read the accessibility tree, take a screenshot, mock the backend, read logs, run
-a YAML test. Nobody runs it by hand.
+JSON-RPC 2.0), and gets SimTool as tools — set up the project, build and launch
+the app, tap, type, read the accessibility tree, take a screenshot, mock the
+backend, read logs, run a YAML test. Nobody runs it by hand, and there is no
+other command line: this is how an agent controls SimTool and the simulator on
+the Mac it runs on. To reach a simulator on another Mac, or to watch one, there
+is [`simtool serve`](usage.md) and its [HTTP API](http-api.md).
 
 It serves the project it is started in: the `.simtool/config.yml` found from
 its working directory upward (or the one `--config` names). Every tool runs in
-that project's directory with that config, the way the CLI does when a person
-runs it there. The config is only read.
+that project's directory with that config. The config is only read, except by
+`project_init`, which writes it.
 
 ## Connecting
 
@@ -50,69 +53,81 @@ its `--wait` (45 seconds) and hands longer work back as a job (see
 [long calls](#long-calls)). To serve one project wherever Codex runs, name its
 config: `args = ["mcp", "--config", "/path/to/project/.simtool/config.yml"]`.
 
+### First steps
+
+In a project without a `.simtool/config.yml`, ask the agent to "set up simtool
+for this project": it calls `project_init` (add `skill: local` to install the
+[agent skills](../skills/simtool/SKILL.md) too), fills in the config's `# TODO`
+fields — the app's bundle id above all — and launches the app with
+`app_launch`. `project_status` is the first call of every session: it says what
+the project has and which simulator it will use. `doctor` checks the tooling.
+
 ### Options
 
 | Option | |
 | --- | --- |
 | `--config <path>` | The project config; by default `.simtool/config.yml` found from the working directory upward. |
-| `--wait <seconds>` | How long a call waits for its command before it answers with a job (default 45). Keep it under the client's tool timeout. |
-| `--all-commands` | Offer every command as a tool, not only the most used ones. |
-| `--list-tools` | Print the tools as `tools/list` would answer, then exit — to see what an agent gets. |
+| `--wait <seconds>` | How long a call waits for its answer before it answers with a job (default 45). Keep it under the client's tool timeout. |
+| `--all-tools` | Offer every tool, not only the most used ones. |
+| `--list-tools` | Print the tools as `tools/list` would answer, then exit — to see what an agent gets. From a checkout: `swift run --package-path Tool simtool mcp --list-tools`. |
+| `--verbose` | Log what the server does to stderr. |
 
 ## Tools
 
-Most tools are SimTool's own commands, generated from the command tree; a few
-are made here, where one command is not the shape an agent needs.
+Every tool's description is written for the agent that reads it; this page is
+the map. Parameters are camelCase (`startX`, `waitSeconds`); the answer is the
+tool's JSON as `structuredContent`, with notes the call raised alongside. A
+failure is an error the agent reads with its message; a test that ran and found
+the bug is not a failure (see [`test_run`](tests.md#verdicts)). How the gestures
+move and what the device settings change: [what the tools do](tools.md).
 
-| Generated from a command | |
+### The default set
+
+| | |
 | --- | --- |
-| `app_launch` | Build, install and launch the project's app; `profile` picks a launch profile of the config. With the project's server running, the launch arms the app's network and state loggers to report to it (`server: ""` launches without them). |
-| `input_tap`, `input_long_press`, `input_swipe`, `input_scroll`, `input_type`, `input_paste`, `input_button`, `input_keyboard` | Drive the screen — by accessibility id or label where the command takes one, else by point. |
-| `ax_tree`, `ax_find` | The accessibility tree; `ax_tree` answers with the flat list of labeled nodes unless told otherwise. |
-| `logs_tail` | A few seconds of the app's log, scoped to the project's app. |
-| `network_events` | The app's network traffic, from the project's server or the app's own container: one line of facts a call (`brief`) unless `brief: false`; `method` picks the calls of one gRPC method or HTTP path. |
-| `mock_set`, `mock_list`, `mock_remove`, `mock_clear` | Mocks on the project's server. |
-| `test_run`, `test_list` | Run a YAML test; its verdict is the answer. |
+| `project_status` | The project at a glance: config (simulator, app, launch profiles, deeplinks, server port), YAML tests, the project's running server, the simulator's state, this session's jobs. The first call to make. |
+| `project_init` | Write a starter `.simtool/config.yml`, detecting the workspace and scheme; `skill` (`local`, `global`) installs the agent skills, `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
+| `doctor` | Tooling checks: simctl, AXe, the developer frameworks, foldable simulators, paired devices, the app's network logger. `device` adds AXe's readiness check of a physical device. |
+| `devices`, `sessions` | Simulators and physical devices; running SimTool servers. |
+| `app_build` | Build the project's app with the checksum cache ([building apps](app-build.md)). A job when it runs long. |
+| `app_launch` | Build if needed, install and launch; `profile` picks a launch profile, `vars` fills its `${VAR}`s, `launchArguments` and `env` add to it. With the project's server running, the app's network and state loggers are armed to report to it (`server: ""` launches without them). |
 | `deeplink_open` | Open one of the config's `deeplinks:` by name. |
-| `devices`, `sessions` | Simulators and devices; running SimTool servers. |
-
-| Made here | |
-| --- | --- |
-| `project_status` | The config at a glance (simulator, app, launch profiles, deeplinks, tests), the simulator's state, the project's server, this session's jobs. The first call to make. |
-| `screenshot` | The screen as an MCP image, scaled to `maxDimension` (1000 px by default) — not a path to a file. |
-| `server_start`, `server_stop` | The project's SimTool server, started detached (`serve --detach`) or the one already running; it outlives the session. Mocks and `logs_follow` need it. |
-| `logs_follow` | Log lines the server captures, read on from a cursor: call without `since` to start, then with the last `cursor`. |
-| `ax_wait` | Wait until an element is there — or, with `gone`, until it is not — instead of sleeping. |
+| `screenshot` | The screen as an MCP image, scaled to `maxDimension` (1000 px by default) — not a path to a file. A simulator's; a physical device's screen is not shown. |
+| `ax_tree`, `ax_find`, `ax_wait` | The accessibility tree (flat and labeled by default), nodes containing text, and a wait until an element is there — or, with `gone`, is not — instead of sleeping. |
+| `input_tap`, `input_long_press`, `input_swipe`, `input_scroll`, `input_type`, `input_paste`, `input_button`, `input_keyboard` | Drive the screen — by accessibility `id` or `label` where the tool takes one, else by point in screen points. |
 | `tap_and_wait` | A tap and the wait for what it should bring, in one call; what matched before the tap does not count. |
+| `logs_tail`, `logs_follow` | A few seconds of the simulator's log, scoped to the app; and log lines the project's server captures, read on from a cursor. |
+| `network_events` | The app's calls, from the project's server or the app's own container: one line of facts a call (`brief`) unless `brief: false`; `method` picks the calls of one gRPC method or HTTP path. |
+| `mock_set`, `mock_list`, `mock_remove`, `mock_clear` | Mock rules on the project's server. |
+| `test_run`, `test_list` | Run a YAML test and read its `verdict`; list the recorded sessions ([tests](tests.md)). |
+| `server_start`, `server_stop` | The project's SimTool server — viewer, mocks, loggers, log capture — started in the background on the first free port from the configured one, or the one already running; it outlives the session. `server_stop` stops it. |
 | `job_wait`, `job_cancel` | The answer of a call that outlived its wait; stopping it. |
 
-### How the tools are generated
+### The extended set
 
-A generated tool is the command — not a second interface written next to it.
-Its description is the command's help; its parameters are the command's
-options and arguments, read from ArgumentParser's description of the command
-tree (`--experimental-dump-help`) with each option's Swift type, so a
-coordinate is a number and a choice is an `enum`. Option names become camelCase
-(`--start-x` is `startX`), repeated options become lists, and what follows `--`
-(`app launch`'s launch arguments) is a list too. A call runs the same binary
-with `--json`:
+`simtool mcp --all-tools` adds the rest — device settings, the finer gestures
+and what is for housekeeping — which most sessions never need and which cost
+the agent tokens in every tool list:
 
-```
-input_swipe {"startX": 200, "startY": 600, "endX": 200, "endY": 200}
-→ simtool input swipe --start-x=200 --start-y=600 --end-x=200 --end-y=200 --json
-```
+| | |
+| --- | --- |
+| `input_fling`, `input_drag`, `input_rotate`, `input_pose` | A flick lifted in motion, a long-press-and-drag, the device's orientation, an iPhone Duo's fold. |
+| `app_test`, `app_install`, `app_info`, `app_cache_prune` | `xcodebuild test`; install a `.app`, `.ipa` or `.tar`; an installed app's card; prune the managed DerivedData. |
+| `network_snapshot`, `network_condition` | Network lines of the system log; a bad network (3G, Edge, 100% loss, …) for the apps SimTool launches. |
+| `ui`, `debug`, `biometrics`, `push`, `status_bar`, `location`, `settings`, `permissions`, `keychain`, `camera` | The simulator's settings and switches ([device settings](tools.md#device-settings)), the camera ([camera](tools.md#the-camera-and-the-network)). |
+| `device_slim` | Turn off the background services an app under test does not need ([a slim simulator](tools.md#a-slim-simulator)). |
+| `ps`, `kill`, `reap` | SimTool's processes and the orphans among them, stopping one, and a sweep of the simulators it holds ([processes](usage.md#simtool-processes)). |
 
-Values go as `--name=value` and positionals after `--`, so text that starts with
-a dash stays text. The command's JSON is the call's `structuredContent`; what it
-wrote to stderr goes along as notes; a non-zero exit is an error the agent reads
-with the command's own message. A new option or a reworded help reaches the
-tools with the next build. What the tree cannot say — a tool's name, whether it
-only reads, defaults that suit an agent, where the project's data goes — is a
-short list in `MCPCommandTools.swift`.
+### On a physical device
+
+The tools that take `device` also take a paired iPhone or iPad, by UDID or name
+from `devices`; the ones a device cannot do say so. See [a physical iPhone or
+iPad](physical-devices.md).
 
 ## The project's data
 
-From `.simtool/config.yml`, read on every `tools/list` and every call:
+From `.simtool/config.yml` ([project config](project-config.md)), read on every
+`tools/list` and every call:
 
 - `simulator` is every tool's default `device`, `bundleId` the default app of
   `logs_tail`, `logs_follow` and `network_events`;
@@ -127,30 +142,59 @@ From `.simtool/config.yml`, read on every `tools/list` and every call:
 
 ## Long calls
 
-A call waits for its command up to `--wait` seconds. A command still running
-then — a build, a long test — goes on as a job, and the call answers with its id:
+A call waits for its answer up to `--wait` seconds. A tool that runs for
+minutes — `app_build`, `app_launch`, `app_test`, `test_run`, `server_start`,
+`device_slim`, `app_install` — and is still running then goes on as a job, and
+the call answers with its id:
 
 ```json
 {"job": "job-1", "status": "running", "tool": "app_launch", "elapsedSeconds": 45,
  "next": "Still running. Call job_wait with {\"job\": \"job-1\"} for its answer, or job_cancel to stop it."}
 ```
 
-`job_wait` waits up to `--wait` again and answers with the command's result, or
-the same note. Meanwhile the command's progress goes out as
+These tools also take `waitSeconds`, to wait longer or shorter than `--wait` for
+one call. `job_wait` waits up to `--wait` again and answers with the tool's
+result, or the same note. Meanwhile progress goes out as
 `notifications/progress` when the client asked for it, with a line every ten
-seconds for a command that says nothing (a build under `--json`). A cancelled
-call (`notifications/cancelled`) stops its command; a client that goes away
-stops every job.
+seconds for a build that says nothing.
+
+Cancelling stops the work, not just the wait. A cancelled request
+(`notifications/cancelled`) or `job_cancel` stops the job and the processes it
+started — `xcodebuild`, the test's recorder — and with `stopServer` the server a
+test run started; a client that goes away stops every job. (A build that runs
+inside Xcode, with `builder: xcode-mcp`, is Xcode's: closing the bridge does
+not stop it.)
 
 This is a choice: holding a call open for the length of a build runs into the
-client's tool timeout (60 seconds in Codex), and going through the project's
-server over HTTP for everything would need a server for a tap. The server is
-for what lives on — mocks, captured logs, the network — and `server_start`
-starts it detached, so it outlives the session like `simtool serve --detach`.
+client's tool timeout (60 seconds in Codex). A server started by `server_start`
+is for what lives on past a call — mocks, captured logs, the network, the
+viewer — and it outlives the session, as `simtool serve --detach` does.
 
-## What it does not do
+## From a script
 
-- Commands that serve until stopped or ask a person (`serve`, `run`,
-  `interactive`, `init`, `mcp`) are never tools; `server_start` covers the server.
-- `screenshot` takes a simulator's screen; a physical device's is not shown.
-- No MCP resources or prompts; the tool list does not change during a session.
+A shell script, a CI job or a Makefile calls one tool with
+`Scripts/mcp-call.sh`, which starts `simtool mcp`, sends `initialize` and the
+`tools/call`, prints the result's `structuredContent` and stops —
+`Scripts/mcp-call.sh <simtool> <tool> '<json arguments>'`:
+
+```sh
+Scripts/mcp-call.sh "$(command -v simtool)" doctor '{}'
+Scripts/mcp-call.sh "$(command -v simtool)" test_run '{"test": ".simtool/tests/login.yml", "stopServer": true}'
+```
+
+It is a script of this repository, not shipped in the release archive; copy it
+where a pipeline can reach it. Any MCP client does the same. One thing to know
+when writing your own: `simtool mcp` stops what is running when its stdin
+closes, so keep stdin open until the answer has come.
+
+Over a network the surface is the [HTTP API](http-api.md) instead, which a
+`simtool serve` exposes — see [SimTool on a shared Mac](remote.md).
+
+## What is not offered
+
+- Nothing that serves until stopped or asks a person: the viewer is
+  `simtool serve`, and `server_start` starts one for the agent.
+- AXe's own command line is not passed through; `doctor` says whether it is
+  ready, and `libexec/axe/axe` in an install is there to run by hand.
+- A physical device's screen is not shown (`screenshot` takes a simulator's).
+- No MCP resources or prompts.

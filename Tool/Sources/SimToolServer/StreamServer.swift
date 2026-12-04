@@ -283,7 +283,7 @@ public final class StreamServer: @unchecked Sendable {
 
     /// - Parameters:
     ///   - processes: how the process list finds and stops SimTool's
-    ///     processes; a CLI passes one that stops a session as `simtool kill` does.
+    ///     processes; a caller can pass one that stops a session as the `kill` tool does.
     ///   - resources: how the process list measures the Mac's memory and CPU.
     ///   - slimming: how `/api/v1/device/slim` reads and changes what the
     ///     served simulator runs; a test passes one that touches no simulator.
@@ -1354,7 +1354,7 @@ public final class StreamServer: @unchecked Sendable {
                                      profiles: profiles)
             }
         }
-        // A launch made outside the server — `simtool app launch`, a test run —
+        // A launch made outside the server — the `app_launch` tool, a test run —
         // so the app comes back as it was launched when the simulator does.
         server.POST["/api/v1/app/launched"] = { request in
             do {

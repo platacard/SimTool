@@ -14,7 +14,7 @@ public enum ServerAutostart {
     /// Said when a run starts its own server. Scoped to the project on purpose:
     /// "No SimTool server running" was false whenever one was up for another
     /// checkout — the common case in a pool of slots — and a caller who can see
-    /// that server in `simtool sessions` was being told it did not exist.
+    /// that server in the `sessions` tool was being told it did not exist.
     public static func startedNote(url: String) -> String {
         "No SimTool server for this project — started one on \(url)"
     }
@@ -30,7 +30,7 @@ public enum ServerAutostart {
             ? " Left unused for \(SimulatorIdleTimeout.describe(timeout)), it shuts the simulator down and starts it again when it is used."
             : ""
         return "The server it started is still running on \(url) — open it, "
-            + "or stop it with `simtool kill \(sessionId.prefix(8))`.\(unused) `--stop-server` stops it automatically."
+            + "or stop it with `server_stop` (or `kill` with `sessionId` \(sessionId.prefix(8))).\(unused) `--stop-server` stops it automatically."
     }
 
     public static func freePort(

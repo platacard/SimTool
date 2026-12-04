@@ -112,7 +112,7 @@ const networkView = buildListPanel("network", {
   toolbar: [networkFilter.field, networkProtocol, networkProblems, networkMocked, networkConditionChip, el("span", { class: "ptool-spacer" }), networkFilter.help, networkPause, networkClear]
 });
 
-// The app's logger and the CLI from different releases: said above the list,
+// The app's logger and SimTool from different releases: said above the list,
 // where whoever wonders why a mock never fired or a call looks odd looks first.
 const networkLoggerNote = el("div", { class: "callout warn", role: "status", hidden: true });
 networkView.panel.insertBefore(networkLoggerNote, networkView.guide);
@@ -120,7 +120,7 @@ networkView.panel.insertBefore(networkLoggerNote, networkView.guide);
 function renderNetworkLogger() {
   const warning = network.logger && network.logger.warning;
   networkLoggerNote.hidden = !warning;
-  networkLoggerNote.innerHTML = warning ? icon("warn") + "<div><b>The app's logger and the CLI are different releases</b><br>" + escapeHTML(warning) + "</div>" : "";
+  networkLoggerNote.innerHTML = warning ? icon("warn") + "<div><b>The app's logger and SimTool are different releases</b><br>" + escapeHTML(warning) + "</div>" : "";
 }
 
 function clearNetworkFilters() {
@@ -222,7 +222,7 @@ function networkEmpty() {
     node.append(el("button", { class: "btn btn-sm", type: "button", text: "Clear filters", onclick: clearNetworkFilters }));
     return node;
   }
-  return el("div", { class: "empty", html: "<b>No requests yet</b>The app's network logger reports each call here as it finishes, and each stream as it goes. Apps launched by <code>simtool run</code>, by a <code>simtool serve --app</code> server or by <code>simtool app launch</code> with its <code>--env</code> have it armed; apps that link <code>SimToolNetworkLogger</code> keep reporting after a relaunch." });
+  return el("div", { class: "empty", html: "<b>No requests yet</b>The app's network logger reports each call here as it finishes, and each stream as it goes. Apps launched by the <code>app_launch</code> tool, by a <code>simtool serve --app</code> server or by the viewer's Launch have it armed; apps that link <code>SimToolNetworkLogger</code> keep reporting after a relaunch." });
 }
 
 // The events the list is about: the live ones not cleared, or the reviewed run's in its window.

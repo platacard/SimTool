@@ -44,7 +44,7 @@ public struct SimToolProcessControl: Sendable {
         public var errorDescription: String? {
             switch self {
             case let .notSimTool(pid):
-                return "PID \(pid) is not a SimTool process. SimTool stops only its own servers, helpers and commands — see simtool ps."
+                return "PID \(pid) is not a SimTool process. SimTool stops only its own servers, helpers and commands — the `ps` tool lists them."
             case let .ownProcess(pid):
                 return "PID \(pid) is the server this request went to. Confirm to stop it: its viewers lose the device until a server starts again."
             }
@@ -194,7 +194,7 @@ public struct SimToolProcessControl: Sendable {
     }
 }
 
-/// What a stop did, as the server and `simtool kill --json` answer it.
+/// What a stop did, as the server and the `kill` tool answer it.
 public struct ProcessKillPayload: Codable, Equatable, Sendable {
     public var outcomes: [SimToolProcessControl.Outcome]
     public init(outcomes: [SimToolProcessControl.Outcome]) { self.outcomes = outcomes }

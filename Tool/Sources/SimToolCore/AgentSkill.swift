@@ -93,7 +93,7 @@ public enum AgentSkillInstaller {
 
     /// Writes each skill for each agent. Never clobbers a file whose contents
     /// differ from the bundled skill unless `force` is set — an edited skill is
-    /// the user's, `simtool init` is re-run often, and silently overwriting it
+    /// the user's, `project_init` is re-run often, and silently overwriting it
     /// would lose the launch-argument catalog they filled in. The check is per
     /// file, so an edited `simtool` does not hold back a fresh sibling.
     @discardableResult

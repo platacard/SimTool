@@ -537,7 +537,7 @@ public final class TestRunExecutor: @unchecked Sendable {
         var infraReason: String?
         if let unfired = evidence.mocks.first(where: { $0.strict && $0.hits == 0 }) {
             infraReason = evidence.sawNetworkEvents
-                ? "Strict mock `\(unfired.method)` never intercepted a call. Check the method path against `simtool network events --protocol grpc`, and that a `body:` decodes into the method's response type — a body the app cannot decode is ignored and the real backend answers."
+                ? "Strict mock `\(unfired.method)` never intercepted a call. Check the method path against the `network_events` tool (`protocol` grpc), and that a `body:` decodes into the method's response type — a body the app cannot decode is ignored and the real backend answers."
                 : "Strict mock `\(unfired.method)` never fired and the app reported no network events at all. Launch with the network logger armed (`SIMTOOL_NETWORK_LOGGER=1`, `SIMTOOL_SERVER_URL=…`) and make sure the build links SimToolNetworkLogger."
         }
 

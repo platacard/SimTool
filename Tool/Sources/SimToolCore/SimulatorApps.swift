@@ -1,7 +1,7 @@
 import Foundation
 
 /// An installed app as the simulator knows it: what the viewer's app card and
-/// `simtool app info` show.
+/// the `app_info` tool show.
 public struct SimulatorAppInfo: Codable, Equatable, Sendable {
     public var bundleId: String
     public var installed: Bool

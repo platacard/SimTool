@@ -116,7 +116,7 @@ public final class SimulatorAppBuildLock: @unchecked Sendable {
         }
     }
 
-    /// `simtool app build`: the command that holds a lock, as the next build
+    /// `app_build`: the tool that holds a lock, as the next build
     /// waiting for it reads.
     public static func currentOwner() -> String {
         let arguments = ProcessInfo.processInfo.arguments

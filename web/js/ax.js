@@ -1,7 +1,7 @@
 // Accessibility: the served AX tree, picking on the screen, and redlines —
 // the picked element's frame with its distances to the screen edges and to the
 // element under the pointer, in points: the same numbers a YAML step or
-// `simtool input tap --x/--y` uses — and a ruler that measures between any two
+// the `input_tap` tool's `x`/`y` use — and a ruler that measures between any two
 // points on the screen, its ends snapping to elements' edges and centres.
 // The tab's other view lists the annotations made on the screen (annotate.js).
 
@@ -271,7 +271,7 @@ function axMenuItems(node) {
     { icon: "note", label: "Annotate for the agent…", disabled: !axHasFrame(node), run: () => openNoteForNode(node, axView.list.querySelector('.row[data-key="' + CSS.escape(node._key) + '"]') || canvas) },
     "-",
     { icon: "copy", label: "Copy as YAML step", run: () => copyText(axYamlStep(node, axRoots()), "YAML step copied") },
-    { icon: "terminal", label: "Copy CLI command", run: () => copyText(axCliCommand(node, axRoots()), "Command copied") },
+    { icon: "terminal", label: "Copy as tool call", run: () => copyText(axToolCall(node, axRoots()), "Tool call copied") },
     { icon: "copy", label: "Copy JSON", run: () => copyText(JSON.stringify(axCopyPayload(node), null, 2), "Element copied") }
   ];
 }
@@ -284,7 +284,7 @@ function renderAxDetail() {
   const frame = node.frame || {};
   const roots = axRoots();
   const yaml = axYamlStep(node, roots);
-  const cli = axCliCommand(node, roots);
+  const toolCall = axToolCall(node, roots);
   const note = axSelectorNote(node, axSelector(node, roots), roots);
   // The tree refreshes every two seconds; the detail changes only with the element.
   patchPane(axView.detail, node._key,
@@ -303,7 +303,7 @@ function renderAxDetail() {
     }) +
       '<div class="sec">Use in a test</div>' +
       '<div class="snippet"><pre class="code" translate="no">' + escapeHTML(yaml) + '</pre><button class="btn btn-sm" type="button" data-act="yaml">' + icon("copy", "ic-sm") + "YAML step</button></div>" +
-      '<div class="snippet"><pre class="code" translate="no">' + escapeHTML(cli) + '</pre><button class="btn btn-sm" type="button" data-act="cli">' + icon("copy", "ic-sm") + "CLI</button></div>" +
+      '<div class="snippet"><pre class="code" translate="no">' + escapeHTML(toolCall) + '</pre><button class="btn btn-sm" type="button" data-act="tool-call">' + icon("copy", "ic-sm") + "Tool call</button></div>" +
       (note ? '<p class="muted small">' + escapeHTML(note) + "</p>" : "") +
     "</div>");
 }
@@ -315,7 +315,7 @@ axView.detail.addEventListener("click", (event) => {
   if (action.dataset.act === "note") openNoteForNode(node, action);
   if (action.dataset.act === "json") copyText(JSON.stringify(axCopyPayload(node), null, 2), "Element copied");
   if (action.dataset.act === "yaml") copyText(axYamlStep(node, axRoots()), "YAML step copied");
-  if (action.dataset.act === "cli") copyText(axCliCommand(node, axRoots()), "Command copied");
+  if (action.dataset.act === "tool-call") copyText(axToolCall(node, axRoots()), "Tool call copied");
   if (action.dataset.act === "close") { axList.select(null); axList.focus(); }
 });
 
@@ -613,7 +613,7 @@ async function loadAx() {
     updateAxMode();
     if (inspector.tab === "ax") renderAx();
   } catch (error) {
-    ax.error = "The tree could not be read: " + error.message + ". Accessibility needs AXe — `simtool doctor` checks it.";
+    ax.error = "The tree could not be read: " + error.message + ". Accessibility needs AXe — the `doctor` tool checks it.";
     if (inspector.tab === "ax") renderAx();
     throw error;
   } finally {

@@ -324,7 +324,7 @@ final class PhysicalDeviceInputTests: XCTestCase {
 
     func testAnUnreachableDeviceIsToldWhatToCheck() {
         let advice = PhysicalDeviceInput.advice(for: AxeFailure(code: "deviceNotConnected", message: "CoreDevice has no active connection."), deviceUDID: "00008150-000A1B2C3D4E5F60")
-        XCTAssertEqual(advice, "CoreDevice has no active connection. `simtool axe doctor --udid 00008150-000A1B2C3D4E5F60` checks pairing, Developer Mode, the connection and the lock.")
+        XCTAssertEqual(advice, "CoreDevice has no active connection. The `doctor` tool with `device` 00008150-000A1B2C3D4E5F60 checks pairing, Developer Mode, the connection and the lock.")
         XCTAssertEqual(PhysicalDeviceInput.advice(for: AxeFailure(code: "deviceLocked", message: "The device is locked."), deviceUDID: "X"), "The device is locked. Unlock the device and try again.")
     }
 }

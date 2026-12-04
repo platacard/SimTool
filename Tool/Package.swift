@@ -32,9 +32,9 @@ let frameworkSearchDirs = [
 let frameworkSearchFlags = frameworkSearchDirs.map { "-F\($0)" }
 let frameworkRpathFlags = frameworkSearchDirs.flatMap { ["-Xlinker", "-rpath", "-Xlinker", $0] }
 
-// The simtool CLI/server/UI. Kept in a subdirectory package so the embeddable logger
+// The simtool binary (`mcp` and `serve`). Kept in a subdirectory package so the embeddable logger
 // products at the repo root stay dependency-light for host apps; this package pulls the
-// heavier CLI dependencies (argument-parser, Noora, swifter, Yams) and consumes the
+// heavier dependencies (argument-parser, swifter, Yams) and consumes the
 // loggers from the root package via a path dependency.
 let package = Package(
     name: "SimToolTool",
@@ -46,7 +46,6 @@ let package = Package(
     dependencies: [
         .package(path: ".."),
         .package(url: "https://github.com/apple/swift-argument-parser", .upToNextMajor(from: "1.8.1")),
-        .package(url: "https://github.com/tuist/Noora", .upToNextMajor(from: "0.15.0")),
         .package(url: "https://github.com/httpswift/swifter.git", from: "1.5.0"),
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.0.0"),
     ],
@@ -106,7 +105,7 @@ let package = Package(
         ),
         // What a command does, as functions of a project and a request: no argv,
         // no terminal, no process-wide state. Both the MCP tools and the viewer's
-        // routes build on it; the compiler keeps ArgumentParser, Noora, the
+        // routes build on it; the compiler keeps ArgumentParser, the
         // server and the stream out of it.
         .target(
             name: "SimToolOperations",
@@ -136,7 +135,6 @@ let package = Package(
                 .product(name: "SimToolNetworkLogger", package: "SimTool"),
                 "SimToolServer",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                .product(name: "Noora", package: "Noora"),
             ]
         ),
         .testTarget(

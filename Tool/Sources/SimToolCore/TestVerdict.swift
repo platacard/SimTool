@@ -154,9 +154,9 @@ public enum TestEvidenceLevel: String, Codable, Equatable, Sendable, CaseIterabl
     case full
 }
 
-/// The machine-readable answer of `simtool test run`: what the run concluded,
-/// which criteria decided it, and where the evidence is. Printed with `--json`
-/// so an agent never has to parse prose.
+/// The machine-readable answer of the `test_run` tool: what the run concluded,
+/// which criteria decided it, and where the evidence is — structured, so an
+/// agent never has to parse prose.
 public struct TestRunReport: Codable, Equatable, Sendable {
     /// How many runs `--repeat` performed, and how many held the claim.
     public struct Runs: Codable, Equatable, Sendable {

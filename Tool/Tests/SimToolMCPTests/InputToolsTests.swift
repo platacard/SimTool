@@ -33,8 +33,8 @@ final class InputToolsTests: XCTestCase {
         XCTAssertEqual(Set(InputTools.all.map(\.name)).count, InputTools.all.count)
     }
 
-    func testTheRegistryServesThemInPlaceOfTheBridgedOnes() {
-        let served = Set(MCPToolRegistry.definitions(legacy: [], allTools: true).map(\.name))
+    func testTheRegistryServesThem() {
+        let served = Set(MCPToolRegistry.definitions(allTools: true).map(\.name))
         for name in ["input_tap", "input_rotate", "tap_and_wait", "ax_tree", "ax_find", "ax_wait", "screenshot"] {
             XCTAssertTrue(served.contains(name), name)
         }

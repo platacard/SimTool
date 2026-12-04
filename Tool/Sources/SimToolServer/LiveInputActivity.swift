@@ -232,7 +232,7 @@ final class LiveInputActivity: @unchecked Sendable {
         return hypot((a.x - b.x) * width, (a.y - b.y) * height)
     }
 
-    /// Points as `simtool input` names them; with no screen known, the
+    /// Points as the `input_*` tools name them; with no screen known, the
     /// fractions read as percentages of it.
     static func describe(_ point: TouchPoint, screen: SimulatorScreenSize?) -> String {
         guard screen != nil else { return "\(Int((point.x * 100).rounded()))%, \(Int((point.y * 100).rounded()))%" }

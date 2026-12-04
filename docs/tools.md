@@ -1,61 +1,85 @@
-# Automation from the CLI
+# What the tools do
 
-`input tap`, `long-press`, `swipe`, `scroll`, `fling`, `drag`, `type`, `button`
-and `rotate`, and `ax tree` / `ax find`, also take a physical iPhone or iPad as
-`--device` (its UDID or name, from `simtool devices`): they go through AXe 2,
-each gesture as one command. The other commands here are a simulator's and
-say so for a device — see [physical devices](physical-devices.md).
+The tools of [`simtool mcp`](mcp.md) are the ways an agent drives a simulator —
+and a physical iPhone or iPad, paired in Xcode — and each tool's description is
+the reference for its parameters. This page is what the descriptions have no
+room for: how the gestures move, what a setting really changes, and what a
+change looks like in the viewer.
 
-```sh
-swift run simtool input button home --json
-swift run simtool input button app-switcher --json   # Home pressed twice
-swift run simtool input keyboard hide --json   # show | hide | toggle the software keyboard
-swift run simtool ax tree --json
-swift run simtool ax tree --flat --labeled
-swift run simtool ax find Continue --json
-swift run simtool logs tail --lines 20 --seconds 2 --json
-swift run simtool logs tail --app com.example.MyApp --lines 20 --seconds 2 --json
-swift run simtool logs tail --app com.example.MyApp --stdout --seconds 4 --json
-swift run simtool network snapshot --seconds 2 --limit 50 --json
+`input_tap`, `input_long_press`, `input_swipe`, `input_scroll`, `input_type`,
+`input_button` and `ax_tree` / `ax_find` also take a physical iPhone or iPad as
+`device` (its UDID or name, from the `devices` tool): they go through AXe 2,
+each gesture as one call, and so do `input_fling`, `input_drag` and
+`input_rotate` of the extended set. The other tools are a simulator's and say
+so for a device — see [physical devices](physical-devices.md).
+
 ```
+input_button {"name": "home"}
+input_button {"name": "app-switcher"}     // Home pressed twice
+input_keyboard {"action": "hide"}         // show | hide | toggle the software keyboard
+ax_tree {}
+ax_tree {"flat": false}                   // the nested tree
+ax_find {"needle": "Continue"}
+logs_tail {"lines": 20, "seconds": 2}
+logs_tail {"app": "com.example.MyApp", "lines": 20, "seconds": 2}
+logs_tail {"app": "com.example.MyApp", "stdout": true, "seconds": 4}
+network_snapshot {"seconds": 2, "limit": 50}   // extended set
+```
+
+`ax_tree` and `ax_find` omit the bulky raw AXe payload. For the cheapest screen
+summary `ax_tree` answers with a flat, depth-annotated node list — identifiers,
+labels and frames — and keeps only the nodes an agent can address
+(`labeled`); `flat: false` asks for the nested tree. Over HTTP the same are
+`?format=flat`, `&labeled=1` and `?raw=1` on `/api/v1/ax/tree` and
+`/api/v1/ax/find`.
+
+`logs_tail`'s `app` takes a bundle identifier, a subsystem prefix or a process
+name; for a dotted bundle identifier SimTool also matches the final component as
+a process name, so the app's `print` output is found more reliably. By default
+it samples only unified logging (OSLog). With `stdout` (and `app`) it also
+captures the app's `print`/stdout output through `simctl launch --console-pty`,
+which **terminates and relaunches the app** to attach its console; each captured
+line is tagged with its `source` (`oslog` or `stdout`). For logs that go on,
+`logs_follow` reads what the project's server captures.
+
+## Device settings
 
 The simulator's settings and Simulator.app's Debug menu, which Device Hub
-(Xcode 27) left out — each prints the setting without a value, changes it with
-one, and reports the change to the viewers watching the device:
+(Xcode 27) left out, are tools of the extended set (`--all-tools`). Each one
+reads the setting when called without a value, changes it with one, and reports
+the change to the viewers watching the device:
 
-```sh
-swift run simtool settings --json                 # all of them, as the device reports them
-swift run simtool ui appearance dark              # light | dark
-swift run simtool ui text-size ax2                # simctl's sizes, xs…xxxl, ax1…ax5, bigger, smaller
-swift run simtool ui contrast on                  # Increase Contrast
-swift run simtool debug color-blended on          # slow-animations, color-blended, color-copies, color-misaligned, color-offscreen
-swift run simtool debug memory-warning
-swift run simtool biometrics enroll               # enroll | unenroll | match | nomatch
-swift run simtool push --alert "Your order shipped" --app com.example.MyApp
-swift run simtool status-bar clean                # 9:41, full Wi-Fi, charged; or --time, --battery-level…; clear
-swift run simtool location route 37.3349,-122.0090 37.3318,-122.0312 --speed 15   # set <point> | clear
-swift run simtool ui reduce-motion on             # reduce-transparency, button-shapes, voiceover
-swift run simtool ui color-filter grayscale       # none, grayscale, protanopia, deuteranopia, tritanopia
-swift run simtool ui liquid-glass tinted          # clear | tinted, iOS 26 and later
-swift run simtool input rotate left               # right, portrait, landscape-left, landscape-right, upside-down
-swift run simtool permissions --app com.example.MyApp            # every permission, as the device has it
-swift run simtool permissions deny notifications --app com.example.MyApp   # grant | deny | reset | always (location)
-swift run simtool keychain reset                  # add-cert <file> adds a certificate
-swift run simtool app info --app com.example.MyApp --reveal data     # the card; --reveal bundle|data opens Finder
-swift run simtool app install Build/MyApp.ipa     # an .app, an .ipa, or a tar of an .app
-swift run simtool camera fixtures/code.png        # the camera shows an image; a .mov/.mp4 loops
-swift run simtool camera webcam                   # the Mac's camera (--camera <name>); off; env
-swift run simtool network condition 3g --relaunch # a bad network for the app: 3g, dsl, edge, lte, very-bad, wifi, 100%
-swift run simtool network condition custom --down 512 --up 128 --delay 300 --loss 2   # off; list; nothing: show it
 ```
-
+settings {}                                                  // all of them, as the device reports them
+ui {"setting": "appearance", "value": "dark"}                // light | dark
+ui {"setting": "text-size", "value": "ax2"}                  // xs…xxxl, ax1…ax5, default, bigger, smaller
+ui {"setting": "contrast", "value": "on"}                    // Increase Contrast
+debug {"option": "color-blended", "state": "on"}             // slow-animations, color-blended, color-copies, color-misaligned, color-offscreen
+debug {"option": "memory-warning"}
+biometrics {"action": "enroll"}                              // enroll | unenroll | match | nomatch
+push {"alert": "Your order shipped", "app": "com.example.MyApp"}
+status_bar {"preset": "clean"}                               // 9:41, full Wi-Fi, charged; or time, batteryLevel…; clear
+location {"action": "route", "points": ["37.3349,-122.0090", "37.3318,-122.0312"], "speed": 15}   // set | clear
+ui {"setting": "reduce-motion", "value": "on"}               // reduce-transparency, button-shapes, voiceover
+ui {"setting": "color-filter", "value": "grayscale"}         // none, grayscale, protanopia, deuteranopia, tritanopia
+ui {"setting": "liquid-glass", "value": "tinted"}            // clear | tinted, iOS 26 and later
+input_rotate {"orientation": "left"}                         // right, portrait, landscape-left, landscape-right, upside-down
+permissions {"app": "com.example.MyApp"}                     // every permission, as the device has it
+permissions {"app": "com.example.MyApp", "permission": "notifications", "decision": "deny"}   // grant | deny | reset | always (location)
+keychain {"action": "reset"}                                 // add-cert with a file adds a certificate
+app_info {"app": "com.example.MyApp", "reveal": "data"}      // the card; bundle | data opens Finder
+app_install {"path": "Build/MyApp.ipa"}                      // an .app, an .ipa, or a tar of an .app
+camera {"source": "fixtures/code.png"}                       // the camera shows an image; a .mov/.mp4 loops
+camera {"source": "webcam"}                                  // the Mac's camera (`camera` names one); off; env
+network_condition {"profile": "3g", "relaunch": true}        // a bad network for the app: 3g, dsl, edge, lte, very-bad, wifi, 100%
+network_condition {"profile": "custom", "down": 512, "up": 128, "delay": 300, "loss": 2}   // off; list; nothing: show it
+```
 The colours are the guest render server's own debug options, which CoreSimulator
 forwards (`-[SimDevice setCADebugOption:enabled:]`, by number); slow animations
 is the darwin notification UIKit reads; a memory warning reaches every process as
 memory pressure, which UIKit turns into `didReceiveMemoryWarning`. `match` and
 `nomatch` answer a Face ID or Touch ID prompt the app already shows. simctl
-cannot read a location back, so `simtool location` and the viewer show the one
-SimTool last set. Naming any cellular field of the status bar makes simctl fill
+cannot read a location back, so the `location` tool and the viewer show the one SimTool last set. Naming any cellular field of the status bar makes simctl fill
 in the rest — 5G, full bars, "Carrier" — so `clean` leaves them out.
 
 The accessibility settings go through a helper SimTool builds and runs inside the
@@ -71,22 +95,21 @@ reads that only as it starts, so a notifications change resprings the simulator 
 backboardd restarts and takes SpringBoard with it (restarting SpringBoard alone
 would leave it unable to turn its interface until the simulator reboots).
 
+## Gestures
+
 Touches are played by SimTool's own HID helper as timed paths, in screen points
-(the space `ax tree` reports frames in) — the same helper the viewer's live
+(the space `ax_tree` reports frames in) — the same helper the viewer's live
 finger uses:
 
-```sh
-swift run simtool input tap --label Continue
-swift run simtool input long-press --id photo --duration 1.2
-swift run simtool input scroll up --distance 300     # content moves 300 pt and stays
-swift run simtool input fling up --speed fast        # lifted in motion, keeps going
-swift run simtool input swipe --start-x 200 --start-y 700 --end-x 200 --end-y 300 --hold 0
-swift run simtool input drag --start-x 200 --start-y 140 --end-x 200 --end-y 290
 ```
-
-On an iPhone Duo every touch — the CLI's, the API's, a test's and the viewer's
-live finger — lands on the panel that is lit, in points of its picture as a
-screenshot and `ax tree --json`/`--flat` show it: the open inner panel reads
+input_tap {"label": "Continue"}
+input_long_press {"id": "photo", "duration": 1.2}
+input_scroll {"direction": "up", "distance": 300}     // content moves 300 pt and stays
+input_fling {"direction": "up", "speed": "fast"}      // lifted in motion, keeps going (extended set)
+input_swipe {"startX": 200, "startY": 700, "endX": 200, "endY": 300, "hold": 0}
+input_drag {"startX": 200, "startY": 140, "endX": 200, "endY": 290}   // extended set
+```
+On an iPhone Duo every touch — a tool's, the API's, a test's and the viewer's live finger — lands on the panel that is lit, in points of its picture as a screenshot and `ax_tree` show it: the open inner panel reads
 951 × 669 pt (landscape) although its framebuffer is portrait, and SimTool turns
 each point onto it. The accessibility frames are put on that picture too: an app
 built against an older SDK runs in a compatibility window — in the middle of the
@@ -100,11 +123,11 @@ dtuhidd, as Device Hub does — while dtuhidd runs, SimulatorHID keeps the cover
 own touch screen stood down, and an Indigo event sent into it would abort
 backboardd.
 
-An iPhone Duo folds from the CLI, the API, a test and the bar under the device in the viewer:
+An iPhone Duo folds from a tool (`input_pose`, extended set), the API, a test and the bar under the device in the viewer:
 
-```sh
-swift run simtool input pose book      # closed | book | open | a hinge angle 0–180
-swift run simtool input pose           # the fold now: open · 180°, inner panel lit
+```
+input_pose {"pose": "book"}      // closed | book | open | a hinge angle 0–180
+input_pose {}                   // the fold now: open · 180°, inner panel lit
 ```
 
 Closed (0°) lights the cover; book (130°) and open (180°) the inner panel. The
@@ -129,12 +152,11 @@ it. A permission step that ends the app, as iOS does, relaunches it the way the
 run launched it. `reset.permissions` pre-answers notifications, camera, Face ID,
 speech and tracking too.
 
-Directions are the way the finger moves: `scroll up` drags the content up,
-revealing what is below. A `scroll` (and a `swipe`, unless `--hold 0`) slows
+Directions are the way the finger moves: scrolling `up` drags the content up, revealing what is below. A `scroll` (and a `swipe`, unless `hold` is 0) slows
 down and rests a quarter second before lifting, which leaves the content where
 the finger stopped; a `fling` lifts in motion. A `drag` presses 0.8 s until the
 item lifts, carries it at 300 pt/s and rests 0.5 s before dropping it — list
-reordering and moving items. A `long-press` shorter than ~0.6 s warns that it may
+reordering and moving items. A long press shorter than ~0.6 s warns that it may
 land as a tap. `POST /api/v1/input` takes the same gestures (`scroll`, `fling`,
 `drag`, and `swipe` with `velocity`/`hold`), and YAML tests have `scroll:`,
 `fling:` and `drag:` steps.
@@ -146,26 +168,26 @@ screen as it starts, so only a tool that reached the device before SimTool can
 cause it. The error gives the command to reboot the simulator, which brings
 touches back.
 
-`input type` reaches only characters on a US keyboard. For anything else —
-Cyrillic, accents, emoji, several lines — use `input paste`: it puts the text on
+`input_type` reaches only characters on a US keyboard. For anything else — Cyrillic, accents, emoji, several lines — use `input_paste`: it puts the text on
 the simulator clipboard and presses ⌘V in the focused field.
 
-```sh
-swift run simtool input paste "Привет, señor 🎉" --json
-printf 'line one\nline two' | swift run simtool input paste --stdin
-swift run simtool input paste --image screenshot.png
+```
+input_paste {"text": "Привет, señor 🎉"}
+input_paste {"text": "line one\nline two"}
+input_paste {"image": "screenshot.png"}
 ```
 
 Paste grants the foreground app "Paste from Other Apps" (`simctl privacy …
 grant pasteboard`), so iOS does not ask "Allow Paste?" each time; iOS still
 shows its "… pasted from …" banner for a few seconds, over the top of the
-screen. It fails when no text field changed and no keyboard is up — tap a text
-field first. `--image` pastes an image the same way (Xcode 27 or newer); only
+screen. It fails when no text field changed and no keyboard is up — tap a text field first. `image` pastes an image the same way (Xcode 27 or newer); only
 fields that take images react — a text view with attributed editing, notes or
 chat composers — while a plain text field ignores it. From Xcode 27 on, the
 simulator clipboard belongs to CoreDevice and `simctl pbcopy` is silently
 ignored; SimTool writes through `devicectl device pasteboard copy` and falls
 back to `simctl pbcopy` (text only) on older Xcode.
+
+## In the viewer
 
 In the browser viewer, ⌘V anywhere on the page outside its own fields pastes
 the Mac clipboard — text, or an image when it holds no text — into the
@@ -202,9 +224,10 @@ accessibility frames and screenshots follow the turned picture. Files dropped
 on the screen go where Simulator.app sent them: images and videos to Photos, an
 `.app` bundle or an `.ipa` installed on the device.
 
+## The camera and the network
+
 **The camera.** The simulator has none, so SimTool gives one to the apps it
-launches — `simtool app launch`, `simtool run`, the viewer's Launch and
-Relaunch, test runs: it loads a small library of its own into the app
+launches — `app_launch`, `serve --app`, the viewer's Launch and Relaunch, test runs: it loads a small library of its own into the app
 (`DYLD_INSERT_LIBRARIES`, built for the simulator on first use) that answers
 AVFoundation's camera with a back and a front camera whose picture is an image,
 a video played in a loop, or the Mac's webcam. Previews
@@ -221,8 +244,8 @@ by building it on `AVCaptureSession`. A new picture reaches running
 apps at once; an app launched while the camera was off gets it at its next
 launch. The Device tab's Camera section takes an image or a video, or the
 Mac's camera, and lists the apps that have it; the server runs the webcam
-(macOS asks once, for the app that started simtool). An app run from Xcode
-gets the camera with the variables `simtool camera env` prints, in its scheme's
+(macOS asks once, for the app that started simtool; the `camera` tool wants a server — `server_start` — for it). An app run from Xcode
+gets the camera with the variables `camera {"source": "env"}` answers with, in its scheme's
 environment.
 
 **Network conditions.** Network Link Conditioner's profiles — 3G, DSL, Edge,
@@ -245,7 +268,7 @@ wait, so its other connections go on at their own pace; a change — Off include
 loggers keep reporting); QUIC is refused so HTTP/3 falls back to TCP, which is
 held to the condition; other UDP, blocking sockets and the device's own system
 services are left alone. An app launched while the conditions were off gets them
-at its next launch through SimTool — `--relaunch` (or **Relaunch the app to
+at its next launch through SimTool — `relaunch` (or **Relaunch the app to
 apply** in the viewer) launches it again as it was last launched. The Device
 tab's **Network conditions** section picks a profile or the numbers and lists
 the apps held to it; while one applies, the Network tab's toolbar names it. A
@@ -255,7 +278,7 @@ The **Accessibility** tab shows the served accessibility tree, with anonymous
 containers folded away, and picks elements on the screen: the picked element is
 drawn with its distances to the screen edges and to the element under the
 pointer, in points. Its details offer it as a
-YAML step (`- tap: { id: About }`) and as a `simtool input tap` command.
+YAML step (`- tap: { id: About }`) and as a tool call (`input_tap {"id": "About"}`).
 
 **Measure** beside Pick (or `M`) turns the screen into a ruler, in points: drag
 from one point to another, or click one and then the other. The line is labelled
@@ -291,16 +314,19 @@ SimTool annotations — 2 items · com.example.app · iPhone 17 Pro (iOS 26.4)
 
 A stock iOS 26 simulator runs some 280 processes — widgets and wallpaper
 posters, Siri and on-device intelligence, Spotlight, iCloud, photo analysis,
-News, Health… — and keeps about 4 GB in them. `simtool device slim` turns off
-what an app under test does not need:
+News, Health… — and keeps about 4 GB in them. `device_slim` (extended set) turns off what an app under test does not need:
 
-```sh
-swift run simtool device slim                       # the configured or booted simulator
-swift run simtool device slim --device "Remote" --keep widgets,search
-swift run simtool device slim --all                 # the whole catalog, what the default keeps included
-swift run simtool device slim --status --json       # what is off, as the booted simulator reports it
-swift run simtool device slim --off                 # everything back
 ```
+device_slim {}                                          // the configured or booted simulator
+device_slim {"device": "Remote", "keep": ["widgets", "search"]}
+device_slim {"all": true}                               // the whole catalog, what the default keeps included
+device_slim {"status": true}                            // what is off, as the booted simulator reports it
+device_slim {"off": true}                               // everything back
+```
+
+A shared Mac's simulator is slimmed at the server's start instead, with
+`serve --slim` or `POST /api/v1/device/slim` — see [SimTool on a shared
+Mac](remote.md#a-slim-simulator).
 
 By default it keeps on what apps reach for — push notifications (`apsd`),
 universal links (`swcd`), StoreKit testing (`storekitd`), the photo picker
@@ -308,8 +334,7 @@ universal links (`swcd`), StoreKit testing (`storekitd`), the photo picker
 says what stops working with each category it turns off. The categories:
 `widgets`, `siri`, `search`, `icloud`, `store`, `pim`, `web`, `family`,
 `health`, `photos`, `apps`, `messaging`, `connectivity`, `telemetry`, `mdm`,
-`other`; `--keep` takes one of them or a single service, repeated or
-comma-separated. The services that wedge a simulator when turned off
+`other`; `keep` takes one of them or a single service, repeated or comma-separated. The services that wedge a simulator when turned off
 (`nanoregistryd`, `sleepd`, `biomed`…) are never in the list.
 
 Measured on 2026-11-12 (MacBook, Xcode 27.2, iPhone 17 Pro on iOS 26.4, three
@@ -318,8 +343,8 @@ simulators side by side, the memory summed over each one's processes):
 | | Processes | Memory | CPU of a reboot, first 90 s |
 |---|---|---|---|
 | Stock | 220–290 | 3.2–4.6 GB | 124 s |
-| `device slim` | 86–97 | 0.8–1.4 GB | 39 s |
-| `device slim --all` | 77 | 0.7 GB | — |
+| `device_slim` | 86–97 | 0.8–1.4 GB | 39 s |
+| `device_slim` with `all` | 77 | 0.7 GB | — |
 
 Apps launch and take touches and keys, Safari loads pages, an app's own
 keychain reads back what it wrote. What goes: wallpaper posters (the Home

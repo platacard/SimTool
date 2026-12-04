@@ -1,7 +1,7 @@
 import Foundation
 
-/// Whether the network logger an app links and the CLI serving it come from one
-/// SimTool release. The app pins the SimTool package, the CLI comes from Homebrew
+/// Whether the network logger an app links and the simtool serving it come from one
+/// SimTool release. The app pins the SimTool package, the binary comes from Homebrew
 /// or a mise pin, and nothing else ties the two: a server and a logger from
 /// different releases disagree about mocks and events without saying so. Patch
 /// releases talk to each other; another major or minor is worth a warning.
@@ -10,19 +10,19 @@ public enum NetworkLoggerCompatibility {
     /// nothing is older.
     public static let firstReportingRelease = "1.0"
 
-    /// What `simtool doctor` and the viewer say, or nil when the two match.
+    /// What the `doctor` tool and the viewer say, or nil when the two match.
     /// `reported` is the version the logger sent; nil when it sent none.
     public static func warning(reported: String?, cli: String = SimToolVersion.base) -> String? {
         guard let cliRelease = release(of: cli) else { return nil }
         guard let reported else {
-            // A CLI from before 1.0 cannot tell a logger that says nothing from its own.
+            // A binary from before 1.0 cannot tell a logger that says nothing from its own.
             guard cliRelease.major >= 1 else { return nil }
-            return "The app links a SimToolNetworkLogger older than \(firstReportingRelease), the CLI is \(cliRelease): "
+            return "The app links a SimToolNetworkLogger older than \(firstReportingRelease), SimTool is \(cliRelease): "
                 + "update the app's SimTool package to \(cliRelease)."
         }
         guard let loggerRelease = release(of: reported), loggerRelease != cliRelease else { return nil }
-        return "The app links SimToolNetworkLogger \(loggerRelease), the CLI is \(cliRelease): "
-            + "pin the app's SimTool package and the CLI to one release."
+        return "The app links SimToolNetworkLogger \(loggerRelease), SimTool is \(cliRelease): "
+            + "pin the app's SimTool package and the installed simtool to one release."
     }
 
     struct Release: Equatable, CustomStringConvertible {

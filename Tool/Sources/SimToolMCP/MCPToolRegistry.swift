@@ -16,13 +16,9 @@ public enum MCPToolRegistry {
             + DiagnosticsTools.all
     }
 
-    /// The tools to serve: those declared here, then `legacy` ones whose
-    /// names no declared tool has — a declared tool shadows its bridged
-    /// version of the same name. `allTools` includes the extended set.
-    public static func definitions(legacy: [MCPToolDefinition] = [], allTools: Bool) -> [MCPToolDefinition] {
-        let declared = Self.declared
-        let names = Set(declared.map(\.name))
-        let combined = declared + legacy.filter { !names.contains($0.name) }
-        return combined.filter { allTools || $0.exposure == .core }
+    /// The tools to serve: every declared one, or only the core set — the
+    /// extended ones wait for `--all-tools`.
+    public static func definitions(allTools: Bool) -> [MCPToolDefinition] {
+        declared.filter { allTools || $0.exposure == .core }
     }
 }

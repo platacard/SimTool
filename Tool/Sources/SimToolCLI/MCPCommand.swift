@@ -7,9 +7,7 @@ import SimToolOperations
 
 /// `simtool mcp`: SimTool as a Model Context Protocol server on stdio, for a
 /// coding agent to start (`.mcp.json`, Codex's `mcp_servers`). Its tools are
-/// declared in `SimToolMCP` and run in this process; the commands that have
-/// no declared tool yet are served through the legacy bridge, which runs them
-/// as the CLI with `--json`.
+/// declared in `SimToolMCP` and run in this process.
 struct MCP: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "mcp",
@@ -48,10 +46,7 @@ struct MCP: AsyncParsableCommand {
         DebugLog.isEnabled = verbose
         let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let waitBudget = max(1, wait)
-        let definitions = MCPToolRegistry.definitions(
-            legacy: MCPLegacyBridge.definitions(tree: try CommandIntrospection.tree(), waitBudget: waitBudget),
-            allTools: allTools || allCommands
-        )
+        let definitions = MCPToolRegistry.definitions(allTools: allTools || allCommands)
         let project = ProjectContext.load(explicitConfig: config, directory: directory)
         // Once, here: code that still defaults to the working directory finds
         // the project; the tools themselves read `ProjectContext`.

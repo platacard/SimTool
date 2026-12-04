@@ -63,10 +63,10 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
         /// Maps the config build block onto the shared build selection so build
         /// validation (workspace XOR project, required scheme, default
         /// configuration, path canonicalization) is reused, not reimplemented.
-        /// `builder` overrides the configured one, as `--builder` does, and the
-        /// other arguments are flags over their keys — what `simtool app build`,
-        /// `app launch` and `app test` build when no `--workspace` or
-        /// `--project` names another project. Extra `settings` merge over the
+        /// `builder` overrides the configured one, as the tools' `builder` argument does, and the
+        /// other arguments are overrides of their keys — what the `app_build`,
+        /// `app_launch` and `app_test` tools build when no `workspace` or
+        /// `project` argument names another project. Extra `settings` merge over the
         /// configured ones key by key. Xcode takes neither a DerivedData path
         /// nor settings, so with `xcode-mcp` the configured ones stay out and
         /// an explicit one is an error.
@@ -95,7 +95,7 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
         }
 
         /// The configured settings when `selection` builds this block's
-        /// workspace or project, else none. Lets `simtool app build` of the
+        /// workspace or project, else none. Lets `app_build` of the
         /// configured app pick them up without repeating them as flags, while
         /// a build of some other project stays untouched.
         public func settings(for selection: SimulatorAppBuildSelection) -> [String: String] {
@@ -231,11 +231,11 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     /// name. They keep app-specific argv — accounts, environment switches, an
     /// app's UI-testing master switch — out of the tests themselves.
     public var profiles: [LaunchProfile]
-    /// Whether `simtool run` enables the SimTool network logger for the launched
+    /// Whether `app_launch` enables the SimTool network logger for the launched
     /// app (`SIMTOOL_NETWORK_LOGGER` + `SIMTOOL_SERVER_URL`). Defaults to true;
     /// inert for apps that do not link SimToolNetworkLogger.
     public var networkLogger: Bool
-    /// Whether `simtool run` enables the SimTool state logger for the launched
+    /// Whether `app_launch` enables the SimTool state logger for the launched
     /// app (`SIMTOOL_STATE_LOGGER` + `SIMTOOL_SERVER_URL`). Defaults to true;
     /// inert for apps that do not link SimToolStateLogger.
     public var stateLogger: Bool
@@ -438,7 +438,7 @@ public enum ProjectConfigTemplate {
         #                                 #   (default 15m; off: never). The server stays up and
         #                                 #   starts it again; a running one picks up a change.
 
-        # deeplinks:                      # optional; open by name with `simtool open <name>`
+        # deeplinks:                      # optional; open by name with `deeplink_open {"name": …}`
         #   - name: Home
         #     url: myapp://home
 

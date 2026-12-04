@@ -292,7 +292,7 @@ public enum PhysicalDeviceInput {
         case "deviceLocked":
             return failure.message.contains("nlock") ? failure.message : failure.message + " Unlock the device and try again."
         case "deviceNotConnected", "deviceOperationFailed", "notPaired", "developerModeDisabled", "developerDiskImageUnavailable", "xcodeUnavailable", "readFailed", "timeout":
-            return failure.message + " `simtool axe doctor --udid \(deviceUDID)` checks pairing, Developer Mode, the connection and the lock."
+            return failure.message + " The `doctor` tool with `device` \(deviceUDID) checks pairing, Developer Mode, the connection and the lock."
         default:
             return failure.message
         }

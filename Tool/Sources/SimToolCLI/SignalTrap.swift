@@ -1,14 +1,11 @@
 import Darwin
 import Dispatch
 import Foundation
-import Noora
 import SimToolCore
 
-/// Single owner of process signal handling. Noora's default Terminal would
-/// trap SIGINT/SIGTERM/SIGQUIT/SIGHUP and call exit(0), so interrupted runs
-/// read as success to CI and shells. Instead, every Noora instance is built
-/// with `signalBehavior: .none` and this trap exits with the shell convention
-/// 128 + signal number, restoring the cursor the spinner may have hidden.
+/// Single owner of process signal handling: a stopped `serve`, reaper or MCP
+/// server exits with the shell convention 128 + signal number, so an
+/// interruption never reads as success to launchd, CI and shells.
 ///
 /// Children that must not outlive SimTool — a build's xcodebuild, in a
 /// process group of its own that Ctrl-C does not reach — are stopped first
@@ -61,21 +58,12 @@ final class SignalTrap: @unchecked Sendable {
             }
             _ = done.wait(timeout: .now() + Self.cleanupDeadline)
         }
-        Self.restoreCursor()
         _exit(128 + signalNumber)
     }
 
-    private static func restoreCursor() {
-        guard isatty(STDOUT_FILENO) == 1 else { return }
-        cursorShowSequence.withUnsafeBufferPointer { buffer in
-            _ = write(STDOUT_FILENO, buffer.baseAddress, buffer.count)
-        }
-    }
-
     private static let installed: Void = {
-        // Force lazy globals now: touching them inside a signal handler would
+        // Force the lazy global now: touching it inside a signal handler would
         // allocate, which is not async-signal-safe.
-        _ = cursorShowSequence.count
         _ = SignalTrap.shared
         ProcessRunner.prepareForSignalHandlers()
 
@@ -121,15 +109,3 @@ final class SignalTrap: @unchecked Sendable {
 private nonisolated(unsafe) var signalPipeRead: Int32 = -1
 private nonisolated(unsafe) var signalPipeWrite: Int32 = -1
 private nonisolated(unsafe) var signalAlreadyHandled: sig_atomic_t = 0
-
-private let cursorShowSequence: [UInt8] = Array("\u{1B}[?25h".utf8)
-
-/// All Noora instances in this CLI must come from here so none of them
-/// installs Noora's own exit(0) signal handlers.
-func makeNoora(isInteractive: Bool? = nil) -> Noora {
-    SignalTrap.shared.installOnce()
-    if let isInteractive {
-        return Noora(terminal: Terminal(isInteractive: isInteractive, signalBehavior: .none))
-    }
-    return Noora(terminal: Terminal(signalBehavior: .none))
-}

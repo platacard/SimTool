@@ -44,15 +44,14 @@ final class MCPToolCatalogTests: XCTestCase {
         XCTAssertNil(status.tool(project: project, waitBudget: 30).inputSchema.objectValue?["properties"]?.objectValue?["waitSeconds"])
     }
 
-    func testADeclaredToolShadowsABridgedOneOfTheSameName() throws {
-        let bridged = MCPToolDefinition(name: "project_status", title: "bridged", summary: "From the bridge.", annotations: .reads, run: { _, _ in .text("bridged") })
-        let other = MCPToolDefinition(name: "legacy_only", title: "legacy", summary: "Only the bridge has it.", annotations: .reads, run: { _, _ in .text("x") })
-        let extended = MCPToolDefinition(name: "legacy_extended", title: "legacy", summary: "Extended.", annotations: .reads, exposure: .extended, run: { _, _ in .text("x") })
-        let definitions = MCPToolRegistry.definitions(legacy: [bridged, other, extended], allTools: false)
-        XCTAssertEqual(definitions.filter { $0.name == "project_status" }.map(\.title), ["The project SimTool serves"])
-        XCTAssertTrue(definitions.contains { $0.name == "legacy_only" })
-        XCTAssertFalse(definitions.contains { $0.name == "legacy_extended" }, "extended tools wait for --all-tools")
-        XCTAssertTrue(MCPToolRegistry.definitions(legacy: [extended], allTools: true).contains { $0.name == "legacy_extended" })
+    func testTheExtendedToolsWaitForAllTools() {
+        let core = MCPToolRegistry.definitions(allTools: false)
+        let everything = MCPToolRegistry.definitions(allTools: true)
+        XCTAssertTrue(core.allSatisfy { $0.exposure == .core })
+        XCTAssertTrue(core.contains { $0.name == "project_status" })
+        XCTAssertFalse(core.contains { $0.exposure == .extended })
+        XCTAssertGreaterThan(everything.count, core.count)
+        XCTAssertEqual(everything.count, MCPToolRegistry.declared.count)
     }
 
     func testTheProjectDecoratesASchema() throws {

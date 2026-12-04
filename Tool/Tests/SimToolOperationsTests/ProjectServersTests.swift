@@ -8,7 +8,7 @@ import SimToolCore
 final class ProjectServersTests: XCTestCase {
     // A server that is up but unlabelled — started before this field existed, or
     // outside any project — is still worth mentioning: "no server running" reads
-    // as a contradiction next to `simtool sessions` listing one.
+    // as a contradiction next to the `sessions` tool listing one.
     func testTheForeignServerNoteSpeaksUpForAnUnlabelledServer() {
         let note = ProjectServers.foreignServerNote(session(id: "stray", project: nil, at: 100))
 
@@ -38,7 +38,7 @@ final class ProjectServersTests: XCTestCase {
         let note = ServerAutostart.keptNote(url: "http://127.0.0.1:3203", sessionId: "E0D12083-7907-400B-84FF-F9C8A5E658B2")
 
         XCTAssertTrue(note.contains("http://127.0.0.1:3203"), note)
-        XCTAssertTrue(note.contains("simtool kill E0D12083"), note)
+        XCTAssertTrue(note.contains("`kill` with `sessionId` E0D12083"), note)
     }
 
     // A server belonging to another checkout drives another simulator and writes

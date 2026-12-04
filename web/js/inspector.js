@@ -319,9 +319,9 @@ function noAppPanel(tab) {
   const node = el("div", { class: "noapp" });
   node.innerHTML = "<h2>No app attached</h2>" +
     "<p>The " + what + " come from your app, so SimTool has to launch it: that attaches the network and state loggers and scopes log capture to it. Accessibility and Tests work without an attached app.</p>";
-  for (const [title, command] of [["From your project (recommended)", "simtool run --web"], ["Or restart this server for an installed app", serveCommand]]) {
+  for (const [title, command] of [["Ask your agent, from your project (recommended)", "app_launch {}"], ["Or restart this server for an installed app", serveCommand]]) {
     const line = el("div", { class: "cmdline" }, el("span", { class: "cmd-title", text: title }), el("code", { text: command, translate: "no" }));
-    line.append(el("button", { class: "btn btn-sm", type: "button", html: icon("copy", "ic-sm") + "Copy", onclick: () => copyText(command, "Command copied") }));
+    line.append(el("button", { class: "btn btn-sm", type: "button", html: icon("copy", "ic-sm") + "Copy", onclick: () => copyText(command, "Copied") }));
     node.append(line);
   }
   return node;

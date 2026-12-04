@@ -132,7 +132,7 @@ enum WebViewerAssets {
             node.append(el("button", { class: "btn btn-sm", type: "button", text: "Show all actions", onclick: () => { activity.who = "all"; store("activity.who", "all"); activityWho.sync(); activityFilter.clear(); } }));
             return node;
           }
-          return el("div", { class: "empty", html: "<b>Nothing has acted on the device yet</b>Taps, scrolls, typing and launches from <code>simtool input</code>, the HTTP API and test runs appear here as they happen — and on the screen, in course ink, where the finger went — and so do the taps, swipes and typing of a person on this screen." });
+          return el("div", { class: "empty", html: "<b>Nothing has acted on the device yet</b>Taps, scrolls, typing and launches from a coding agent's MCP tools, the HTTP API and test runs appear here as they happen — and on the screen, in course ink, where the finger went — and so do the taps, swipes and typing of a person on this screen." });
         }
 
         function activityVisible() {
@@ -141,7 +141,7 @@ enum WebViewerAssets {
             if (entry.id < activity.cleared) return false;
             if (activity.who !== "all" && entry.actor !== activity.who) return false;
             if (!query && !chips.length) return true;
-            const hay = [entry.title, entry.detail, entry.kind, ACTOR_NAMES[entry.actor], entry.via, entry.error].filter(Boolean).join(" ").toLowerCase();
+            const hay = [entry.title, entry.detail, entry.kind, ACTOR_NAMES[entry.actor], activityVia(entry), entry.error].filter(Boolean).join(" ").toLowerCase();
             return matchesFilters(hay, chips, query);
           }), activity.sort);
         }
@@ -168,10 +168,10 @@ enum WebViewerAssets {
         }
 
         function activityMenu(entry) {
-          const command = activityCommand(entry);
+          const command = activityToolCall(entry);
           return [
             { icon: "pick", label: "Show on the screen", disabled: !entry.gesture || app.dataset.mode === "replay", run: () => markActivity(entry, { replay: true }) },
-            { icon: "terminal", label: "Copy as command", disabled: !command, run: () => copyText(command, "Command copied") },
+            { icon: "terminal", label: "Copy as tool call", disabled: !command, run: () => copyText(command, "Tool call copied") },
             { icon: "copy", label: "Copy the action", run: () => copyText(entry.title + (entry.detail ? " — " + entry.detail : ""), "Copied") },
             "-",
             { icon: "filter", label: "Show only " + (ACTOR_NAMES[entry.actor] || entry.actor), run: () => { activity.who = entry.actor; store("activity.who", entry.actor); activityWho.sync(); renderActivity(); } }
@@ -182,7 +182,7 @@ enum WebViewerAssets {
           const entry = activity.selected;
           showDetail(activityView.panel, !!entry);
           if (!entry) return;
-          const command = activityCommand(entry);
+          const command = activityToolCall(entry);
           const ms = entry.endedAt ? Date.parse(entry.endedAt) - Date.parse(entry.at) : NaN;
           const gesture = entry.gesture;
           const point = (p) => Math.round(p.x) + ", " + Math.round(p.y) + " pt";
@@ -205,12 +205,12 @@ enum WebViewerAssets {
               Screen: gesture.screen ? Math.round(gesture.screen.width) + " × " + Math.round(gesture.screen.height) + " pt" : ""
             });
           }
-          if (command) body += '<div class="sec">Repeat it</div><div class="snippet"><pre class="code" translate="no">' + escapeHTML(command) + '</pre><button class="tb-btn" type="button" data-act="copy-command" aria-label="Copy the command" data-tip="Copy the command">' + icon("copy", "ic-sm") + "</button></div>";
+          if (command) body += '<div class="sec">Repeat it</div><div class="snippet"><pre class="code" translate="no">' + escapeHTML(command) + '</pre><button class="tb-btn" type="button" data-act="copy-command" aria-label="Copy the tool call" data-tip="Copy the tool call">' + icon("copy", "ic-sm") + "</button></div>";
           patchPane(activityView.detail, String(entry.id) + "|" + entry.revision,
             '<div class="dhead">' + actorTag(entry) + '<span class="dtitle ui" translate="no">' + escapeHTML(entry.title) + "</span>" +
               '<div class="dactions">' + (gesture ? '<button class="btn btn-sm btn-course" type="button" data-act="show">' + icon("pick", "ic-sm") + "Show on the screen</button>" : "") +
               '<button class="tb-btn" type="button" data-act="close" aria-label="Close the details">' + icon("close") + "</button></div></div>" +
-            '<div class="dmeta"><span>' + escapeHTML(formatClock(entry.at, true)) + "</span>" + (entry.via ? "<span>via " + escapeHTML(entry.via) + "</span>" : "") + "<span>" + activityResult(entry) + "</span></div>" +
+            '<div class="dmeta"><span>' + escapeHTML(formatClock(entry.at, true)) + "</span>" + (entry.via ? "<span>via " + escapeHTML(activityVia(entry)) + "</span>" : "") + "<span>" + activityResult(entry) + "</span></div>" +
             '<div class="dbody">' + body + "</div>");
         }
 
@@ -218,7 +218,7 @@ enum WebViewerAssets {
           const action = event.target.closest("[data-act]");
           if (!action || !activity.selected) return;
           if (action.dataset.act === "show") markActivity(activity.selected, { replay: true });
-          if (action.dataset.act === "copy-command") copyText(activityCommand(activity.selected), "Command copied");
+          if (action.dataset.act === "copy-command") copyText(activityToolCall(activity.selected), "Tool call copied");
           if (action.dataset.act === "close") { activityList.select(null); activityList.focus(); }
         });
 
@@ -1077,7 +1077,7 @@ enum WebViewerAssets {
         // Accessibility: the served AX tree, picking on the screen, and redlines —
         // the picked element's frame with its distances to the screen edges and to the
         // element under the pointer, in points: the same numbers a YAML step or
-        // `simtool input tap --x/--y` uses — and a ruler that measures between any two
+        // the `input_tap` tool's `x`/`y` use — and a ruler that measures between any two
         // points on the screen, its ends snapping to elements' edges and centres.
         // The tab's other view lists the annotations made on the screen (annotate.js).
 
@@ -1347,7 +1347,7 @@ enum WebViewerAssets {
             { icon: "note", label: "Annotate for the agent…", disabled: !axHasFrame(node), run: () => openNoteForNode(node, axView.list.querySelector('.row[data-key="' + CSS.escape(node._key) + '"]') || canvas) },
             "-",
             { icon: "copy", label: "Copy as YAML step", run: () => copyText(axYamlStep(node, axRoots()), "YAML step copied") },
-            { icon: "terminal", label: "Copy CLI command", run: () => copyText(axCliCommand(node, axRoots()), "Command copied") },
+            { icon: "terminal", label: "Copy as tool call", run: () => copyText(axToolCall(node, axRoots()), "Tool call copied") },
             { icon: "copy", label: "Copy JSON", run: () => copyText(JSON.stringify(axCopyPayload(node), null, 2), "Element copied") }
           ];
         }
@@ -1360,7 +1360,7 @@ enum WebViewerAssets {
           const frame = node.frame || {};
           const roots = axRoots();
           const yaml = axYamlStep(node, roots);
-          const cli = axCliCommand(node, roots);
+          const toolCall = axToolCall(node, roots);
           const note = axSelectorNote(node, axSelector(node, roots), roots);
           // The tree refreshes every two seconds; the detail changes only with the element.
           patchPane(axView.detail, node._key,
@@ -1379,7 +1379,7 @@ enum WebViewerAssets {
             }) +
               '<div class="sec">Use in a test</div>' +
               '<div class="snippet"><pre class="code" translate="no">' + escapeHTML(yaml) + '</pre><button class="btn btn-sm" type="button" data-act="yaml">' + icon("copy", "ic-sm") + "YAML step</button></div>" +
-              '<div class="snippet"><pre class="code" translate="no">' + escapeHTML(cli) + '</pre><button class="btn btn-sm" type="button" data-act="cli">' + icon("copy", "ic-sm") + "CLI</button></div>" +
+              '<div class="snippet"><pre class="code" translate="no">' + escapeHTML(toolCall) + '</pre><button class="btn btn-sm" type="button" data-act="tool-call">' + icon("copy", "ic-sm") + "Tool call</button></div>" +
               (note ? '<p class="muted small">' + escapeHTML(note) + "</p>" : "") +
             "</div>");
         }
@@ -1391,7 +1391,7 @@ enum WebViewerAssets {
           if (action.dataset.act === "note") openNoteForNode(node, action);
           if (action.dataset.act === "json") copyText(JSON.stringify(axCopyPayload(node), null, 2), "Element copied");
           if (action.dataset.act === "yaml") copyText(axYamlStep(node, axRoots()), "YAML step copied");
-          if (action.dataset.act === "cli") copyText(axCliCommand(node, axRoots()), "Command copied");
+          if (action.dataset.act === "tool-call") copyText(axToolCall(node, axRoots()), "Tool call copied");
           if (action.dataset.act === "close") { axList.select(null); axList.focus(); }
         });
 
@@ -1689,7 +1689,7 @@ enum WebViewerAssets {
             updateAxMode();
             if (inspector.tab === "ax") renderAx();
           } catch (error) {
-            ax.error = "The tree could not be read: " + error.message + ". Accessibility needs AXe — `simtool doctor` checks it.";
+            ax.error = "The tree could not be read: " + error.message + ". Accessibility needs AXe — the `doctor` tool checks it.";
             if (inspector.tab === "ax") renderAx();
             throw error;
           } finally {
@@ -3547,9 +3547,9 @@ enum WebViewerAssets {
           const node = el("div", { class: "noapp" });
           node.innerHTML = "<h2>No app attached</h2>" +
             "<p>The " + what + " come from your app, so SimTool has to launch it: that attaches the network and state loggers and scopes log capture to it. Accessibility and Tests work without an attached app.</p>";
-          for (const [title, command] of [["From your project (recommended)", "simtool run --web"], ["Or restart this server for an installed app", serveCommand]]) {
+          for (const [title, command] of [["Ask your agent, from your project (recommended)", "app_launch {}"], ["Or restart this server for an installed app", serveCommand]]) {
             const line = el("div", { class: "cmdline" }, el("span", { class: "cmd-title", text: title }), el("code", { text: command, translate: "no" }));
-            line.append(el("button", { class: "btn btn-sm", type: "button", html: icon("copy", "ic-sm") + "Copy", onclick: () => copyText(command, "Command copied") }));
+            line.append(el("button", { class: "btn btn-sm", type: "button", html: icon("copy", "ic-sm") + "Copy", onclick: () => copyText(command, "Copied") }));
             node.append(line);
           }
           return node;
@@ -5561,7 +5561,7 @@ enum WebViewerAssets {
         }
 
         // How many elements of the tree a selector finds, matched as the runner and
-        // `simtool input` match: an id exactly, a label against the label or the title.
+        // the `input_*` tools match: an id exactly, a label against the label or the title.
         function axSelectorCount(roots, selector) {
           let count = 0;
           const walk = (node) => {
@@ -5618,13 +5618,15 @@ enum WebViewerAssets {
           return "- " + verb + ": { " + selector.key + ": " + JSON.stringify(selector.value) + " }";
         }
 
-        function axCliCommand(node, roots) {
+        // The tool call that taps the element, as an agent would make it: its
+        // identifier or label when one finds it alone, else its centre.
+        function axToolCall(node, roots) {
           const selector = axSelector(node, roots);
           if (!selector) {
             const frame = node.frame || {};
-            return "simtool input tap --x " + Math.round(frame.x + frame.width / 2) + " --y " + Math.round(frame.y + frame.height / 2);
+            return 'input_tap ' + JSON.stringify({ x: Math.round(frame.x + frame.width / 2), y: Math.round(frame.y + frame.height / 2) });
           }
-          return "simtool input tap --" + selector.key + " " + shellQuote(selector.value);
+          return "input_tap " + JSON.stringify({ [selector.key]: selector.value });
         }
 
         // Screen reference = the largest-area ROOT frame (the AXApplication, in points).
@@ -5876,7 +5878,7 @@ enum WebViewerAssets {
           return newestId != null && launchId != null && Number(launchId) < Number(newestId);
         }
 
-        // Who acted: an agent (the CLI, a script, the HTTP API), a test run, a
+        // Who acted: an agent (MCP, a script, the HTTP API), a test run, a
         // person — by hand in a viewer, or with its buttons — or SimTool itself
         // (the app launched again when its simulator came back on).
         const ACTOR_NAMES = { agent: "Agent", test: "Test", viewer: "User", simtool: "SimTool" };
@@ -5960,20 +5962,27 @@ enum WebViewerAssets {
           return { from, to, moved };
         }
 
-        // The CLI command that does what an entry did, for touches with a known path.
-        function activityCommand(entry) {
+        // The tool call that does what an entry did, for touches with a known path.
+        function activityToolCall(entry) {
           const gesture = entry && entry.gesture;
           if (!gesture) return "";
           const round = (value) => Math.round(value);
-          const at = "--x " + round(gesture.from.x) + " --y " + round(gesture.from.y);
-          const path = "--start-x " + round(gesture.from.x) + " --start-y " + round(gesture.from.y) + " --end-x " + round(gesture.to.x) + " --end-y " + round(gesture.to.y);
+          const at = { x: round(gesture.from.x), y: round(gesture.from.y) };
+          const path = { startX: round(gesture.from.x), startY: round(gesture.from.y), endX: round(gesture.to.x), endY: round(gesture.to.y) };
           switch (entry.kind) {
-            case "tap": return "simtool input tap " + at;
-            case "long-press": return "simtool input long-press " + at + " --duration " + Math.round(gesture.press * 100) / 100;
-            case "drag": return "simtool input drag " + path;
-            case "swipe": case "scroll": case "fling": return "simtool input swipe " + path + (entry.kind === "fling" ? " --hold 0" : "");
+            case "tap": return "input_tap " + JSON.stringify(at);
+            case "long-press": return "input_long_press " + JSON.stringify({ ...at, duration: Math.round(gesture.press * 100) / 100 });
+            case "drag": return "input_drag " + JSON.stringify(path);
+            case "swipe": case "scroll": case "fling": return "input_swipe " + JSON.stringify(entry.kind === "fling" ? { ...path, hold: 0 } : path);
             default: return "";
           }
+        }
+
+        // How an activity entry's `via` reads: what reported it. "cli" is what a
+        // simtool from before the command line went away still says.
+        const VIA_NAMES = { mcp: "MCP", cli: "the command line", api: "the HTTP API" };
+        function activityVia(entry) {
+          return entry && entry.via ? VIA_NAMES[entry.via] || entry.via : "";
         }
 
         // ---- Session review: the part of a run one step covers ----
@@ -7444,7 +7453,7 @@ enum WebViewerAssets {
           toolbar: [networkFilter.field, networkProtocol, networkProblems, networkMocked, networkConditionChip, el("span", { class: "ptool-spacer" }), networkFilter.help, networkPause, networkClear]
         });
 
-        // The app's logger and the CLI from different releases: said above the list,
+        // The app's logger and SimTool from different releases: said above the list,
         // where whoever wonders why a mock never fired or a call looks odd looks first.
         const networkLoggerNote = el("div", { class: "callout warn", role: "status", hidden: true });
         networkView.panel.insertBefore(networkLoggerNote, networkView.guide);
@@ -7452,7 +7461,7 @@ enum WebViewerAssets {
         function renderNetworkLogger() {
           const warning = network.logger && network.logger.warning;
           networkLoggerNote.hidden = !warning;
-          networkLoggerNote.innerHTML = warning ? icon("warn") + "<div><b>The app's logger and the CLI are different releases</b><br>" + escapeHTML(warning) + "</div>" : "";
+          networkLoggerNote.innerHTML = warning ? icon("warn") + "<div><b>The app's logger and SimTool are different releases</b><br>" + escapeHTML(warning) + "</div>" : "";
         }
 
         function clearNetworkFilters() {
@@ -7554,7 +7563,7 @@ enum WebViewerAssets {
             node.append(el("button", { class: "btn btn-sm", type: "button", text: "Clear filters", onclick: clearNetworkFilters }));
             return node;
           }
-          return el("div", { class: "empty", html: "<b>No requests yet</b>The app's network logger reports each call here as it finishes, and each stream as it goes. Apps launched by <code>simtool run</code>, by a <code>simtool serve --app</code> server or by <code>simtool app launch</code> with its <code>--env</code> have it armed; apps that link <code>SimToolNetworkLogger</code> keep reporting after a relaunch." });
+          return el("div", { class: "empty", html: "<b>No requests yet</b>The app's network logger reports each call here as it finishes, and each stream as it goes. Apps launched by the <code>app_launch</code> tool, by a <code>simtool serve --app</code> server or by the viewer's Launch have it armed; apps that link <code>SimToolNetworkLogger</code> keep reporting after a relaunch." });
         }
 
         // The events the list is about: the live ones not cleared, or the reviewed run's in its window.
@@ -9215,7 +9224,7 @@ enum WebViewerAssets {
           killOrphans.disabled = !canStop || !orphans || procs.pending.has("orphans");
           $("procsOrphanCount").textContent = orphans ? formatCount(orphans) : "";
           $("procsFoot").innerHTML = canStop
-            ? "Every SimTool process running as you on this Mac, from any simtool binary — refreshed every 2 s. CPU as in Activity Monitor: 100% is one core. In a terminal: <code>simtool ps</code>, <code>simtool kill &lt;pid&gt;</code>."
+            ? "Every SimTool process running as you on this Mac, from any simtool binary — refreshed every 2 s. CPU as in Activity Monitor: 100% is one core. A coding agent lists and stops them with the <code>ps</code> and <code>kill</code> tools."
             : "Every SimTool process running on the server's Mac — refreshed every 2 s. CPU as in Activity Monitor: 100% is one core. Over the network the list is read-only: processes are stopped on the Mac itself.";
           renderMachine(data && data.machine);
           if (!data) {
@@ -12115,13 +12124,13 @@ enum WebViewerAssets {
           rowClass: () => "test-grid",
           render: renderDefinitionRow,
           empty: () => el("div", { class: "empty", html: tests.definitions.length ? "<b>No test matches</b>Clear the filter to see all " + formatCount(tests.definitions.length) + "." :
-            "<b>No tests yet</b>Add a YAML test to <code>.simtool/tests/</code> in the project this server runs for — <code>simtool test run --help</code> shows the format. Tests appear here with a Run button." }),
+            "<b>No tests yet</b>Add a YAML test to <code>.simtool/tests/</code> in the project this server runs for — the <code>test_run</code> tool's description and the project's skill show the format. Tests appear here with a Run button." }),
           onSelect: (file) => { tests.selectedFile = file; store("tests.selected", file); renderTestsDetail(); },
           // Enter opens the test's actions; running it takes ⌘↩ or the Run button, so browsing never starts a run.
           onActivate: () => { const action = testsView.detail.querySelector('[data-act="run"], [data-act="stop"]'); if (action) action.focus(); },
           onMenu: (file, test, x, y, row) => openMenu(x, y, [
             { icon: "play", label: "Run", kbd: "⌘↩", disabled: !!test.parseError || runActive(), run: () => runTest(file) },
-            { icon: "copy", label: "Copy the run command", run: () => copyText("simtool test run .simtool/tests/" + file, "Command copied") }
+            { icon: "copy", label: "Copy as tool call", run: () => copyText("test_run " + JSON.stringify({ test: file }), "Tool call copied") }
           ], row)
         });
         testsHeader.attach(testsView.list);
@@ -12236,7 +12245,7 @@ enum WebViewerAssets {
           },
           header: runsHeader.element,
           empty: () => el("div", { class: "empty", html: tests.sessions.length ? "<b>No run matches</b>Clear the filter to see all " + formatCount(tests.sessions.length) + "." :
-            "<b>No runs yet</b>Every <code>simtool test run</code> — from here or from a terminal — records its steps, video and evidence as a session you can replay here." }),
+            "<b>No runs yet</b>Every <code>test_run</code> — from here or from a coding agent — records its steps, video and evidence as a session you can replay here." }),
           onSelect: (id) => { tests.selectedSession = id; renderTestsDetail(); },
           onActivate: (id) => { const session = tests.sessions.find((candidate) => candidate.id === id); if (session) enterReplay(session); },
           onMenu: (id, session, x, y, row) => openMenu(x, y, sessionMenu(session), row)

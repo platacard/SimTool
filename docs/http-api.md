@@ -19,6 +19,8 @@ GET /api/v1/input/stream (WebSocket)
 GET /api/v1/device
 POST /api/v1/device
 POST /api/v1/device/wake
+GET /api/v1/device/slim
+POST /api/v1/device/slim
 GET /api/v1/app?bundleId=<id>
 POST /api/v1/app/reveal
 POST /api/v1/app/install
@@ -69,8 +71,8 @@ GET /api/v1/network/qr.png
 GET /simtool-ca.cer
 ```
 
-The API answers the viewer's own page and clients that are not browsers — the
-CLI, `curl`, the app-side loggers posting from the simulator. A page on any
+The API answers the viewer's own page and clients that are not browsers —
+`simtool mcp`, `curl`, the app-side loggers posting from the simulator. A page on any
 other origin is refused with 403 on every route: it reads no answer (there are
 no CORS headers), cannot tap, mock or delete through a plain form-style POST,
 cannot open the input socket, and cannot frame the viewer — a link elsewhere
@@ -86,7 +88,7 @@ stream the device's screen: `/stream.avcc` answers `409` with `{"error": "…",
 "picture": false}`, and `GET /api/v1/screenshot` takes one picture. It answers
 `501` with `{"error": "… works on a simulator only: <device> is a physical
 device. …"}` to what only a simulator does: `POST /api/v1/input/paste-image`,
-`/api/v1/photos`, `GET`/`POST /api/v1/device`, `GET /api/v1/app`, `POST
+`/api/v1/photos`, `GET`/`POST /api/v1/device`, `GET`/`POST /api/v1/device/slim`, `GET /api/v1/app`, `POST
 /api/v1/app/reveal`, `POST`/`DELETE /api/v1/camera`, `POST
 /api/v1/camera/webcam`, `/logs/capture`, `/tests/start`, `/tests/run`,
 `/recording`, and `POST`/`DELETE /api/v1/network/condition`. `POST
@@ -159,7 +161,7 @@ only a build from there (see below). The door keeps a browser's connection acros
 request body over 512 MB (`413`), one sent without a length (`411`) and a head
 over 64 KB (`431`).
 
-`processes` lists every SimTool process on the Mac, as `simtool ps --json`
+`processes` lists every SimTool process on the Mac, as the `ps` tool
 does, and adds what the Mac spends: `usage` on each process (`memory`, its
 physical footprint in bytes; `cpu`, in cores — 1 is one core busy — since the
 previous request, `null` without one) and `machine` — its `name`, `cores`,
@@ -172,9 +174,12 @@ first request in ten seconds reads twice, 0.25 s apart, and one right after
 another waits until 0.25 s have passed since it. The Mac's `cpu` is measured
 over a second or more once a client polls — the kernel moves its counters in
 batches — and is `null` while they have not moved.
-`processes/<pid>/kill` stops one as `simtool kill <pid>` does — 403 for a
+`processes/<pid>/kill` stops one as the `kill` tool does — 403 for a
 PID that is not SimTool's, and 409 for the server's own PID unless the body is
-`{"confirm": true}`, when it answers first and then stops.
+`{"confirm": true}`, when it answers first and then stops. That is how a server
+is stopped over HTTP — from the Mac itself or through an SSH tunnel, since the
+network door refuses it: `POST /api/v1/processes/<its pid>/kill` with
+`{"confirm": true}`, its pid being in the `processes` list.
 
 `performance` is a physical device's work, a sample a second, read through
 SimTool's AXe (`axe device-metrics`) from the device's Instruments hub — once
@@ -220,7 +225,7 @@ samples and marks (the numbering goes on).
 the files its session lists (`network.jsonl`, `logs.jsonl`, `state.jsonl`,
 failure screenshots…). Step times in a session carry milliseconds.
 
-`activity` is what was done to the device and by whom — `agent` (the CLI, the
+`activity` is what was done to the device and by whom — `agent` (`simtool mcp`'s tools, the
 HTTP API), `test` (a YAML run) or `viewer` (a person at a SimTool page, shown
 as **User**): every input with the path its finger took in screen points, mocks
 armed and removed, test runs and their steps — and what a person does by hand
@@ -230,11 +235,11 @@ entry that grows while the keys keep coming. Each entry carries a `revision` tha
 it changes (a tap opens, learns where it lands, finishes), so `since` the last
 `revision` returns what changed, once per change — the same entries the event
 stream's `activity` topic pushes; `run` is the test run driving
-the device, while one is. `simtool input …`, `app launch` and `open` act on the
-simulator in their own process and report themselves to every live server
+the device, while one is. The `input_*` tools, `app_launch` and `deeplink_open` act on the
+simulator in the process of `simtool mcp` and report themselves to every live server
 streaming that device with `POST /api/v1/activity` — `{"kind", "title",
 "detail", "gesture"}` opens an entry, `{"id", "status"}` finishes it — best
-effort, never failing the command. A request that sends `X-SimTool-Source:
+effort, never failing the call. A request that sends `X-SimTool-Source:
 viewer` is the viewer's own; one from the page of an `--allow-origin` site,
 which cannot send that header, is a person on that site — `viewer`, with the
 site's origin as `via` — never an agent driving the device. An input that
@@ -374,6 +379,13 @@ Coordinates are screen points. Images go as the raw request body instead:
 `POST /api/v1/photos` adds an image or a video to Photos. Both read the type from
 `Content-Type` and an optional percent-encoded `X-SimTool-Filename` header.
 
+`GET /api/v1/device/slim` says which of the simulator's background services are
+turned off, and `POST /api/v1/device/slim` — `{"keep": [...]}`, `{"all": true}`,
+`{"off": true}` or `{"status": true}`, as the `device_slim` tool and `serve
+--slim`/`--slim-keep`/`--slim-all` take them — writes the list the simulator
+holds from its next boot: a running simulator is not rebooted. It answers
+`400` for a physical device. See [SimTool on a shared Mac](remote.md#a-slim-simulator).
+
 `POST /api/v1/device` changes a setting of the device or acts on it, as one
 activity entry, and answers with what the device reports afterwards in
 `stdout`: `{"action": "appearance", "value": "light"|"dark"}`, `content-size`
@@ -418,7 +430,7 @@ server runs on — a CI archive in a bucket never passes through whoever asked:
 of them, one from https to http is refused — and are never logged or answered
 back.
 
-Asked for on the Mac itself — its viewer, the CLI, `curl` on loopback — any
+Asked for on the Mac itself — its viewer, `simtool mcp`, `curl` on loopback — any
 http(s) URL is fetched. Asked for from the network or by an `--allow-origin`
 site's page, it is fetched only with `serve --install-from <prefix>` and only
 from under one of the prefixes (`https://builds.example/simulator/`, repeatable;
@@ -477,7 +489,7 @@ request's own, and its `deeplink` is opened once the app runs. Each launch is
 kept in the project's `.simtool/launch-history/<device>.json` with who made it —
 `agent` without `X-SimTool-Source: viewer`, `viewer` with it, `test` during a
 test session: the profile by name and what the request added, never the
-profile's own values. `simtool app launch` adds its launches there too, as the
+profile's own values. `app_launch` adds its launches there too, as the
 agent's, whether a server runs or not.
 `GET /api/v1/apps` lists the device's apps for the viewer's apps menu — a
 simulator's user apps, a physical device's installed ones — as `apps`, launched
@@ -488,7 +500,7 @@ through SimTool most recently first, then those that run, then by name: each
 else's — the viewer's, a test run's); with `servedApp` and the project's
 `profiles`.
 `POST /api/v1/app/launched` (`{"bundleId", "arguments", "environment", "pid"}`)
-tells the server about a launch made outside it — `simtool app launch` and
+tells the server about a launch made outside it — `app_launch` and
 test runs send it — so that, if the simulator goes off and on again, the server
 launches the app the same way (see *A server with its simulator off* in
 [usage](usage.md)).

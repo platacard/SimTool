@@ -6,23 +6,32 @@ extension AgentSkill {
     static let simtoolTestMarkdown = #"""
         ---
         name: simtool-test
-        description: Write a declarative YAML UI test for an iOS app and drive the red→green loop with it — encode a reported bug or an unbuilt feature as a test that asserts the *expected* behaviour, run it with `simtool test run` (whose exit code is the verdict: 0 satisfied, 1 unsatisfied, 2 inconclusive, 3 infra), change the product, and re-run the same file as the regression guard. Covers the test file format (launch profiles, state reset, in-test backend mocks, criteria), finding element ids, reading the evidence a run leaves behind, and handing a test to another developer or agent. Use when asked to reproduce a bug on the simulator, prove a bug exists before fixing it, write a repro test, write a test for acceptance criteria before the feature exists, verify a fix, or share a test — "напиши тест на баг", "напиши тест для экрана", "воспроизведи баг тестом", "докажи что баг есть", "тест на ожидаемое поведение фичи", "сделай по TDD", "проверь что починилось", "передай тест другому разработчику".
+        description: Write a declarative YAML UI test for an iOS app and drive the red→green loop with it — encode a reported bug or an unbuilt feature as a test that asserts the *expected* behaviour, run it with the simtool `test_run` tool (whose `verdict` is the answer: satisfied, unsatisfied, inconclusive, infra), change the product, and re-run the same file as the regression guard. Covers the test file format (launch profiles, state reset, in-test backend mocks, criteria), finding element ids, reading the evidence a run leaves behind, and handing a test to another developer or agent. Use when asked to reproduce a bug on the simulator, prove a bug exists before fixing it, write a repro test, write a test for acceptance criteria before the feature exists, verify a fix, or share a test — "напиши тест на баг", "напиши тест для экрана", "воспроизведи баг тестом", "докажи что баг есть", "тест на ожидаемое поведение фичи", "сделай по TDD", "проверь что починилось", "передай тест другому разработчику".
         argument-hint: [a bug report, acceptance criteria, or a path to an existing test]
-        allowed-tools: [Bash, Read, Write, Edit, AskUserQuestion]
+        allowed-tools: [mcp__simtool, Bash, Read, Write, Edit, AskUserQuestion]
         ---
 
         # Verifying tests for an iOS app (via simtool)
 
         A verifying test is one YAML file that stages a scenario on an iOS simulator and
-        asserts a claim about it — what *should* happen. `simtool test run <file>` drives
+        asserts a claim about it — what *should* happen. The `test_run` tool drives
         the app through the accessibility tree, decides whether the claim holds, and
-        exits with the verdict: `0` satisfied, `1` unsatisfied, `2` inconclusive, `3`
-        infra. Every run is recorded as a session under `.simtool/test-sessions/<id>/`
+        answers with the verdict: `satisfied`, `unsatisfied`, `inconclusive` or `infra`.
+        Every run is recorded as a session under `.simtool/test-sessions/<id>/`
         with a screen recording, a `report.md` written for a person, and the logs and
         network traffic that explain what happened. The same file also runs from the
         browser viewer's Tests tab.
 
-        Everything here runs through the **`simtool`** CLI (on `PATH`, from Homebrew):
+        Everything here runs through the **`simtool` MCP server**: its tools are in your
+        tool list (`test_run`, `test_list`, `ax_tree`, `input_tap`, … — as
+        `mcp__simtool__…`; this document names them bare). If they are not there, the
+        project has not connected the server: tell the user to add it to `.mcp.json` at
+        the project's root (for Codex, `[mcp_servers.simtool]` in `~/.codex/config.toml`)
+        and restart the agent. `simtool` comes from Homebrew:
+
+        ```json
+        { "mcpServers": { "simtool": { "command": "simtool", "args": ["mcp"] } } }
+        ```
 
         ```bash
         brew tap platacard/simtool
@@ -30,9 +39,11 @@ extension AgentSkill {
         brew install simtool           # already installed → brew upgrade simtool
         ```
 
-        Building the app, launching it, driving it by hand, mocking a response from the
-        command line and reading logs belong to the sibling **`simtool` skill**. This
-        document is about tests.
+        Building the app, launching it, driving it by hand, mocking a response and
+        reading logs belong to the sibling **`simtool` skill**. This document is about
+        tests. `project_status` is the first call: it says what the project has — the
+        simulator, the app, the launch profiles, the tests already in
+        `.simtool/tests`.
 
         ## The rule that governs both loops
 
@@ -54,7 +65,7 @@ extension AgentSkill {
            account or environment reproduces nothing, and reads as "the bug is not
            there".
         2. **Drive the app by hand first.** Launch it (see the `simtool` skill), walk the
-           path the reporter walked with `simtool input`, and collect the element ids as
+           path the reporter walked with `input_tap` and the other `input_*` tools, and collect the element ids as
            you go (see [Finding the ids](#finding-the-ids)). Two things come out of this:
            the ids the test needs, and your own confirmation that the defect is visible.
         3. **Write the test.** `kind: bug`, and one `criterion:` on the assertion that
@@ -62,15 +73,15 @@ extension AgentSkill {
            scenario.
         4. **Run it.**
 
-           ```bash
-           simtool test run .simtool/tests/badge-not-cleared.yml
            ```
-        5. **Expect `unsatisfied` (exit 1).** That is the reproduction; report it as one.
-           `satisfied` (exit 0) here is not good news — it means one of three things, and
+           test_run {"test": ".simtool/tests/badge-not-cleared.yml"}
+           ```
+        5. **Expect `unsatisfied`.** That is the reproduction; report it as one.
+           `satisfied` here is not good news — it means one of three things, and
            you have to work out which before telling anyone the bug is not real: the
            report is wrong, your scenario is not staged the way the report describes, or
            the build installed on the simulator is not the one the report is about.
-           `inconclusive` (2) and `infra` (3) mean the test is broken, not the product —
+           `inconclusive` and `infra` mean the test is broken, not the product —
            see [Verdicts](#verdicts).
         6. **Fix the product.** A different job, which your test now defines.
         7. **Re-run the same file, unchanged.** `satisfied` is the fix.
@@ -132,30 +143,29 @@ extension AgentSkill {
 
         Three things, and no more:
 
-        - **A booted simulator.** `xcrun simctl boot <udid>`, or open Simulator.app;
-          `simtool devices --json` lists them. (If `simulator:` in `.simtool/config.yml`
+        - **A booted simulator.** `xcrun simctl boot <udid>`, or open Simulator.app;  the `devices` tool lists them. (If `simulator:` in `.simtool/config.yml`
           names one, a server started for the run boots that one. With nothing named,
           simtool drives whichever simulator is booted, and refuses to guess when
           several are.)
         - **The build you intend to judge.** When `.simtool/config.yml` says how to build
           the app (`build:`), the run rebuilds and reinstalls it first — only when the
           sources changed, since the checksum cache decides — and does so *before* the
-          recorder starts, so no video is minutes of an Xcode build. `--no-build` skips
+          recorder starts, so no video is minutes of an Xcode build. `noBuild` skips
           that and judges whatever is installed. A verdict is only meaningful next to the
           build that produced it, which is why a repro re-run against different code and
           pronounced fixed is the classic mistake.
-        - **`.simtool/config.yml`** — `simtool init` scaffolds one. It supplies the
+        - **`.simtool/config.yml`** — `project_init` scaffolds one. It supplies the
           simulator, the default bundle id, the launch profiles a test may name, and the
           server address the app posts its network and state events to (which is what
           makes mocks and network evidence work at all).
 
-        **No `serve` step is needed.** With no server running, `simtool test run` starts
+        **No `server_start` is needed.** With no server running, `test_run` starts
         one on a free port and **leaves it running** — that server is what serves the
         viewer, and the run it just recorded is what you open the viewer to read. Its
         simulator not forever: once nothing uses it for the idle timeout (15 min by
         default), the server shuts the simulator down and stays up, and the next run
-        boots it again through that same server. The run
-        prints its address and how to stop it (`simtool kill <id>`); `--stop-server` stops
+        boots it again through that same server. The answer
+        names its address (`server_stop` stops it); `stopServer` stops
         it automatically instead, which is what a CI job wants. A server already running
         *for this project* is reused and left alone either way. One belonging to another
         checkout is not reused — the run says so and starts its own, because driving
@@ -168,10 +178,10 @@ extension AgentSkill {
         ## The file
 
         Tests live in `.simtool/tests/*.yml` — create that directory if it is not there
-        yet. `simtool test run` accepts any path, but the viewer's Tests tab only lists
-        what it finds in that one. `simtool test run --help` is the source of truth for
-        flags and for the current key list; flags move between versions, so confirm them
-        there rather than trusting this document.
+        yet. `test_run` accepts any path, but the viewer's Tests tab only lists
+        what it finds in that one. The `test_run` tool's description is the source of
+        truth for the parameters and for the current key list; they move between
+        versions, so confirm them there rather than trusting this document.
 
         ```yaml
         name: settings flow            # optional; the session title
@@ -308,26 +318,25 @@ extension AgentSkill {
         ```yaml
         variables: { ACCOUNT: "+34600000000" }
         launch: { profile: staging-account1 }   # its arguments refer to ${ACCOUNT}
-        setup:
-          # the app's own arguments go after `--`; without the terminator `app launch`
-          # rejects them as unknown options and the command exits non-zero
-          - simtool app launch --workspace MyApp.xcworkspace --scheme MyApp -- -AutoLogin "$ACCOUNT"
+        setup:  # `setup:` is shell, and SimTool has no command line to launch with — `simctl`
+          # does; the app's own arguments follow the bundle id
+          - xcrun simctl launch {udid} com.example.myapp.debug -AutoLogin "$ACCOUNT"
         ```
 
         **A real credential stays in the shell.** Refer to it as `${VAR}` and define it
         nowhere in the file; whoever runs the test exports it. A reference nothing
-        defines at all — not `variables:`, not `--var`, not the environment — fails the
+        defines at all — not `variables:`, not `var`, not the environment — fails the
         run *before* the simulator is touched and names what to export. So an undefined
         variable is a stated requirement, not a test that quietly logs in as nobody.
 
-        Resolution order: `--var NAME=value` → the test's `variables:` → the process
+        Resolution order: `var` (`NAME=value`) → the test's `variables:` → the process
         environment. The file beating the environment is deliberate: a stale `export` in
         someone's shell must not silently redirect the test to another account. Values
         in `variables:` also reach `setup:` commands as shell environment.
 
         **`reset:` replaces hand-written state-clearing shell** and travels with the
         test. `permissions:` pre-answers the system alerts that would otherwise block
-        the drive: `simtool input` cannot reach a system alert, and while one is up the
+        the drive: the `input_*` tools cannot reach a system alert, and while one is up the
         accessibility tree is unreadable — which reads exactly like a broken app.
         `notifications`, `camera`, `faceid`, `speech`, `user-tracking` and `pasteboard`
         are pre-answered too; `notifications` resprings the simulator (SpringBoard reads
@@ -337,7 +346,7 @@ extension AgentSkill {
         **`setup:` is the escape hatch for what `reset:` cannot express.** Non-zero
         exits are recorded in the session and never fail the test, because these commands
         mostly delete state that may not exist yet. The cost of that is on you: a command
-        that fails for a reason you did not intend — a mistyped flag, a missing `--` —
+        that fails for a reason you did not intend — a mistyped flag, a wrong bundle id —
         stages nothing, and the run carries on against state nobody set up. Read the
         `Setup n/n (ok)` lines in the run's timeline before trusting a verdict that used
         `setup:`. An absolute path or a personal account in there is what stops a test
@@ -349,18 +358,17 @@ extension AgentSkill {
         verdict — and their logs are still captured; only the footage begins later.
 
         **A `setup:` command knows where this run's server is.** `{server}` is
-        substituted with it, and the commands run with `SIMTOOL_SERVER` (the address for
-        `--server`) and `SIMTOOL_SERVER_URL` (the address the app posts to) exported. That
+        substituted with it, and the commands run with `SIMTOOL_SERVER` (the server's
+        address) and `SIMTOOL_SERVER_URL` (the address the app posts to) exported. That
         is what lets a scenario needing **two launches** travel: the run may start its own
         server on a port it picked, so a port written into the file would be a guess.
 
         ```yaml
-        setup:
-          # launch 1 stages the state the run's own launch then changes
+        setup:  # launch 1 stages the state the run's own launch then changes; SIMCTL_CHILD_*
+          # is what simctl exports to the app
           - >-
-            simtool app launch --device {udid} --workspace MyApp.xcworkspace --scheme MyApp
-            --env SIMTOOL_SERVER_URL={server} --env SIMTOOL_NETWORK_LOGGER=1
-            -- -AutoLogin "${ACCOUNT}"
+            SIMCTL_CHILD_SIMTOOL_SERVER_URL={server} SIMCTL_CHILD_SIMTOOL_NETWORK_LOGGER=1
+            xcrun simctl launch {udid} com.example.myapp.debug -AutoLogin "${ACCOUNT}"
         ```
 
         Prefer to need neither: `mocks:` are installed **after** `setup:` and before the
@@ -371,11 +379,11 @@ extension AgentSkill {
 
         While driving the app by hand:
 
-        ```bash
-        simtool ax find "Continue"           # tree lines containing the text: path, role, label
-        simtool ax tree --flat --labeled     # every node that carries an id, label, value or title
-        simtool input tap --id settingsButton
-        simtool input type "hello"
+        ```
+        ax_find {"needle": "Continue"}       # tree nodes containing the text: role, label, frame
+        ax_tree {}                           # every node that carries an id, label, value or title
+        input_tap {"id": "settingsButton"}
+        input_type {"text": "hello"}
         ```
 
         Prefer `id` — it survives translation and copy changes. Then `label`. Use `text`
@@ -389,19 +397,19 @@ extension AgentSkill {
         declared in `mocks:` are installed before launch, the run waits until the app
         confirms it holds them (so the first call of the run cannot still reach the real
         backend), and the scenario then reproduces on someone else's machine. Rules
-        typed into `simtool mock set` live outside the test and reproduce nowhere.
+        set with `mock_set` live outside the test and reproduce nowhere.
 
-        Use `simtool mock set` while exploring — to find out which answer produces the
+        Use `mock_set` while exploring — to find out which answer produces the
         state you want — then move what worked into the file.
 
         - **`strict: true` on the rule that matters.** A rule that never fired makes the
           run `infra` instead of a quiet pass against the real backend. Without it, a
           wrong method path is indistinguishable from a working mock.
         - **Find the method path** by triggering the call once and reading
-          `simtool network events --protocol grpc`.
+          `network_events {"protocol": "grpc"}`.
         - **The bundled interceptor answers unary gRPC.** Whether plain HTTP or a
           streaming RPC gets intercepted depends on the consuming app's own
-          interceptor, not this repository — check `simtool network events` to see
+          interceptor, not this repository — check `network_events` to see
           what it actually saw.
         - **A `body:` that does not decode** into the method's typed response is
           ignored, and the real backend answers — a malformed mock never breaks the app,
@@ -411,22 +419,24 @@ extension AgentSkill {
         - **Rules from earlier are cleared** before the test installs its own, so a
           leftover manual rule cannot answer a call this test never accounted for. They
           are *not* cleared at the end: with the server the run started for itself they
-          die with it, but against a `simtool serve` you started, the test's rules stay
-          until the next test with `mocks:` clears them or you run `simtool mock clear`.
+          die with it, but against a server you started (`server_start`, `simtool serve`), the test's rules stay
+          until the next test with `mocks:` clears them or you call `mock_clear`.
         - The app must be linked against the SimTool network logger, and the run arms it
           itself from `.simtool/config.yml`. If the app never picks up its rules, the run
           says so and reports `infra`.
 
         ## Verdicts
 
-        The exit code is the answer, so an agent can branch without parsing output:
+        The answer's `verdict` field is the verdict, so an agent can branch without
+        parsing the rest. A verdict other than `satisfied` is an answer, not a failed
+        call:
 
-        | Verdict | Exit | `kind: bug` | `kind: feature` |
-        |---|---|---|---|
-        | `satisfied` | 0 | not reproduced / fixed | feature confirmed |
-        | `unsatisfied` | 1 | **bug reproduced** | feature not confirmed |
-        | `inconclusive` | 2 | the run never reached a criterion | same |
-        | `infra` | 3 | the run cannot be trusted | same |
+        | `verdict` | `kind: bug` | `kind: feature` |
+        |---|---|---|
+        | `satisfied` | not reproduced / fixed | feature confirmed |
+        | `unsatisfied` | **bug reproduced** | feature not confirmed |
+        | `inconclusive` | the run never reached a criterion | same |
+        | `infra` | the run cannot be trusted | same |
 
         - **`inconclusive` and `infra` mean fix the test, not the product.** A step
           without a `criterion:` only stages the scenario, so when a staging step fails
@@ -436,18 +446,19 @@ extension AgentSkill {
           that never intercepted a call, an app that never picked up its mock rules, a
           `reset:` that failed. It is never reported as a pass — that is the direction
           that would tell a fixing agent the bug is gone.
-        - **A run that never started uses the same scale, never `1`.** A test that cannot
-          run as written — unreadable file, parse error, unknown profile, a `${VAR}`
-          nothing defines — exits `2`, and an environment with nowhere to run it exits
-          `3`. So exit `1` always means a criterion did not hold, and a broken test is
-          never reported as a reproduced bug.
-        - **`--repeat N` for an intermittent claim.** The report says how many runs held
+        - **A run that never started uses the same scale, never `unsatisfied`.** A test
+          that cannot run as written — unreadable file, parse error, unknown profile, a
+          `${VAR}` nothing defines — is `inconclusive`, and an environment with nowhere
+          to run it is `infra` (the reason in `infraReason`). So `unsatisfied` always
+          means a criterion did not hold, and a broken test is never reported as a
+          reproduced bug.
+        - **`repeat: N` for an intermittent claim.** The report says how many runs held
           it, and flags a split as intermittent. A defect that passes once looks fixed,
           which is the whole reason the flag exists.
-        - **`--json`** prints the machine-readable report: verdict, per-criterion status
+        - **The answer** is the machine-readable report: verdict, per-criterion status
           with the step that decided it, failures, mock outcomes, session ids and the
           evidence files.
-        - A test with no `kind:` makes no claim and keeps plain pass (0) / fail (1).
+        - A test with no `kind:` makes no claim and gets a plain pass / fail.
 
         ## What the run leaves behind
 
@@ -464,23 +475,23 @@ extension AgentSkill {
         | `mocks.json` | each declared rule and how many calls it answered, including `hits: 0` |
         | `failure-step-<n>.png`, `failure-step-<n>-ax.txt` | the screen and the visible elements at the step that failed |
 
-        `report.md` is written for **every** recorded run, whatever `--evidence` says:
+        `report.md` is written for **every** recorded run, whatever `evidence` says:
         the flag is a statement about captures, not about the one artifact meant for a
-        person. `--evidence none` leaves only the steps and the video, `full` adds a
-        `step-<n>.png` after every step, and `--no-session` skips the recording entirely
+        person. `evidence: "none"` leaves only the steps and the video, `full` adds a
+        `step-<n>.png` after every step, and `noSession` skips the recording entirely
         — the verdict and nothing else, so no report and no video.
 
         Each step entry in `session.json` carries its start and end timestamps and the
         log-cursor range covering it, which is how the logs, requests and state changes
         belonging to **one** step get sliced out of those files instead of read whole.
 
-        `simtool test list` prints the recorded sessions with their verdicts. Unlike
-        `run` it does not start a server: it needs one running **for this project**, or
-        `--server <url>`. A server belonging to another checkout is not read — its
+        `test_list` answers the recorded sessions with their verdicts. Unlike
+        `test_run` it does not start a server: it needs one running **for this project**, or
+        `server`. A server belonging to another checkout is not read — its
         sessions are that project's history, and reading them here would answer "did my
         test pass?" with somebody else's run.
 
-        The viewer (`simtool serve --web`) has a **Tests** tab with two views: *Tests*
+        The viewer (`server_start` answers its URL; a person runs `simtool serve --web`) has a **Tests** tab with two views: *Tests*
         lists the YAML tests with Run buttons, live progress and each test's last
         outcome in words, *History* lists the recorded sessions. A recording plays in the
         screen's place with its steps marked on the scrubber, the timeline synced to the
@@ -496,9 +507,9 @@ extension AgentSkill {
         they help — the report says what was claimed, what happened and what the receiver
         has to supply; the video is what makes a UI bug obvious without a re-run.
 
-        The receiver needs `simtool`, a booted simulator, **their own build** of the app,
+        The receiver needs `simtool` with its MCP server connected, a booted simulator, **their own build** of the app,
         and any `${VAR}` the test does not define itself (the report names them). They
-        can run it as a different account with `--var NAME=value` without editing the
+        can run it as a different account with `var` (`NAME=value`) without editing the
         file. Their run against their build is the run that matters to them — a verdict
         recorded on your machine says nothing about their code.
 
@@ -519,7 +530,7 @@ extension AgentSkill {
         | `wait: 5` to let a screen settle | `waitFor:` the element that means it settled; every step already polls |
         | a `criterion:` on a `tap:` or a `type:` | put it on the assertion that checks the claim — the parser rejects it anywhere else, and a staging failure is `inconclusive` on purpose |
         | asserting the state the bug produces | assert the behaviour that *should* hold, so the same file becomes the regression guard |
-        | `simtool mock set` before running the test | declare the rules in `mocks:`, with `strict: true` on the one that matters |
+        | `mock_set` before running the test | declare the rules in `mocks:`, with `strict: true` on the one that matters |
         | no `kind:`, so the run is a bare pass/fail | `kind: bug` or `kind: feature` plus one `criterion:`; that is what turns a run into a verdict |
         | an absolute path or your own account in `setup:` | `{udid}` / `{app}` substitutions, `reset:` where it can express the same thing, and the account in `variables:` or `${VAR}` |
         | a `satisfied` repro reported as "not a bug" | check the three causes first: wrong scenario, wrong account/environment, or a build that is not the one reported |
