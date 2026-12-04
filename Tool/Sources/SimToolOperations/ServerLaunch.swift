@@ -157,7 +157,8 @@ public func detachedServerArguments(
     asleep: Bool = false,
     allowedOrigins: [String] = [],
     installSources: [String] = [],
-    stream: StreamFlags = StreamFlags()
+    stream: StreamFlags = StreamFlags(),
+    slim: SlimFlags = SlimFlags()
 ) -> [String] {
     var args = ["serve", "--port", "\(parameters.port)", "--host", parameters.host, "--session-id", sessionId, "--detached-child"]
     if parameters.network { args.append("--network") }
@@ -173,7 +174,44 @@ public func detachedServerArguments(
     for origin in allowedOrigins { args += ["--allow-origin", origin] }
     for prefix in installSources { args += ["--install-from", prefix] }
     args += stream.arguments
+    args += slim.arguments
     return args
+}
+
+/// `serve`'s slimming options as given: whether to turn the simulator's
+/// background services off before it boots (`--slim`), keeping more on
+/// (`--slim-keep`, which implies `--slim`) or the whole catalog off
+/// (`--slim-all`, which implies it too). A detached child gets exactly the
+/// flags its parent was given.
+public struct SlimFlags: Equatable, Sendable {
+    public var slim: Bool
+    public var keep: [String]
+    public var all: Bool
+
+    public init(slim: Bool = false, keep: [String] = [], all: Bool = false) {
+        self.slim = slim
+        self.keep = keep
+        self.all = all
+    }
+
+    /// Whether any of the three was given.
+    public var isRequested: Bool { slim || all || !keep.isEmpty }
+
+    /// What to ask slimming for, or nil when the options were not given.
+    public func request() throws -> SimulatorSlimRequest? {
+        guard isRequested else { return nil }
+        // Fails here, before anything boots, on a service or category that does not exist.
+        _ = try SimulatorSlimming.labelsToTurnOff(all: all, keep: keep)
+        return SimulatorSlimRequest(keep: keep, all: all)
+    }
+
+    public var arguments: [String] {
+        var args: [String] = []
+        if slim { args.append("--slim") }
+        for value in keep { args += ["--slim-keep", value] }
+        if all { args.append("--slim-all") }
+        return args
+    }
 }
 
 /// `serve`'s stream flags as given — the ones left out take the defaults —
@@ -243,6 +281,7 @@ public func launchDetachedServer(
     allowedOrigins: [String] = [],
     installSources: [String] = [],
     stream: StreamFlags = StreamFlags(),
+    slim: SlimFlags = SlimFlags(),
     executable: URL = SelfExecutable.url
 ) async throws -> SessionInfo {
     let id = UUID().uuidString
@@ -263,7 +302,8 @@ public func launchDetachedServer(
         asleep: asleep,
         allowedOrigins: allowedOrigins,
         installSources: installSources,
-        stream: stream
+        stream: stream,
+        slim: slim
     )
     let log = try FileHandle(forWritingTo: logPath.creatingFileIfNeeded())
     process.standardOutput = log

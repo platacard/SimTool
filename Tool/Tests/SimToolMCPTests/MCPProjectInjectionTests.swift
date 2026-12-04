@@ -55,7 +55,7 @@ final class MCPProjectInjectionTests: XCTestCase {
     }
 
     func testLogsFollowReadsTheProjectsAppUnlessToldOtherwise() throws {
-        let tool = try XCTUnwrap(LogTools.all.first)
+        let tool = try XCTUnwrap(LogTools.all.first { $0.name == "logs_follow" })
         func request(_ given: [String: JSONValue]) throws -> LogTools.FollowRequest {
             LogTools.FollowRequest(arguments: try MCPArguments(given, for: tool), project: project())
         }

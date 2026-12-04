@@ -4,7 +4,7 @@ import SimToolOperations
 
 /// The server tools: the project's own SimTool server.
 enum ServerTools {
-    static let all: [MCPToolDefinition] = [serverStart, serverStop]
+    static let all: [MCPToolDefinition] = [serverStart, serverStop, devices, sessions]
 
     static let serverStart = MCPToolDefinition(
         name: "server_start",
@@ -35,6 +35,27 @@ enum ServerTools {
         run: { _, context in
             let id = try await ServerOperations.stop(context: context.operation)
             return .payload(["killed": id])
+        }
+    )
+
+    static let devices = MCPToolDefinition(
+        name: "devices",
+        title: "Simulators and devices",
+        summary: "Simulators, and the physical iPhones and iPads AXe can drive.",
+        details: "Simulators come from simctl. Physical devices — paired in Xcode, by cable or over the network, with Developer Mode on — come from AXe 2; a tool's `device` takes either, by UDID or name.",
+        annotations: .reads,
+        run: { _, context in
+            .payload(try await ServerOperations.devices(context: context.operation))
+        }
+    )
+
+    static let sessions = MCPToolDefinition(
+        name: "sessions",
+        title: "Running SimTool servers",
+        summary: "Every running SimTool server — this project's and others' — with its URL, device and process.",
+        annotations: .reads,
+        run: { _, _ in
+            .payload(try ServerOperations.sessions())
         }
     )
 }

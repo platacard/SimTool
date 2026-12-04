@@ -5,7 +5,37 @@ import SimToolOperations
 
 /// The log tools: what the app and the system wrote.
 enum LogTools {
-    static let all: [MCPToolDefinition] = [logsFollow]
+    static let all: [MCPToolDefinition] = [logsTail, logsFollow]
+
+    static let logsTail = MCPToolDefinition(
+        name: "logs_tail",
+        title: "Recent logs",
+        summary: "A bounded snapshot of the simulator's log: collects for `seconds`, answers with the last `lines`. With `stdout` the app's stdout/print comes too, stamped with its source — the app is terminated and relaunched to attach its console. For logs that go on, logs_follow.",
+        annotations: MCPToolAnnotations(readOnly: false, destructive: false, idempotent: false, openWorld: false),
+        parameters: [
+            .device,
+            .app(default: .projectBundleId, emptyMeansAll: true, help: "Bundle id or subsystem prefix to keep."),
+            .integer("lines", "Maximum number of lines to answer with.", default: 200),
+            .number("seconds", "Seconds to collect from the log stream.", default: 2),
+            .flag("stdout", "Also capture the app's stdout/print output, which relaunches the app to attach its console. Needs `app`."),
+        ],
+        run: { arguments, context in
+            let request = try tailRequest(arguments, project: context.project)
+            return .payload(try await LogOperations.tail(request, context: context.operation))
+        }
+    )
+
+    /// A call read into what it asks for: `app` is the project's unless the
+    /// call names one, and "" is every process.
+    static func tailRequest(_ arguments: MCPArguments, project: ProjectContext) throws -> LogTailRequest {
+        try LogTailRequest(
+            device: arguments.string("device"),
+            app: arguments.string("app") ?? project.config?.bundleId,
+            lines: try arguments.int("lines") ?? 200,
+            seconds: arguments.double("seconds") ?? 2,
+            captureStdout: arguments.bool("stdout") ?? false
+        )
+    }
 
     static let logsFollow = MCPToolDefinition(
         name: "logs_follow",

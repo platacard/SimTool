@@ -374,69 +374,7 @@ final class MCPLegacyBridgeTests: XCTestCase {
         XCTAssertTrue(try schema(of: ["app", "launch"], project: served).description.contains("arms the app's SimTool network and state loggers"))
     }
 
-    func testTapAndWaitWaitsForWhatTheTapBrought() async throws {
-        let screen = try FakeScreen()
-        defer { screen.remove() }
-        let provider = SimToolMCPServer(
-            definitions: MCPToolRegistry.definitions(legacy: MCPLegacyBridge.definitions(tree: Self.tree, waitBudget: 5), allTools: false),
-            explicitConfig: nil,
-            directory: screen.directory,
-            waitBudget: 5,
-            executable: screen.executable
-        )
-        let title = #"{"label":"Save","type":"StaticText","frame":[10,10,50,20]}"#
-        let button = #"{"label":"Save","type":"Button","frame":[10,500,80,44]}"#
-
-        // "Save" is on the screen the tap leaves; the wait is for the one it brings.
-        try screen.show("[\(title)]", afterTap: "[\(title),\(button)]")
-        let brought = await provider.call("tap_and_wait", arguments: ["label": .string("Next"), "waitText": .string("Save"), "timeout": .number(3)], context: MCPCallContext())
-        XCTAssertFalse(brought.isError, "\(brought.content)")
-        XCTAssertEqual(brought.structured?["node"]?.objectValue?["type"]?.stringValue, "Button")
-
-        // A tap that changes nothing does not pass for one that did.
-        try screen.show("[\(title)]", afterTap: nil)
-        let unchanged = await provider.call("tap_and_wait", arguments: ["label": .string("Next"), "waitText": .string("Save"), "timeout": .number(1)], context: MCPCallContext())
-        XCTAssertTrue(unchanged.isError)
-        XCTAssertTrue(unchanged.structured?["message"]?.stringValue?.contains("before the tap") == true, "\(unchanged.content)")
-
-        // A formatted number's no-break spaces read as typed ones.
-        try screen.show("[]", afterTap: #"[{"label":"+1 415 555 0100","type":"StaticText","frame":[40,360,142,20]}]"#)
-        let number = await provider.call("tap_and_wait", arguments: ["label": .string("Next"), "waitLabel": .string("+1 415 555 0100"), "timeout": .number(3)], context: MCPCallContext())
-        XCTAssertFalse(number.isError, "\(number.content)")
-    }
-
     // MARK: - Fixtures
-
-    /// A stand-in for the simtool binary: `ax tree` prints the screen, `input
-    /// tap` moves it on to what the tap shows.
-    private struct FakeScreen {
-        let directory: URL
-        var executable: URL { directory.appendingPathComponent("simtool") }
-
-        init() throws {
-            directory = FileManager.default.temporaryDirectory.appendingPathComponent("MCPFakeScreen-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let script = """
-            #!/bin/sh
-            here=$(cd "$(dirname "$0")" && pwd)
-            case "$1" in
-              ax) cat "$here/screen.json" ;;
-              input) if [ -f "$here/next.json" ]; then cp "$here/next.json" "$here/screen.json"; fi; printf '{"ok":true}' ;;
-            esac
-            """
-            try script.write(to: executable, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-        }
-
-        func show(_ nodes: String, afterTap next: String?) throws {
-            try #"{"nodes":\#(nodes)}"#.write(to: directory.appendingPathComponent("screen.json"), atomically: true, encoding: .utf8)
-            let nextFile = directory.appendingPathComponent("next.json")
-            try? FileManager.default.removeItem(at: nextFile)
-            if let next { try #"{"nodes":\#(next)}"#.write(to: nextFile, atomically: true, encoding: .utf8) }
-        }
-
-        func remove() { try? FileManager.default.removeItem(at: directory) }
-    }
 
     private static func served(_ project: ProjectContext, root: URL) -> ProjectContext {
         var served = project

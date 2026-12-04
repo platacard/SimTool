@@ -54,6 +54,27 @@ public enum ServerOperations {
         return server.sessionId
     }
 
+    /// Simulators, and the physical iPhones and iPads AXe can drive. A failed
+    /// physical listing is a note, not a failure: the simulators still answer.
+    public static func devices(context: OperationContext) async throws -> DeviceListPayload {
+        let simulators = try await SimulatorDeviceClient.listDevices()
+        var physical: [SimulatorDevice] = []
+        do {
+            physical = try await PhysicalDevices.listDevices()
+        } catch {
+            context.note("Physical devices are not listed: \(error.localizedDescription)")
+        }
+        return DeviceListPayload(
+            devices: simulators + physical,
+            selected: simulators.first(where: { $0.state == "Booted" })?.udid
+        )
+    }
+
+    /// Every running SimTool server.
+    public static func sessions() throws -> SessionListPayload {
+        SessionListPayload(sessions: try SessionStore.shared.list())
+    }
+
     private static func foreignServer(project: ProjectContext) -> SessionInfo? {
         let sessions = (try? SessionStore.shared.list()) ?? []
         return ProjectServers.foreignRunningSession(from: sessions, projectRoot: project.config?.projectRoot)

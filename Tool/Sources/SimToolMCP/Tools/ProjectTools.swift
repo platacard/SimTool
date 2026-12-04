@@ -4,7 +4,7 @@ import SimToolOperations
 
 /// The project tools: what SimTool knows of the project it serves.
 enum ProjectTools {
-    static let all: [MCPToolDefinition] = [projectStatus]
+    static let all: [MCPToolDefinition] = [projectStatus, projectInit]
 
     static let projectStatus = MCPToolDefinition(
         name: "project_status",
@@ -16,6 +16,46 @@ enum ProjectTools {
             return .payload(JSONValue.object(status(project: context.project, simulator: simulator, jobs: context.jobs())))
         }
     )
+
+    static let projectInit = MCPToolDefinition(
+        name: "project_init",
+        title: "Set SimTool up in this project",
+        summary: "Scaffold a starter .simtool/config.yml in the project's directory, detecting the workspace and scheme where possible, and optionally install the SimTool agent skills. It never asks: what a person would be asked is a parameter.",
+        details: "The config's `# TODO` fields — the app's bundle id above all — are for the project to fill in; the answer's notes say which. An existing config is not overwritten without `force`; with `skill` set it is left alone and only the skills are installed. `skill: global` writes under the home directory, outside the project, so it is only ever what the call asked for.",
+        annotations: MCPToolAnnotations(readOnly: false, destructive: true, idempotent: false, openWorld: false),
+        parameters: [
+            .flag("force", "Overwrite an existing .simtool/config.yml (and a modified installed skill)."),
+            .choice(
+                "skill",
+                "Install the agent skills: `local` (this project), `global` (all projects, under the home directory), or `none`.",
+                ["local", "global", "none"],
+                default: "none"
+            ),
+            .choice(
+                "skillAgent",
+                "Whose skills layout to write: `claude` (.claude/skills), `codex` (.codex/skills), or `both`. Only used when skills are installed.",
+                SkillAgentChoice.allCases.map(\.rawValue),
+                default: SkillAgentChoice.claude.rawValue
+            ),
+        ],
+        run: { arguments, context in
+            let result = try ProjectOperations.initialize(try initRequest(arguments), context: context.operation)
+            return .payload(result)
+        }
+    )
+
+    /// A call read into what it asks for; `skill` is `none` unless the call said otherwise.
+    static func initRequest(_ arguments: MCPArguments) throws -> ProjectInitRequest {
+        let skill = arguments.string("skill") ?? "none"
+        let agent = arguments.string("skillAgent") ?? "claude"
+        guard let scope = AgentSkillInstaller.Scope(rawValue: skill) else {
+            throw SimToolError("`skill` is one of: local, global, none — not \"\(skill)\".")
+        }
+        guard let agents = SkillAgentChoice(rawValue: agent) else {
+            throw SimToolError("`skillAgent` is one of: claude, codex, both — not \"\(agent)\".")
+        }
+        return ProjectInitRequest(force: arguments.bool("force") ?? false, skill: scope, skillAgent: agents)
+    }
 
     /// The project's simulator as it is now; nil when there is no config or
     /// no such simulator.

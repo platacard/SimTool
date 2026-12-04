@@ -226,6 +226,8 @@ public final class StreamServer: @unchecked Sendable {
     /// Every SimTool process on the Mac, and stopping one: the viewer's
     /// process list.
     private let processes: SimToolProcessControl
+    /// Slimming the served simulator: the `/api/v1/device/slim` route.
+    private let slimming: SimulatorSlimmingControl
     /// What the processes, the simulators and the Mac cost: the figures the
     /// process list carries.
     private let resources: ResourceMonitor
@@ -283,8 +285,11 @@ public final class StreamServer: @unchecked Sendable {
     ///   - processes: how the process list finds and stops SimTool's
     ///     processes; a CLI passes one that stops a session as `simtool kill` does.
     ///   - resources: how the process list measures the Mac's memory and CPU.
-    public init(config: StreamServerConfig, processes: SimToolProcessControl = SimToolProcessControl(), resources: ResourceMonitor = ResourceMonitor()) {
+    ///   - slimming: how `/api/v1/device/slim` reads and changes what the
+    ///     served simulator runs; a test passes one that touches no simulator.
+    public init(config: StreamServerConfig, processes: SimToolProcessControl = SimToolProcessControl(), resources: ResourceMonitor = ResourceMonitor(), slimming: SimulatorSlimmingControl = .live) {
         self.config = config
+        self.slimming = slimming
         self.proxyToken = config.device.isPhysical && config.network != nil ? DoorTunnelPolicy.token() : nil
         self.resources = resources
         let stream = config.streamSettings
@@ -1279,6 +1284,18 @@ public final class StreamServer: @unchecked Sendable {
             }
         }
         server.POST["/api/v1/device"] = { request in self.handleDeviceControl(request) }
+        // The background services the simulator runs, turned off: what is off
+        // now, and the list to hold from the simulator's next boot. Open to the
+        // network like the device's other routes — it writes one file for this
+        // simulator, and a running simulator is never rebooted from here.
+        server.GET["/api/v1/device/slim"] = { _ in self.handleSlim(SimulatorSlimRequest(status: true)) }
+        server.POST["/api/v1/device/slim"] = { request in
+            do {
+                return self.handleSlim(try self.decodeJSON(SimulatorSlimRequest.self, from: request))
+            } catch {
+                return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
+            }
+        }
         // Starts the simulator SimTool shut down, and answers once it is on —
         // a person's Start on the viewer is use, as a touch is.
         server.POST["/api/v1/device/wake"] = { _ in
@@ -2600,6 +2617,29 @@ public final class StreamServer: @unchecked Sendable {
             if DeviceActivityWording.reportsResult(of: control) { activity.update(id: entry.id) { $0.detail = [words.detail, result].compactMap { $0 }.joined(separator: " · ") } }
             activity.finish(id: entry.id)
             return try jsonEncodedResponse(CommandResultPayload(ok: true, stdout: result, stderr: ""))
+        } catch {
+            activity.finish(id: entry.id, error: error.localizedDescription)
+            return errorResponse(error, statusCode: 400, reason: "Bad Request")
+        }
+    }
+
+    /// Reads or changes what the served simulator runs. A change is one
+    /// activity; it never reboots the simulator.
+    private func handleSlim(_ asked: SimulatorSlimRequest) -> HttpResponse {
+        if config.device.isPhysical {
+            return errorResponse(SimToolError("\(config.device.name) is a physical device: SimTool slims simulators."), statusCode: 400, reason: "Bad Request")
+        }
+        let device = config.device, slimming = slimming
+        guard !asked.status else {
+            do { return try jsonEncodedResponse(try waitForAsync { try await slimming.run(asked, device) }) }
+            catch { return errorResponse(error, statusCode: 400, reason: "Bad Request") }
+        }
+        let entry = activity.begin(actor: .agent, via: "api", kind: "slim", title: "Slim " + device.name)
+        do {
+            let payload = try waitForAsync { try await slimming.run(asked, device) }
+            activity.update(id: entry.id) { $0.detail = "\(payload.servicesOff) services off" + (payload.fromNextBoot == true ? ", from the next boot" : "") }
+            activity.finish(id: entry.id)
+            return try jsonEncodedResponse(payload)
         } catch {
             activity.finish(id: entry.id, error: error.localizedDescription)
             return errorResponse(error, statusCode: 400, reason: "Bad Request")

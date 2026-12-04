@@ -1,11 +1,10 @@
 import Foundation
-import ImageIO
 import SimToolCore
 import SimToolOperations
 
 /// The screen tools: reading what the simulator shows.
 enum ScreenTools {
-    static let all: [MCPToolDefinition] = [screenshot]
+    static let all: [MCPToolDefinition] = [screenshot, axTree, axFind, axWait]
 
     static let screenshot = MCPToolDefinition(
         name: "screenshot",
@@ -18,26 +17,92 @@ enum ScreenTools {
             .string("display", "One screen of a device with several (an iPhone Duo): simctl's name for it, as primary-1."),
         ],
         run: { arguments, context in
-            let maxDimension = max(64, try arguments.int("maxDimension") ?? 1000)
-            // A physical device's screen is not shown (see docs/physical-devices.md).
-            let device = try await resolveDeviceToDrive(arguments.string("device"), context: context.operation)
-            let original = try await SimulatorScreenshotClient.png(deviceUDID: device.udid, display: arguments.string("display"))
-            let png = try SimulatorScreenshotClient.downscaled(pngData: original, maxDimension: maxDimension)
-            return .image(png, mimeType: "image/png", caption: caption(device: device.name, original: original, png: png))
+            let shot = try await ScreenshotOperations.capture(
+                device: arguments.string("device"),
+                display: arguments.string("display"),
+                maxDimension: try arguments.int("maxDimension"),
+                context: context.operation
+            )
+            return .image(shot.png, mimeType: "image/png", caption: shot.caption)
         }
     )
 
-    /// What the image is, and how far it was scaled down.
-    static func caption(device: String, original: Data, png: Data) -> String {
-        let scaled = png.count == original.count ? "" : ", scaled down from \(size(of: original))"
-        return "\(device): \(size(of: png)) px\(scaled)."
+    static let axTree = MCPToolDefinition(
+        name: "ax_tree",
+        title: "Accessibility tree",
+        summary: "The simulator's accessibility tree, with every frame in screen points — where input_tap taps.",
+        details: "On an iPhone Duo an app in a compatibility window, and SpringBoard on the open panel, report frames in their own space in AXe's own output; this tool gives them on the screen.",
+        annotations: .reads,
+        parameters: [
+            .device,
+            .flag("flat", "Answer a flat node list instead of the nested tree.", default: true),
+            .flag("labeled", "With `flat`, keep only nodes that carry an identifier, label, value, or title.", default: true),
+        ],
+        run: { arguments, context in
+            let request = TreeRequest(arguments: arguments)
+            let payload = try await AccessibilityOperations.tree(device: request.device, flat: request.flat, labeled: request.labeled, context: context.operation)
+            return .payload(payload)
+        }
+    )
+
+    /// An `ax_tree` call, read.
+    struct TreeRequest: Equatable {
+        var device: String?
+        var flat: Bool
+        var labeled: Bool
+
+        init(arguments: MCPArguments) {
+            device = arguments.string("device")
+            flat = arguments.bool("flat") ?? true
+            labeled = arguments.bool("labeled") ?? true
+        }
     }
 
-    static func size(of data: Data) -> String {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return "?" }
-        return "\(width)×\(height)"
+    static let axFind = MCPToolDefinition(
+        name: "ax_find",
+        title: "Find in the accessibility tree",
+        summary: "Find the accessibility nodes whose text contains `needle`, with their paths and frames.",
+        annotations: .reads,
+        parameters: [
+            .string("needle", "Text to look for, case-insensitive.", required: true),
+            .device,
+        ],
+        run: { arguments, context in
+            let payload = try await AccessibilityOperations.find(device: arguments.string("device"), needle: try arguments.requiredString("needle"), context: context.operation)
+            return .payload(payload)
+        }
+    )
+
+    static let elementParameters: [MCPParameter] = [
+        .string("id", "Accessibility identifier."),
+        .string("label", "Accessibility label."),
+        .string("text", "Text in a label, value or title, case-insensitive."),
+    ]
+
+    static let axWait = MCPToolDefinition(
+        name: "ax_wait",
+        title: "Wait for an element",
+        summary: "Waits until an element is on screen — or, with `gone`, until it is not — by reading the accessibility tree again and again. Name it by `id`, `label` or `text`. Answers with the element and its frame in screen points, or fails with what is on screen.",
+        annotations: .reads,
+        parameters: elementParameters + [
+            .flag("gone", "Wait for the element to disappear instead."),
+            .number("timeout", "Seconds to wait (default 10, at most 45)."),
+            .device,
+        ],
+        run: { arguments, context in
+            let request = try waitRequest(arguments)
+            let result = try await AccessibilityOperations.wait(request, budget: context.waitBudget, context: context.operation)
+            return .payload(result.payload, isError: result.isError)
+        }
+    )
+
+    /// An `ax_wait` call, read and checked.
+    static func waitRequest(_ arguments: MCPArguments) throws -> WaitRequest {
+        try WaitRequest(
+            device: arguments.string("device"),
+            target: ElementTarget(id: arguments.string("id"), label: arguments.string("label"), text: arguments.string("text")),
+            gone: arguments.bool("gone") ?? false,
+            timeout: arguments.double("timeout")
+        )
     }
 }

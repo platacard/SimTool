@@ -2462,9 +2462,30 @@ struct Serve: AsyncParsableCommand {
     @Option(name: .customLong("stream-max-size"), help: "The longest side of the streamed picture in pixels, 240–4096 (1280 by default); a smaller screen is sent as it is.")
     var streamMaxSize: Int?
 
+    @Flag(name: .long, help: "Turn off the background services an app under test does not need — widgets, Siri, Spotlight, iCloud, photo analysis… — before the simulator boots: about 4 GB of memory down to under 1. Push notifications, universal links, StoreKit testing, the photo picker, Contacts and Calendar stay on. A simulator that is already on is not rebooted: it is slim from its next boot. iOS 18.5 and later.")
+    var slim = false
+
+    @Option(name: .customLong("slim-keep"), help: "With --slim, a category or a service to leave on as well (widgets, siri, search, icloud, store, pim, web, family, health, photos, apps, messaging, connectivity, telemetry, mdm, other). Repeat, or comma-separate. Implies --slim.")
+    var slimKeep: [String] = []
+
+    @Flag(name: .customLong("slim-all"), help: "Turn off the whole catalog, push, universal links, StoreKit, the photo picker, Contacts and Calendar included. Implies --slim.")
+    var slimAll = false
+
     @OptionGroup var common: CommonJSON
 
     var streamFlags: StreamFlags { StreamFlags(fps: streamFPS, bitrate: streamBitrate, maxSize: streamMaxSize) }
+    var slimFlags: SlimFlags { SlimFlags(slim: slim, keep: slimKeep, all: slimAll) }
+
+    /// Slims the simulator before the server boots or adopts it. A simulator
+    /// that is on and differs is not rebooted — the server owns its stream —
+    /// and the note says it is slim from its next boot.
+    func applySlim(to device: SimulatorDevice) async throws {
+        guard let request = try slimFlags.request() else { return }
+        let payload = try await SimulatorSlimming.apply(request, device: device, reboot: false) { note in
+            FileHandle.standardError.write(Data((note + "\n").utf8))
+        }
+        FileHandle.standardError.write(Data("\(payload.name): \(payload.servicesOff) background services off\(payload.verified == nil ? ", from its next boot" : "").\n".utf8))
+    }
 
     func run() async throws {
         DebugLog.isEnabled = verbose
@@ -2482,6 +2503,8 @@ struct Serve: AsyncParsableCommand {
             return prefix
         }
         let streamSettings = try streamFlags.settings()
+        // A service that is not in the catalog fails here, before a simulator boots.
+        _ = try slimFlags.request()
         // Read before anything starts, so a bad value fails here. A config
         // that does not parse does not fail an explicit invocation.
         let idleTimeoutValue = try SimulatorHold.idleTimeout(flag: idleTimeout, config: try? ProjectConfigLoader.loadIfPresent(explicitPath: config))
@@ -2497,6 +2520,7 @@ struct Serve: AsyncParsableCommand {
             // A physical iPhone or iPad: driven through AXe, its screen not shown, never
             // booted or shut down by SimTool — `--asleep` and `--idle-timeout`
             // have nothing to do for it.
+            if slimFlags.isRequested { throw SimToolError("--slim, --slim-keep and --slim-all slim a simulator; \(physical.name) is a physical device.") }
             try await AxeClient.requireSupported(for: "Serving a physical iPhone or iPad")
             // A person's own device: asked for on the Mac's screen, every time.
             try await PhysicalDeviceConsent.requireForServer(physical)
@@ -2506,13 +2530,16 @@ struct Serve: AsyncParsableCommand {
             booted = physical
         } else if asleep, case let resolved = try await SimulatorDeviceClient.resolve(parameters.device), resolved.state == "Shutdown" {
             // Off it stays, until it is used.
+            try await applySlim(to: resolved)
             booted = resolved
             startAsleep = true
         } else if common.json || detachedChild {
             let resolved = try await SimulatorDeviceClient.resolve(parameters.device)
+            try await applySlim(to: resolved)
             booted = try await SimulatorHold.boot(resolved, idleTimeout: idleTimeoutValue)
         } else {
             let resolved = try await resolveSimulatorWithProgress(parameters.device)
+            try await applySlim(to: resolved)
             booted = try await bootSimulatorWithProgress(resolved, idleTimeout: idleTimeoutValue)
         }
         // Re-read rather than thread through ServeParameters: the viewer needs
@@ -2596,7 +2623,8 @@ struct Serve: AsyncParsableCommand {
             asleep: asleep,
             allowedOrigins: allowOrigin,
             installSources: installFrom,
-            stream: streamFlags
+            stream: streamFlags,
+            slim: slimFlags
         )
         try reportDetachedSession(session, json: common.json)
     }
