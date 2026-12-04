@@ -47,6 +47,7 @@ struct SimTool: AsyncParsableCommand {
             AppCommand.self,
             TestCommand.self,
             Run.self,
+            MCP.self,
             Init.self,
             Checksum.self,
             Open.self,

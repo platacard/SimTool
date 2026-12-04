@@ -97,6 +97,7 @@ chat?.received(.text(json), channel: "chat:1")      // and any other protocol, c
   processes and simulators SimTool holds
 - [Automation from the CLI](docs/automation.md) — input, accessibility, logs,
   network, settings, a slim simulator
+- [An MCP server for coding agents](docs/mcp.md) — `simtool mcp` in Claude Code and Codex
 - [A physical iPhone or iPad](docs/physical-devices.md) — what AXe 2 drives on a
   real device, what stays a simulator's
 - [Tests and sessions](docs/tests.md) — YAML tests, verdicts, evidence, sharing
