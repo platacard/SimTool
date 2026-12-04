@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SimToolCLI
+@testable import SimToolOperations
 @testable import SimToolCore
 
 final class SimulatorHoldTests: XCTestCase {
@@ -44,7 +44,6 @@ final class SimulatorHoldTests: XCTestCase {
             idleTimeout: "2m"
         )
         XCTAssertEqual(Array(args.suffix(2)), ["--idle-timeout", "2m"])
-        XCTAssertEqual(try Serve.parse(args.dropFirst().map { $0 }).idleTimeout, "2m", "the child parses it")
         XCTAssertFalse(detachedServerArguments(
             parameters: ServeParameters(device: nil, host: "127.0.0.1", port: 3200),
             sessionId: "abc", app: nil, verbose: false, reclaimPort: true, config: nil
@@ -67,20 +66,5 @@ final class SimulatorHoldTests: XCTestCase {
         older.startedAt = Date(timeIntervalSince1970: 0)
         XCTAssertFalse(isBootOf("AAAA", knownTo: [older], in: snapshot), "booted again after that session")
         XCTAssertFalse(isBootOf("BBBB", knownTo: [session], in: snapshot), "not booted")
-    }
-
-    func testReapParses() throws {
-        let reap = try Reap.parse(["--all", "--dry-run", "--json"])
-        XCTAssertTrue(reap.all)
-        XCTAssertTrue(reap.dryRun)
-        XCTAssertFalse(try Reap.parse([]).watch)
-        XCTAssertEqual(try Run.parse(["--idle-timeout", "off"]).idleTimeout, "off")
-    }
-
-    func testNamesTheCommandAsItWasTypedWithoutItsOptions() {
-        XCTAssertEqual(typedCommand(["/opt/bin/simtool", "input", "tap", "--x", "10", "--device", "My iPhone"]), "simtool input tap")
-        XCTAssertEqual(typedCommand(["simtool", "ax", "tree"]), "simtool ax tree")
-        XCTAssertEqual(typedCommand(["simtool", "install", "--device", "My iPhone", "App.app"]), "simtool install")
-        XCTAssertEqual(typedCommand(["simtool"]), "simtool")
     }
 }

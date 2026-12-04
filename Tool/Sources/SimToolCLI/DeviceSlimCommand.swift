@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import SimToolCore
+import SimToolOperations
 
 /// The simulator itself, beyond its settings: what runs in it.
 struct DeviceCommand: AsyncParsableCommand {

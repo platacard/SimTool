@@ -2,11 +2,14 @@ import Foundation
 import XCTest
 @testable import SimToolCLI
 import SimToolCore
+import SimToolMCP
 import SimToolNetworkLogger
+import SimToolOperations
 
-/// `simtool mcp` turns the command tree into tools and a call into the argv
-/// a person would type — these pin both against the real tree.
-final class MCPToolsTests: XCTestCase {
+/// The legacy bridge turns the command tree into tools and a call into the
+/// argv a person would type — these pin both against the real tree, until the
+/// declared tools replace them.
+final class MCPLegacyBridgeTests: XCTestCase {
     private static let tree = try! CommandIntrospection.tree()
 
     // MARK: - Schemas
@@ -45,8 +48,8 @@ final class MCPToolsTests: XCTestCase {
 
         let test = try schema(of: ["test", "run"], project: project)
         XCTAssertEqual(test.properties["evidence"]?.objectValue?["enum"], .array(["none", "failure", "full"].map { .string($0) }))
-        XCTAssertNotNil(test.properties[MCPCommandTool.waitParameter], "a run that may take minutes offers waitSeconds")
-        XCTAssertNil(try schema(of: ["input", "tap"], project: project).properties[MCPCommandTool.waitParameter])
+        XCTAssertNotNil(test.properties[MCPToolDefinition.waitParameter], "a run that may take minutes offers waitSeconds")
+        XCTAssertNil(try schema(of: ["input", "tap"], project: project).properties[MCPToolDefinition.waitParameter])
 
         let launch = try schema(of: ["app", "launch"], project: project)
         XCTAssertEqual(launch.type("launchArguments"), "array", "what follows -- is a list")
@@ -226,51 +229,55 @@ final class MCPToolsTests: XCTestCase {
 
     // MARK: - Answers
 
-    func testAnAnswerIsTheCommandsJSON() {
-        let ok = MCPCommandTool.result(of: Self.finishedJob(stdout: #"{"tapped":true}"#, stderr: ["Tapping"], status: 0), verdicts: false)
+    func testAnAnswerIsTheCommandsJSON() throws {
+        let ok = try Self.answer(stdout: #"{"tapped":true}"#, stderr: ["Tapping"], status: 0, verdicts: false)
         XCTAssertFalse(ok.isError)
         XCTAssertEqual(ok.structured?["tapped"], .bool(true))
         XCTAssertTrue(ok.content.contains(.text("Tapping")), "stderr goes along as notes")
 
-        let list = MCPCommandTool.result(of: Self.finishedJob(stdout: #"[1,2]"#, status: 0), verdicts: false)
+        let list = try Self.answer(stdout: #"[1,2]"#, status: 0, verdicts: false)
         XCTAssertEqual(list.structured?["result"], .array([.number(1), .number(2)]), "structured content is an object")
 
         // A test that failed its criteria answered the question; that is not a failed call.
-        let unsatisfied = MCPCommandTool.result(of: Self.finishedJob(stdout: #"{"verdict":"unsatisfied"}"#, status: 1), verdicts: true)
+        let unsatisfied = try Self.answer(stdout: #"{"verdict":"unsatisfied"}"#, status: 1, verdicts: true)
         XCTAssertFalse(unsatisfied.isError)
         XCTAssertEqual(unsatisfied.structured?["verdict"], .string("unsatisfied"))
 
-        let failed = MCPCommandTool.result(of: Self.finishedJob(stdout: #"{"error":"x"}"#, status: 1), verdicts: false)
+        let failed = try Self.answer(stdout: #"{"error":"x"}"#, status: 1, verdicts: false)
         XCTAssertTrue(failed.isError)
 
-        let usage = MCPCommandTool.result(of: Self.finishedJob(stdout: "", stderr: ["Error: Missing expected argument '--start-x'"], status: 64), verdicts: false)
-        XCTAssertTrue(usage.isError)
-        guard case .text(let text) = usage.content.first else { return XCTFail("text") }
-        XCTAssertTrue(text.contains("--start-x"), text)
-        XCTAssertTrue(text.contains("status 64"), text)
+        XCTAssertThrowsError(try Self.answer(stdout: "", stderr: ["Error: Missing expected argument '--start-x'"], status: 64, verdicts: false)) { error in
+            let text = (error as? SimToolError)?.message ?? ""
+            XCTAssertTrue(text.contains("--start-x"), text)
+            XCTAssertTrue(text.contains("status 64"), text)
+        }
     }
 
-    func testAJobRunsTheCommandAndCanBeStopped() async throws {
-        let runner = MCPJobRunner(executable: URL(fileURLWithPath: "/bin/sh"))
-        let quick = try runner.start(tool: "t", arguments: ["-c", "echo working >&2; printf '{\"a\":1}'"], directory: nil)
+    func testACommandRunsAsAProcessAndCanBeStopped() async throws {
         let lines = Lines()
-        let finished = await runner.wait(for: quick, upTo: 5) { lines.append($0) }
-        XCTAssertTrue(finished)
-        XCTAssertEqual(quick.exitStatus, 0)
+        let quick = try await LegacyCommand.run(
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "echo working >&2; printf '{\"a\":1}'"],
+            directory: nil
+        ) { lines.append($0) }
+        XCTAssertEqual(quick.status, 0)
         XCTAssertEqual(String(decoding: quick.stdout, as: UTF8.self), #"{"a":1}"#)
         XCTAssertEqual(quick.stderrLines, ["working"])
+        XCTAssertEqual(lines.all, ["working"], "stderr is how it is going")
 
-        let slow = try runner.start(tool: "t", arguments: ["-c", "sleep 30"], directory: nil)
-        let early = await runner.wait(for: slow, upTo: 0.3) { _ in }
-        XCTAssertFalse(early, "past its wait a call answers with the job")
-        XCTAssertEqual(runner.job(slow.id)?.id, slow.id)
-        runner.terminateAll()
-        let stopped = await runner.wait(for: slow, upTo: 5) { _ in }
-        XCTAssertTrue(stopped)
-        XCTAssertNotEqual(slow.exitStatus, 0)
-
-        let unlisted = try runner.start(tool: "t", arguments: ["-c", "true"], directory: nil, listed: false)
-        XCTAssertNil(runner.job(unlisted.id), "a step of a tool made here is not a job to wait for")
+        // Cancelling the task stops the process.
+        let task = Task {
+            try await LegacyCommand.run(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "sleep 30"], directory: nil) { _ in }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let started = Date()
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("a cancelled run does not answer")
+        } catch is CancellationError {
+            XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        }
     }
 
     // MARK: - What agents stumbled on
@@ -370,7 +377,13 @@ final class MCPToolsTests: XCTestCase {
     func testTapAndWaitWaitsForWhatTheTapBrought() async throws {
         let screen = try FakeScreen()
         defer { screen.remove() }
-        let provider = SimToolMCPProvider(tree: Self.tree, allCommands: false, executable: screen.executable, explicitConfig: nil, directory: screen.directory, waitBudget: 5)
+        let provider = SimToolMCPServer(
+            definitions: MCPToolRegistry.definitions(legacy: MCPLegacyBridge.definitions(tree: Self.tree, waitBudget: 5), allTools: false),
+            explicitConfig: nil,
+            directory: screen.directory,
+            waitBudget: 5,
+            executable: screen.executable
+        )
         let title = #"{"label":"Save","type":"StaticText","frame":[10,10,50,20]}"#
         let button = #"{"label":"Save","type":"Button","frame":[10,500,80,44]}"#
 
@@ -425,7 +438,7 @@ final class MCPToolsTests: XCTestCase {
         func remove() { try? FileManager.default.removeItem(at: directory) }
     }
 
-    private static func served(_ project: MCPProject, root: URL) -> MCPProject {
+    private static func served(_ project: ProjectContext, root: URL) -> ProjectContext {
         var served = project
         served.server = SessionInfo(
             sessionId: "s1",
@@ -461,34 +474,30 @@ final class MCPToolsTests: XCTestCase {
         return MCPCommandTool(spec: spec, command: command)
     }
 
-    private func schema(of path: [String], project: MCPProject) throws -> Schema {
-        let tool = try tool(path).tool(project: project, waitBudget: 45)
+    private func schema(of path: [String], project: ProjectContext) throws -> Schema {
+        let tool = try tool(path).definition(exposure: .core).tool(project: project, waitBudget: 45)
         return Schema(object: try XCTUnwrap(tool.inputSchema.objectValue), description: tool.description)
     }
 
-    private static func noProject() -> MCPProject {
-        MCPProject(config: nil, configError: nil, explicitConfigPath: nil, directory: FileManager.default.temporaryDirectory, server: nil, tests: [])
+    private static func noProject() -> ProjectContext {
+        ProjectContext(config: nil, configError: nil, explicitConfigPath: nil, directory: FileManager.default.temporaryDirectory, server: nil, tests: [])
     }
 
-    private static func project(yaml: String) throws -> (MCPProject, URL) {
+    private static func project(yaml: String) throws -> (ProjectContext, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("MCPToolsTests-\(UUID().uuidString)")
         let simtool = root.appendingPathComponent(".simtool")
         try FileManager.default.createDirectory(at: simtool, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("App.xcworkspace"), withIntermediateDirectories: true)
         try yaml.write(to: simtool.appendingPathComponent("config.yml"), atomically: true, encoding: .utf8)
         let config = try ProjectConfigLoader.load(startDirectory: root)
-        let project = MCPProject(config: config, configError: nil, explicitConfigPath: nil, directory: URL(fileURLWithPath: config.projectRoot), server: nil, tests: [])
+        let project = ProjectContext(config: config, configError: nil, explicitConfigPath: nil, directory: URL(fileURLWithPath: config.projectRoot), server: nil, tests: [])
         return (project, root)
     }
 
-    private static func finishedJob(stdout: String, stderr: [String] = [], status: Int32) -> MCPJob {
-        let job = MCPJob(id: "job-1", tool: "t", arguments: ["input", "tap", "--json"], process: Process())
-        job.appendOutput(Data(stdout.utf8))
-        job.appendOutput(Data())
-        job.appendError(Data(stderr.map { $0 + "\n" }.joined().utf8))
-        job.appendError(Data())
-        job.exited(status)
-        return job
+    /// What a finished command's output answers with.
+    private static func answer(stdout: String, stderr: [String] = [], status: Int32, verdicts: Bool) throws -> MCPCallResult {
+        let finished = LegacyCommandOutput(arguments: ["input", "tap", "--json"], stdout: Data(stdout.utf8), stderrLines: stderr, status: status)
+        return try MCPCommandTool.output(of: finished, verdicts: verdicts).callResult()
     }
 }
 
@@ -496,4 +505,5 @@ private final class Lines: @unchecked Sendable {
     private let lock = NSLock()
     private var lines: [String] = []
     func append(_ line: String) { lock.withLock { lines.append(line) } }
+    var all: [String] { lock.withLock { lines } }
 }

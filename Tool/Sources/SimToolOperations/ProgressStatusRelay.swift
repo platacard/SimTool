@@ -1,10 +1,10 @@
 import Foundation
 
-/// Forwards live progress statuses into a Noora progressStep `updateMessage`
-/// callback, prefixed with the stage message. Drops duplicate statuses and
-/// rate-limits distinct ones so fast xcodebuild output does not thrash the
-/// terminal renderer.
-final class ProgressStatusRelay: @unchecked Sendable {
+/// Forwards live progress statuses — xcodebuild's — into a progress callback
+/// (an MCP `notifications/progress`), prefixed with the stage message. Drops
+/// duplicate statuses and rate-limits distinct ones so fast xcodebuild output
+/// does not flood the client.
+public final class ProgressStatusRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var lastStatus: String?
     private var lastUpdate = Date.distantPast
@@ -12,13 +12,13 @@ final class ProgressStatusRelay: @unchecked Sendable {
     private let minimumInterval: TimeInterval
     private let update: @Sendable (String) -> Void
 
-    init(prefix: String, minimumInterval: TimeInterval = 0.1, update: @escaping @Sendable (String) -> Void) {
+    public init(prefix: String, minimumInterval: TimeInterval = 0.1, update: @escaping @Sendable (String) -> Void) {
         self.prefix = prefix
         self.minimumInterval = minimumInterval
         self.update = update
     }
 
-    func send(_ status: String) {
+    public func send(_ status: String) {
         lock.lock()
         let now = Date()
         guard status != lastStatus, now.timeIntervalSince(lastUpdate) >= minimumInterval else {

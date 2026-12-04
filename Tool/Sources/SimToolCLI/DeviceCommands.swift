@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import SimToolCore
+import SimToolOperations
 import SimToolNetworkLogger
 
 // The simulator's settings and debug switches from the command line — what
@@ -10,7 +11,7 @@ import SimToolNetworkLogger
 
 /// Performs one device request and prints what the device reports afterwards.
 func runDeviceControl(_ control: DeviceControlPayload, device: SimulatorDevice, app: String? = nil, json: Bool) async throws {
-    let result = try await ActivityReporter(device: device).control(control) {
+    let result = try await ActivityReporter(device: device, via: "cli").control(control) {
         try await SimulatorDeviceControl.perform(control, deviceUDID: device.udid, app: app)
     }
     if json { try printJSON(CommandResultPayload(ok: true, stdout: result, stderr: "")) } else { print(result) }
@@ -524,7 +525,7 @@ extension AppCommand {
         func run() async throws {
             let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let installed = try await SimulatorAppInstaller.install(URL(fileURLWithPath: (path as NSString).expandingTildeInPath), deviceUDID: device.udid)
-            await ActivityReporter(device: device).done(kind: "install", title: "Install " + installed.name, detail: installed.bundleId)
+            await ActivityReporter(device: device, via: "cli").done(kind: "install", title: "Install " + installed.name, detail: installed.bundleId)
             if common.json { try printJSON(installed) } else { print("Installed \(installed.name) (\(installed.bundleId))") }
         }
     }
@@ -555,7 +556,7 @@ extension Input {
                 return
             }
             let layout = await device.deviceTypeIdentifier.asyncFlatMap { await SimulatorDisplayLayout.load(deviceType: $0) }
-            let output = try await ActivityReporter(device: device).command(SimulatorInputPayload(action: "rotate", name: orientation)) {
+            let output = try await ActivityReporter(device: device, via: "cli").command(SimulatorInputPayload(action: "rotate", name: orientation)) {
                 let reached = try await SimulatorOrientation.rotate(to: orientation, deviceUDID: device.udid, layout: layout)
                 return ProcessOutput(status: 0, stdout: Data(reached.title.utf8))
             }

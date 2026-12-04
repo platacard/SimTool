@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SimToolCLI
+@testable import SimToolOperations
 
 final class ProgressStatusRelayTests: XCTestCase {
     func testPrefixesAndDeduplicatesStatuses() {

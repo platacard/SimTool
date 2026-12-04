@@ -5,6 +5,7 @@ import Noora
 import SimToolClient
 import SimToolCore
 import SimToolNetworkLogger
+import SimToolOperations
 import SimToolServer
 import SimToolStream
 
@@ -186,14 +187,14 @@ struct Kill: AsyncParsableCommand {
     func run() async throws {
         if orphans {
             guard sessionId == nil else { throw ValidationError("--orphans stops every orphan; name no process with it.") }
-            try report(await SimToolProcessControl.cli.killOrphans(), none: "No SimTool process is orphaned.")
+            try report(await SimToolProcessControl.standard.killOrphans(), none: "No SimTool process is orphaned.")
             return
         }
         // Up to six digits is a PID — no PID on a Mac has more — and never the
         // start of a session id: a PID that just exited must not stop whichever
         // server's id happens to begin with it.
         if let pid = Self.pid(sessionId) {
-            try report([try await SimToolProcessControl.cli.kill(pid: pid)], none: "")
+            try report([try await SimToolProcessControl.standard.kill(pid: pid)], none: "")
             return
         }
         let session: SessionInfo?
@@ -256,7 +257,7 @@ struct Doctor: AsyncParsableCommand {
             framework(named: "SimulatorKit", developerDir: developerDir),
         ]
         // Foldables: a runtime that runs one, and Device Hub's hold on each booted one's input.
-        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        let executable = SelfExecutable.url
         var foldable = [await FoldableReadiness.runtimeCheck(), await FoldableReadiness.previewCheck(executable: executable, developerDir: developerDir)]
         foldable += await FoldableReadiness.inputChecks(for: (try? await SimulatorDeviceClient.listDevices()) ?? [])
         checks += foldable.map { ToolCheck(name: $0.name, available: $0.available, detail: $0.detail) }
@@ -336,7 +337,7 @@ struct Doctor: AsyncParsableCommand {
     private func networkLoggerReport() async -> LoggerSource {
         let projectRoot = (try? ProjectConfigLoader.loadIfPresent())?.projectRoot
         let sessions = (try? SessionStore.shared.list()) ?? []
-        guard let mine = TestCommand.ServerOptions.reusableSession(from: sessions, projectRoot: projectRoot),
+        guard let mine = ProjectServers.reusableSession(from: sessions, projectRoot: projectRoot),
               let url = URL(string: mine.api),
               let ack = try? await SimToolClient(baseURL: url).mockAcknowledgement() else {
             return .noServer
@@ -400,7 +401,7 @@ extension Input {
 
         func run() async throws {
             let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
-            let output = try await ActivityReporter(device: device).touch(SimulatorInputPayload(action: "tap", x: x, y: y, id: id, label: label)) {
+            let output = try await ActivityReporter(device: device, via: "cli").touch(SimulatorInputPayload(action: "tap", x: x, y: y, id: id, label: label)) {
                 .tap(at: try await SimulatorInputClient.touchPoint(deviceUDID: device.udid, x: x, y: y, id: id, label: label, action: "Tap"))
             } play: { stroke in
                 try await SimulatorInputClient.play(stroke, deviceUDID: device.udid)
@@ -426,7 +427,7 @@ extension Input {
         func run() async throws {
             let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let input = SimulatorInputPayload(action: "long-press", x: x, y: y, id: id, label: label, duration: duration)
-            let output = try await ActivityReporter(device: device).touch(input) {
+            let output = try await ActivityReporter(device: device, via: "cli").touch(input) {
                 let point = try await SimulatorInputClient.touchPoint(deviceUDID: device.udid, x: x, y: y, id: id, label: label, action: "Long press")
                 return .longPress(at: point, duration: max(0.1, duration))
             } play: { stroke in
@@ -449,7 +450,7 @@ extension Input {
 
         func run() async throws {
             let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
-            let output = try await ActivityReporter(device: device).command(SimulatorInputPayload(action: "type", text: text)) {
+            let output = try await ActivityReporter(device: device, via: "cli").command(SimulatorInputPayload(action: "type", text: text)) {
                 try await SimulatorInputClient.typeText(text, deviceUDID: device.udid)
             }
             try emitCommandResult(output, json: common.json)
@@ -485,7 +486,7 @@ extension Input {
 
         func run() async throws {
             let device = try await resolveDeviceToDrive(device)
-            let reporter = ActivityReporter(device: device)
+            let reporter = ActivityReporter(device: device, via: "cli")
             if let image {
                 let file = URL(fileURLWithPath: (image as NSString).expandingTildeInPath)
                 let output = try await SimulatorInputClient.pasteImage(at: file, deviceUDID: device.udid)
@@ -538,7 +539,7 @@ extension Input {
         func run() async throws {
             let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let input = SimulatorInputPayload(action: "swipe", startX: startX, startY: startY, endX: endX, endY: endY, duration: duration, velocity: velocity, hold: hold)
-            let output = try await ActivityReporter(device: device).touch(input) {
+            let output = try await ActivityReporter(device: device, via: "cli").touch(input) {
                 SimulatorInputClient.swipeStroke(
                     from: TouchPoint(x: startX, y: startY),
                     to: TouchPoint(x: endX, y: endY),
@@ -576,7 +577,7 @@ extension Input {
         func run() async throws {
             let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let input = SimulatorInputPayload(action: "scroll", x: x, y: y, direction: direction.rawValue, distance: distance)
-            let output = try await ActivityReporter(device: device).touch(input) {
+            let output = try await ActivityReporter(device: device, via: "cli").touch(input) {
                 try await SimulatorInputClient.scrollStroke(deviceUDID: device.udid, direction: direction, distance: distance, x: x, y: y)
             } play: { stroke in
                 try await SimulatorInputClient.play(stroke, deviceUDID: device.udid)
@@ -607,7 +608,7 @@ extension Input {
             let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let velocity = FlingSpeed.parse(speed) ?? FlingSpeed.normal
             let input = SimulatorInputPayload(action: "fling", x: x, y: y, velocity: velocity, direction: direction.rawValue)
-            let output = try await ActivityReporter(device: device).touch(input) {
+            let output = try await ActivityReporter(device: device, via: "cli").touch(input) {
                 try await SimulatorInputClient.flingStroke(deviceUDID: device.udid, direction: direction, velocity: velocity, x: x, y: y)
             } play: { stroke in
                 try await SimulatorInputClient.play(stroke, deviceUDID: device.udid)
@@ -640,7 +641,7 @@ extension Input {
         func run() async throws {
             let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
             let input = SimulatorInputPayload(action: "drag", startX: startX, startY: startY, endX: endX, endY: endY, velocity: velocity, hold: hold, press: press)
-            let output = try await ActivityReporter(device: device).touch(input) {
+            let output = try await ActivityReporter(device: device, via: "cli").touch(input) {
                 .drag(
                     from: TouchPoint(x: startX, y: startY),
                     to: TouchPoint(x: endX, y: endY),
@@ -664,7 +665,7 @@ extension Input {
 
         func run() async throws {
             let device = try await resolveDeviceToDrive(device, allowsPhysical: true)
-            let output = try await ActivityReporter(device: device).command(SimulatorInputPayload(action: "button", name: name)) {
+            let output = try await ActivityReporter(device: device, via: "cli").command(SimulatorInputPayload(action: "button", name: name)) {
                 if device.isPhysical {
                     if name.lowercased() == "app-switcher" { throw PhysicalDevices.unsupported("The app switcher button", device: device.name) }
                     return try await PhysicalDeviceInput.button(name, deviceName: device.name, deviceUDID: device.udid)
@@ -707,7 +708,7 @@ extension Input {
             case .hide: false
             case .toggle: nil
             }
-            let output = try await ActivityReporter(device: device).command(SimulatorInputPayload(action: "software-keyboard", visible: visible)) {
+            let output = try await ActivityReporter(device: device, via: "cli").command(SimulatorInputPayload(action: "software-keyboard", visible: visible)) {
                 if let visible {
                     try await SimulatorInputClient.setSoftwareKeyboard(visible: visible, deviceUDID: device.udid)
                 } else {
@@ -758,7 +759,7 @@ extension Input {
             let target = try SimulatorPose(parsing: pose)
             let input = SimulatorInputPayload(action: "pose", name: target.name, angle: target.name == nil ? target.hingeDegrees : nil)
             var reached = SimulatorFoldState()
-            let output = try await ActivityReporter(device: device).command(input) {
+            let output = try await ActivityReporter(device: device, via: "cli").command(input) {
                 let from = await SimulatorFoldState.read(deviceUDID: udid)?.hingeDegrees
                 reached = try await SimulatorFoldClient.shared.fold(to: target, from: from, layout: layout, deviceUDID: udid, readback: readback)
                 return ProcessOutput(status: 0, stdout: Data(reached.summary.utf8))
@@ -1618,7 +1619,7 @@ extension AppCommand {
                     cache: buildCache
                 )
                 noteAgentLaunch(bundleId: payload.build.bundleIdentifier, device: resolved)
-                let reporter = ActivityReporter(device: resolved)
+                let reporter = ActivityReporter(device: resolved, via: "cli")
                 await reporter.done(kind: "launch", title: "Launch " + payload.build.bundleIdentifier)
                 await reporter.launched(AppLaunchRecord(
                     bundleId: payload.build.bundleIdentifier,
@@ -1649,7 +1650,7 @@ extension AppCommand {
             let buildAction = payload.build.xcodebuildRan ? "built" : "reused"
             let installAction = payload.installRan ? "installed" : "already installed"
             noteAgentLaunch(bundleId: payload.build.bundleIdentifier, device: resolved)
-            let reporter = ActivityReporter(device: resolved)
+            let reporter = ActivityReporter(device: resolved, via: "cli")
             await reporter.done(kind: "launch", title: "Launch " + payload.build.bundleIdentifier, detail: buildAction + ", " + installAction)
             await reporter.launched(AppLaunchRecord(
                 bundleId: payload.build.bundleIdentifier,
@@ -1772,50 +1773,6 @@ struct TestCommand: AsyncParsableCommand {
             return SimToolClient(baseURL: url)
         }
 
-        /// What to say before autostarting while somebody else's server is up.
-        /// Nil when there is nothing to report.
-        ///
-        /// A server with no `projectRoot` — started before the field existed, or
-        /// outside any project — is still worth mentioning: staying silent about it
-        /// makes "no server for this project" read as a contradiction of
-        /// `simtool sessions`, which is listing one.
-        static func foreignServerNote(_ session: SessionInfo?) -> String? {
-            guard let session else { return nil }
-            let whose = session.projectRoot.map { "another project (\($0))" } ?? "another checkout"
-            return "A SimTool server is running for \(whose) — starting one for this project instead."
-        }
-
-        /// The newest running server that serves `projectRoot`, if any. Compared
-        /// as paths rather than by device or port: what makes a server the wrong
-        /// one is the project it records sessions into. A session whose process
-        /// is gone does not count as running — its file can outlive it — so the
-        /// liveness check is as much a part of "reusable" as the project match.
-        static func reusableSession(
-            from sessions: [SessionInfo],
-            projectRoot: String?,
-            isAlive: (Int32) -> Bool = { isProcessAlive($0) }
-        ) -> SessionInfo? {
-            sessions
-                .filter { $0.projectRoot == projectRoot && isAlive($0.pid) }
-                .max { $0.startedAt < $1.startedAt }
-        }
-
-        /// The newest session belonging to a different, still-running project —
-        /// the one worth telling the caller about before autostarting a second
-        /// server. Same notion of "running" as `reusableSession`: a dead
-        /// session, ours or someone else's, names no server actually there, so
-        /// a match here can only be a project other than ours that is genuinely
-        /// up. (A session with no `projectRoot` at all — started outside any
-        /// project — still produces no name to report; that gap predates this
-        /// function and is not this fix's to close.)
-        static func foreignRunningSession(
-            from sessions: [SessionInfo],
-            projectRoot: String?,
-            isAlive: (Int32) -> Bool = { isProcessAlive($0) }
-        ) -> SessionInfo? {
-            sessions.first { $0.projectRoot != projectRoot && isAlive($0.pid) }
-        }
-
         /// The client a run should use, plus the server this process started for
         /// it. Nil means the server was already there: it belongs to someone
         /// else and must outlive the run.
@@ -1830,21 +1787,21 @@ struct TestCommand: AsyncParsableCommand {
             for stale in sessions where stale.projectRoot == projectRoot && !isProcessAlive(stale.pid) {
                 SessionStore.shared.remove(stale.sessionId)
             }
-            if let mine = Self.reusableSession(from: sessions, projectRoot: projectRoot),
+            if let mine = ProjectServers.reusableSession(from: sessions, projectRoot: projectRoot),
                let url = URL(string: mine.api) {
                 return (SimToolClient(baseURL: url), nil)
             }
             // Worth saying out loud: the reason a server is running and this run
             // still starts one is not obvious, and the alternative — driving
             // another checkout's simulator — is worse than a second server.
-            if let note = Self.foreignServerNote(Self.foreignRunningSession(from: sessions, projectRoot: projectRoot)) {
+            if let note = ProjectServers.foreignServerNote(ProjectServers.foreignRunningSession(from: sessions, projectRoot: projectRoot)) {
                 emitNote(note, json: json)
             }
-            let started = try await ServerAutostart.start(
+            let (started, startedNote) = try await ServerAutostart.start(
                 parameters: ServeParameters.resolve(device: nil, host: nil, port: nil, config: config),
-                config: configPath,
-                json: json
+                config: configPath
             )
+            emitNote(startedNote, json: json)
             guard let url = URL(string: started.api) else {
                 await SessionControl.stop(started)
                 throw SimToolError("Started a server but its API URL is unreadable: \(started.api)")
@@ -2346,11 +2303,11 @@ struct TestCommand: AsyncParsableCommand {
             isAlive: (Int32) -> Bool = { isProcessAlive($0) }
         ) -> Target {
             if let explicit, !explicit.isEmpty { return .use(explicit) }
-            if let mine = ServerOptions.reusableSession(from: sessions, projectRoot: projectRoot, isAlive: isAlive) {
+            if let mine = ProjectServers.reusableSession(from: sessions, projectRoot: projectRoot, isAlive: isAlive) {
                 return .use(mine.api)
             }
             return .noServer(
-                foreign: ServerOptions.foreignRunningSession(from: sessions, projectRoot: projectRoot, isAlive: isAlive)
+                foreign: ProjectServers.foreignRunningSession(from: sessions, projectRoot: projectRoot, isAlive: isAlive)
             )
         }
 
@@ -2647,172 +2604,6 @@ struct Serve: AsyncParsableCommand {
 
 let idleTimeoutHelp: ArgumentHelp = "How long the simulator may go unused before SimTool shuts it down — the server stays up and starts it again once it is used: seconds, or a number with s, m or h (15m); `off` to keep it up. Defaults to SIMTOOL_IDLE_TIMEOUT, then `idleTimeout:` from .simtool/config.yml — which a running server reads again, so an edit applies — then 15m."
 
-/// The effective `serve` target: explicit flags win, then `.simtool/config.yml`
-/// (`simulator:`, `server.host`, `server.port`, `server.network`), then
-/// built-in defaults. A host other devices reach opens the network door: the
-/// server is never on the network without HTTPS.
-struct ServeParameters: Equatable {
-    var device: String?
-    var host: String
-    var port: UInt16
-    var network: Bool = false
-
-    static func resolve(device: String?, host: String?, port: UInt16?, network: Bool = false, config: ProjectConfig?) -> ServeParameters {
-        let host = host ?? config?.server.host ?? "127.0.0.1"
-        return ServeParameters(
-            device: device ?? config?.simulator,
-            host: host,
-            port: port ?? config?.server.port ?? 3200,
-            network: network || config?.server.network == true || !ProjectConfig.Server.isLoopback(host)
-        )
-    }
-}
-
-/// The child `serve --detached-child` invocation's argv. Factored out of
-/// `launchDetachedServer` so what gets spawned is exactly what a test can
-/// assert about — a `Process`'s arguments are not otherwise observable
-/// without actually running it.
-///
-/// Without `--config`, the child derives its sessions root from its own
-/// working directory rather than the config the caller resolved everything
-/// else from, and the two disagree about where a run's evidence lives.
-func detachedServerArguments(
-    parameters: ServeParameters,
-    sessionId: String,
-    app: String?,
-    verbose: Bool,
-    reclaimPort: Bool,
-    noNetwork: Bool = false,
-    noState: Bool = false,
-    config: String?,
-    idleTimeout: String? = nil,
-    asleep: Bool = false,
-    allowedOrigins: [String] = [],
-    installSources: [String] = [],
-    stream: StreamFlags = StreamFlags()
-) -> [String] {
-    var args = ["serve", "--port", "\(parameters.port)", "--host", parameters.host, "--session-id", sessionId, "--detached-child"]
-    if parameters.network { args.append("--network") }
-    if let device = parameters.device { args += ["--device", device] }
-    if let app, !app.isEmpty { args += ["--app", app] }
-    if verbose { args += ["--verbose"] }
-    if !reclaimPort { args.append("--no-reclaim") }
-    if noNetwork { args.append("--no-network") }
-    if noState { args.append("--no-state") }
-    if let config, !config.isEmpty { args += ["--config", config] }
-    if let idleTimeout, !idleTimeout.isEmpty { args += ["--idle-timeout", idleTimeout] }
-    if asleep { args.append("--asleep") }
-    for origin in allowedOrigins { args += ["--allow-origin", origin] }
-    for prefix in installSources { args += ["--install-from", prefix] }
-    args += stream.arguments
-    return args
-}
-
-/// `serve`'s stream flags as given — the ones left out take the defaults —
-/// so a detached child gets exactly the flags its parent was given.
-struct StreamFlags: Equatable {
-    var fps: Int?
-    var bitrate: String?
-    var maxSize: Int?
-
-    /// The settings these flags make, or what is wrong with one of them.
-    func settings() throws -> StreamSettings {
-        var settings = StreamSettings.standard
-        if let fps {
-            guard StreamSettings.fpsRange.contains(fps) else {
-                throw SimToolError("--stream-fps \(fps): frames a second go from \(StreamSettings.fpsRange.lowerBound) to \(StreamSettings.fpsRange.upperBound)")
-            }
-            settings.fps = fps
-        }
-        if let bitrate {
-            guard let bits = StreamSettings.parseBitrate(bitrate), StreamSettings.bitrateRange.contains(bits) else {
-                throw SimToolError("--stream-bitrate \(bitrate): write it as 6M, 1.5M, 800k or bits a second, from 100k to 50M")
-            }
-            settings.bitrate = bits
-        }
-        if let maxSize {
-            guard StreamSettings.maxDimensionRange.contains(maxSize) else {
-                throw SimToolError("--stream-max-size \(maxSize): the picture's longest side goes from \(StreamSettings.maxDimensionRange.lowerBound) to \(StreamSettings.maxDimensionRange.upperBound) pixels")
-            }
-            settings.maxDimension = maxSize
-        }
-        return settings
-    }
-
-    var arguments: [String] {
-        var args: [String] = []
-        if let fps { args += ["--stream-fps", "\(fps)"] }
-        if let bitrate { args += ["--stream-bitrate", bitrate] }
-        if let maxSize { args += ["--stream-max-size", "\(maxSize)"] }
-        return args
-    }
-}
-
-/// Spawns a background `serve --detached-child` process (inheriting this
-/// process's environment, including the `SIMCTL_CHILD_` logger exports) and
-/// waits for it to report a session.
-///
-/// `reclaimPort: false` forwards `--no-reclaim`, so the child fails instead of
-/// killing whoever holds the port. Anything starting a server implicitly must
-/// pass that: the port belongs to whoever is already on it.
-func launchDetachedServer(
-    parameters: ServeParameters,
-    app: String?,
-    verbose: Bool,
-    reclaimPort: Bool = true,
-    noNetwork: Bool = false,
-    noState: Bool = false,
-    config: String? = nil,
-    idleTimeout: String? = nil,
-    asleep: Bool = false,
-    allowedOrigins: [String] = [],
-    installSources: [String] = [],
-    stream: StreamFlags = StreamFlags()
-) async throws -> SessionInfo {
-    let id = UUID().uuidString
-    try SessionStore.shared.ensureRoot()
-    let logPath = SessionStore.shared.logPath(for: id)
-    let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
-    let process = Process()
-    process.executableURL = executable
-    process.arguments = detachedServerArguments(
-        parameters: parameters,
-        sessionId: id,
-        app: app,
-        verbose: verbose,
-        reclaimPort: reclaimPort,
-        noNetwork: noNetwork,
-        noState: noState,
-        config: config,
-        idleTimeout: idleTimeout,
-        asleep: asleep,
-        allowedOrigins: allowedOrigins,
-        installSources: installSources,
-        stream: stream
-    )
-    let log = try FileHandle(forWritingTo: logPath.creatingFileIfNeeded())
-    process.standardOutput = log
-    process.standardError = log
-    try process.run()
-
-    // The child may have to boot the simulator first (up to ensureBooted's
-    // 300-second budget), so poll generously but fail as soon as it dies.
-    let deadline = Date().addingTimeInterval(330)
-    while Date() < deadline {
-        if let session = try SessionStore.shared.session(id: id) { return session }
-        if !process.isRunning {
-            throw SimToolError("Detached server exited before reporting a session. See \(logPath.path)")
-        }
-        try await Task.sleep(for: .milliseconds(100))
-    }
-    // Giving up on the child is not the same as it giving up on itself: left
-    // running, it (and whatever simulator it booted) would outlive a caller
-    // that has already stopped waiting for it. Terminate lets it run its own
-    // signal-triggered shutdown rather than leaving an orphan behind.
-    process.terminate()
-    throw SimToolError("Detached server did not report a session within 330 seconds. See \(logPath.path)")
-}
-
 /// Reports a session started by `launchDetachedServer`. Its own printing moved
 /// to the caller when the function started returning the session instead, and
 /// two callers need it (`serve --detach` and `run --detach`) — one copy here
@@ -2824,7 +2615,7 @@ func reportDetachedSession(_ session: SessionInfo, json: Bool) throws {
         var takeaways: [TerminalText] = ["Open \(session.url)"]
         if let urls = session.networkURLs {
             takeaways.append("On the network: \(urls.isEmpty ? "no address of this Mac to offer" : urls.joined(separator: "  ·  "))")
-            if let warning = FirewallCheck.warning(for: Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])) {
+            if let warning = FirewallCheck.warning(for: SelfExecutable.url) {
                 takeaways.append("\(warning)")
             }
         }
@@ -3001,7 +2792,7 @@ func networkSummary(_ exposure: NetworkExposure, server: StreamServer) -> [Strin
         lines.append("First time on a device: open \(first.replacingOccurrences(of: "https://", with: "http://")) to install SimTool's certificate")
         lines.append("Its SHA-256 fingerprint, to compare on the device before trusting it: \(fingerprint)")
     }
-    if let warning = FirewallCheck.warning(for: Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])) {
+    if let warning = FirewallCheck.warning(for: SelfExecutable.url) {
         lines.append(warning)
     }
     return lines
@@ -3056,7 +2847,7 @@ func startStreamServer(config: StreamServerConfig, reclaimPort: Bool = true, asl
     }
 
     do {
-        let server = StreamServer(config: config, processes: .cli)
+        let server = StreamServer(config: config, processes: .standard)
         try server.start(asleep: asleep)
         return server
     } catch {
@@ -3071,7 +2862,7 @@ func startStreamServer(config: StreamServerConfig, reclaimPort: Bool = true, asl
         guard !result.pids.isEmpty else {
             throw SimToolError("Port \(config.port) is already in use, but no listening process could be found to stop.")
         }
-        let server = StreamServer(config: config, processes: .cli)
+        let server = StreamServer(config: config, processes: .standard)
         try server.start(asleep: asleep)
         return server
     }
@@ -3118,46 +2909,6 @@ func gracefulShutdown(sessionId: String, server: StreamServer, notice: ServerSto
     // A simulator left held — still in use — is the reaper's from here.
     LeaseReaper.ensureRunning()
     SessionStore.shared.remove(sessionId)
-}
-
-/// True if a process with this PID still exists (EPERM means it exists but is
-/// owned by someone else — still alive for our purposes).
-func isProcessAlive(_ pid: Int32) -> Bool {
-    SessionInfo.isRunning(pid: pid)
-}
-
-/// SIGKILL and crashes skip the signal cleanup above. A simulator a dead
-/// server held is left to its lease — the reaper shuts it down once it is
-/// idle; what remains here is the session files, and the devices a dead
-/// server of an older SimTool booted, which name no lease: those go now,
-/// unless a live session still uses them.
-func reapDeadSessions() async {
-    guard let sessions = try? SessionStore.shared.list() else { return }
-    let dead = sessions.filter { !$0.isServing }
-    guard !dead.isEmpty else { return }
-    let live = sessions.filter(\.isServing)
-    let held = Set(SimulatorLeaseStore.shared.list().map(\.udid))
-    let toShutDown = SessionReaper.devicesToReap(dead: dead, live: live)
-        .filter { !held.contains($0) }
-    if !toShutDown.isEmpty {
-        let snapshot = await SimulatorProcessSnapshot.take()
-        for udid in toShutDown where isBootOf(udid, knownTo: dead.filter { $0.bootedDevices.contains(udid) }, in: snapshot) {
-            await SimulatorDeviceClient.shutdown(udid)
-        }
-    }
-    for session in dead {
-        SessionStore.shared.remove(session.sessionId)
-    }
-}
-
-/// Whether the simulator's current boot is one `sessions` could have booted:
-/// it started before the newest of them did. A boot after that — a person's
-/// Xcode run on a simulator a dead server once booted — is not theirs.
-func isBootOf(_ udid: String, knownTo sessions: [SessionInfo], in snapshot: SimulatorProcessSnapshot) -> Bool {
-    guard let newest = sessions.map(\.startedAt).max(),
-          let bootPID = snapshot.bootPID(of: udid),
-          let bootedAt = SessionInfo.startTime(pid: bootPID) else { return false }
-    return bootedAt <= newest.addingTimeInterval(2)
 }
 
 struct Run: AsyncParsableCommand {
@@ -3555,7 +3306,7 @@ struct Open: AsyncParsableCommand {
             url: deeplink.url,
             device: booted
         )
-        await ActivityReporter(device: booted).done(kind: "deeplink", title: "Open deeplink “\(payload.name)”", detail: payload.url)
+        await ActivityReporter(device: booted, via: "cli").done(kind: "deeplink", title: "Open deeplink “\(payload.name)”", detail: payload.url)
         if common.json {
             try printJSON(payload)
         } else {
@@ -3641,14 +3392,5 @@ struct Interactive: AsyncParsableCommand {
                 makeNoora().error(.alert("Failed to open '\(link.name)': \(error.localizedDescription)"))
             }
         }
-    }
-}
-
-private extension URL {
-    func creatingFileIfNeeded() throws -> URL {
-        if !FileManager.default.fileExists(atPath: path) {
-            FileManager.default.createFile(atPath: path, contents: nil)
-        }
-        return self
     }
 }

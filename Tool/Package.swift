@@ -104,11 +104,34 @@ let package = Package(
                 .product(name: "SimToolStateLogger", package: "SimTool"),
             ]
         ),
+        // What a command does, as functions of a project and a request: no argv,
+        // no terminal, no process-wide state. Both the MCP tools and the viewer's
+        // routes build on it; the compiler keeps ArgumentParser, Noora, the
+        // server and the stream out of it.
+        .target(
+            name: "SimToolOperations",
+            dependencies: [
+                "SimToolCore",
+                "SimToolClient",
+                .product(name: "SimToolNetworkLogger", package: "SimTool"),
+            ]
+        ),
+        // `simtool mcp`'s tools: declared with a small DSL, run in-process as jobs.
+        .target(
+            name: "SimToolMCP",
+            dependencies: [
+                "SimToolCore",
+                "SimToolClient",
+                "SimToolOperations",
+            ]
+        ),
         .executableTarget(
             name: "SimToolCLI",
             dependencies: [
                 "SimToolCore",
                 "SimToolClient",
+                "SimToolOperations",
+                "SimToolMCP",
                 "SimToolStream",
                 .product(name: "SimToolNetworkLogger", package: "SimTool"),
                 "SimToolServer",
@@ -143,8 +166,16 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "SimToolOperationsTests",
+            dependencies: ["SimToolOperations", "SimToolCore", "SimToolClient"]
+        ),
+        .testTarget(
+            name: "SimToolMCPTests",
+            dependencies: ["SimToolMCP", "SimToolOperations", "SimToolCore", "SimToolClient"]
+        ),
+        .testTarget(
             name: "SimToolCLITests",
-            dependencies: ["SimToolCLI"]
+            dependencies: ["SimToolCLI", "SimToolOperations", "SimToolMCP"]
         ),
     ]
 )

@@ -1,28 +1,31 @@
 import Foundation
 import SimToolCore
 
-/// Tells the servers watching a simulator what a CLI command does to it.
+/// Tells the servers watching a simulator what a tool does to it.
 ///
-/// `simtool input …` acts on the device in its own process, so without this a
+/// A tool acts on the device in the agent's own process, so without this a
 /// person watching the viewer sees the screen change and nothing to say who
 /// changed it. Best effort by design: a server that is slow or gone costs the
-/// command at most half a second and never its result, and with no server
+/// tool at most half a second and never its result, and with no server
 /// watching the device nothing is sent at all.
-struct ActivityReporter: Sendable {
-    static let timeout: TimeInterval = 0.5
+public struct ActivityReporter: Sendable {
+    public static let timeout: TimeInterval = 0.5
 
     /// The `/api/v1` URLs of the live servers streaming this device.
-    let servers: [URL]
-    let deviceUDID: String
+    public let servers: [URL]
+    public let deviceUDID: String
+    /// What the viewer shows as the source of what is reported: `mcp`.
+    public let via: String
 
-    init(device: SimulatorDevice, sessions: [SessionInfo]? = nil, isAlive: (Int32) -> Bool = { isProcessAlive($0) }) {
+    public init(device: SimulatorDevice, via: String = "mcp", sessions: [SessionInfo]? = nil, isAlive: (Int32) -> Bool = { isProcessAlive($0) }) {
         deviceUDID = device.udid
+        self.via = via
         servers = Self.servers(watching: device.udid, among: sessions ?? (try? SessionStore.shared.list()) ?? [], isAlive: isAlive)
     }
 
     /// Every running server on this device — whichever project started it, its
     /// viewer shows this device.
-    static func servers(watching udid: String, among sessions: [SessionInfo], isAlive: (Int32) -> Bool) -> [URL] {
+    public static func servers(watching udid: String, among sessions: [SessionInfo], isAlive: (Int32) -> Bool) -> [URL] {
         var seen = Set<String>()
         return sessions
             .filter { $0.device.udid == udid && isAlive($0.pid) }
@@ -32,7 +35,7 @@ struct ActivityReporter: Sendable {
     /// Runs a touch command: `stroke` works it out, `play` plays it. Where the
     /// finger goes is reported before it goes down, so the viewer can draw it
     /// while it moves.
-    func touch(
+    public func touch(
         _ input: SimulatorInputPayload,
         stroke: () async throws -> TouchStroke,
         play: (TouchStroke) async throws -> ProcessOutput
@@ -59,17 +62,17 @@ struct ActivityReporter: Sendable {
     }
 
     /// Runs any other device command as one reported activity.
-    func command(_ input: SimulatorInputPayload, perform: () async throws -> ProcessOutput) async throws -> ProcessOutput {
+    public func command(_ input: SimulatorInputPayload, perform: () async throws -> ProcessOutput) async throws -> ProcessOutput {
         guard !servers.isEmpty else { return try await perform() }
         let words = DeviceActivityWording.describe(input, action: input.action ?? "")
         let started = await begin(DeviceActivityReport(kind: words.kind, title: words.title, detail: words.detail))
         return try await finishing(started, perform)
     }
 
-    /// Runs a change to the device's settings (`simtool ui`, `debug`,
+    /// Runs a change to the device's settings (`ui`, `debug`,
     /// `biometrics`, …) as one reported activity; `perform` returns what the
     /// device reports afterwards.
-    func control(_ control: DeviceControlPayload, perform: () async throws -> String) async throws -> String {
+    public func control(_ control: DeviceControlPayload, perform: () async throws -> String) async throws -> String {
         guard !servers.isEmpty else { return try await perform() }
         let words = DeviceActivityWording.describe(control: control)
         let started = await begin(DeviceActivityReport(kind: words.kind, title: words.title, detail: words.detail))
@@ -85,7 +88,7 @@ struct ActivityReporter: Sendable {
     }
 
     /// Reports something already done — an app launched, a deeplink opened.
-    func done(kind: String, title: String, detail: String? = nil) async {
+    public func done(kind: String, title: String, detail: String? = nil) async {
         guard !servers.isEmpty else { return }
         await send(DeviceActivityReport(kind: kind, title: title, detail: detail, status: .done))
     }
@@ -122,7 +125,7 @@ struct ActivityReporter: Sendable {
 
     /// Tells the servers how the app was launched, so it comes back the same
     /// way when the simulator does. Best effort, as everything here.
-    func launched(_ record: AppLaunchRecord) async {
+    public func launched(_ record: AppLaunchRecord) async {
         for server in servers {
             var request = URLRequest(url: server.appendingPathComponent("app/launched"), timeoutInterval: Self.timeout)
             request.httpMethod = "POST"
@@ -135,7 +138,7 @@ struct ActivityReporter: Sendable {
     private func post(_ report: DeviceActivityReport, to server: URL) async -> Int? {
         var sent = report
         sent.actor = sent.actor ?? .agent
-        sent.via = sent.via ?? "cli"
+        sent.via = sent.via ?? via
         var request = URLRequest(url: server.appendingPathComponent("activity"), timeoutInterval: Self.timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

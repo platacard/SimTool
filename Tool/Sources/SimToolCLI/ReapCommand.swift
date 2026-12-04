@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import SimToolCore
+import SimToolOperations
 
 struct Reap: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -36,7 +37,14 @@ struct Reap: AsyncParsableCommand {
 
     func run() async throws {
         if watch {
-            await LeaseReaper.watch()
+            // The reaper logs to stdout, which `LeaseReaper.spawn` points at its log file.
+            await LeaseReaper.watch(
+                installCleanup: { SignalTrap.shared.installCleanup($0) },
+                log: { line in
+                    let stamp = ISO8601DateFormatter().string(from: Date())
+                    FileHandle.standardOutput.write(Data("\(stamp) [\(getpid())] \(line)\n".utf8))
+                }
+            )
             return
         }
         let outcomes = await SimulatorLeaseSweep().run(scope: all ? .all : .idle, dryRun: dryRun)

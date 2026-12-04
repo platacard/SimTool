@@ -516,7 +516,7 @@ public final class StreamServer: @unchecked Sendable {
         let monitor = DisplayStateMonitor(deviceUDID: config.device.udid, layout: layout) { [weak self] state in
             self?.displayStateChanged(state)
         }
-        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        let executable = SelfExecutable.url
         stateLock.withLock { duo3D = Duo3DStream(deviceUDID: config.device.udid, executable: executable) }
         let fold = FoldMonitor(deviceUDID: config.device.udid) { [weak self] state, panelSwitched in
             self?.foldChanged(state, panelSwitched: panelSwitched)

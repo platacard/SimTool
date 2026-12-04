@@ -2,6 +2,7 @@ import ArgumentParser
 import Foundation
 import SimToolClient
 import SimToolCore
+import SimToolOperations
 
 /// `simtool network condition`: Network Link Conditioner for the apps SimTool
 /// launches on one simulator.
@@ -54,7 +55,7 @@ struct NetworkConditionCommand: AsyncParsableCommand {
         let udid = device.udid
         // A server watching the device owns the conditions: it tells its
         // viewers, puts the change in Activity and can relaunch its app.
-        let server = ActivityReporter(device: device).servers.first.map { SimToolClient(baseURL: $0) }
+        let server = ActivityReporter(device: device, via: "cli").servers.first.map { SimToolClient(baseURL: $0) }
         let numbers = [down, up, delay, downDelay, upDelay, loss].contains { $0 != nil }
         guard profile != nil || numbers else {
             try show(try await server?.networkCondition() ?? SimulatorNetworkConditioner.state(deviceUDID: udid))

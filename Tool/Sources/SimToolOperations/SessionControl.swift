@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import SimToolCore
 
-enum SessionControl {
+public enum SessionControl {
     /// Stops a server session and cleans up after it.
     ///
     /// SIGTERM first, so the server runs its own graceful shutdown — which
@@ -11,7 +11,7 @@ enum SessionControl {
     /// crashed server cannot leak the simulator backend. True when the server
     /// stopped by itself.
     @discardableResult
-    static func stop(_ session: SessionInfo) async -> Bool {
+    public static func stop(_ session: SessionInfo) async -> Bool {
         guard !(await SessionStore.shared.terminate(session)) else { return true }
         let last = (try? SessionStore.shared.session(id: session.sessionId)) ?? session
         if await SimulatorLeaseSweep().release(stopped: last) == nil, !last.asleep, !session.bootedDevices.isEmpty {
@@ -28,9 +28,9 @@ enum SessionControl {
 }
 
 extension SimToolProcessControl {
-    /// The process list as a CLI process — `simtool kill`, or a server it
-    /// runs — stops things: a session's server exactly as `simtool kill <id>`.
-    static var cli: SimToolProcessControl {
+    /// The process list as SimTool's own process — a tool, or a server it
+    /// runs — stops things: a session's server exactly as `server_stop` does.
+    public static var standard: SimToolProcessControl {
         SimToolProcessControl(stopSession: { await SessionControl.stop($0) })
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SimToolCLI
+@testable import SimToolOperations
 @testable import SimToolCore
 
 final class ServerAutostartTests: XCTestCase {
@@ -27,7 +27,7 @@ final class ServerAutostartTests: XCTestCase {
         } catch {
             let message = (error as? SimToolError)?.message ?? "\(error)"
             XCTAssertTrue(message.contains("3200–3202"), message)
-            XCTAssertTrue(message.contains("--server"), message)
+            XCTAssertTrue(message.contains("`server`"), message)
         }
     }
 
@@ -129,7 +129,6 @@ final class ServerAutostartTests: XCTestCase {
 
         XCTAssertTrue(args.contains("--no-network"))
         XCTAssertFalse(args.contains("--no-state"))
-        XCTAssertEqual(try Serve.parse(args.dropFirst().map { $0 }).noNetwork, true, "the child parses it")
     }
 
     func testDetachedServerArgumentsOmitConfigWhenNoneWasGiven() {

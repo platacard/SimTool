@@ -1,5 +1,5 @@
 import Foundation
-@testable import SimToolCLI
+@testable import SimToolOperations
 @testable import SimToolCore
 import XCTest
 
@@ -33,5 +33,12 @@ final class ActivityReporterTests: XCTestCase {
         XCTAssertTrue(reporter.servers.isEmpty)
         let output = try await reporter.command(SimulatorInputPayload(action: "shake")) { ProcessOutput(status: 0, stdout: Data("ok".utf8)) }
         XCTAssertEqual(output.stdoutString, "ok")
+    }
+
+    // What the viewer shows as the source of what is reported.
+    func testAToolReportsAsMCPAndTheCommandLineAsTheCLI() {
+        let device = SimulatorDevice(udid: "SIM-9", name: "iPhone", runtime: "iOS", state: "Booted", isAvailable: true)
+        XCTAssertEqual(ActivityReporter(device: device, sessions: [], isAlive: { _ in true }).via, "mcp")
+        XCTAssertEqual(ActivityReporter(device: device, via: "cli", sessions: [], isAlive: { _ in true }).via, "cli")
     }
 }

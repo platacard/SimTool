@@ -2,13 +2,13 @@ import Darwin
 import Foundation
 import SimToolCore
 
-/// The CLI's side of `SimulatorLease`: taking a lease where SimTool takes on
+/// The operations' side of `SimulatorLease`: taking a lease where SimTool takes on
 /// a simulator, and keeping the reaper running while any is held.
-enum SimulatorHold {
+public enum SimulatorHold {
     /// The idle timeout a command runs under: its flag, then
     /// `SIMTOOL_IDLE_TIMEOUT`, then `idleTimeout:` in the config; nil for the
     /// default.
-    static func idleTimeout(
+    public static func idleTimeout(
         flag: String?,
         config: ProjectConfig?,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -26,7 +26,7 @@ enum SimulatorHold {
 
     /// Boots `device` when it is not booted, under SimTool's lease unless
     /// `lease` is false, and makes sure the reaper watches it.
-    static func boot(_ device: SimulatorDevice, idleTimeout: TimeInterval?, lease: Bool = true) async throws -> SimulatorDevice {
+    public static func boot(_ device: SimulatorDevice, idleTimeout: TimeInterval?, lease: Bool = true) async throws -> SimulatorDevice {
         // A physical device is not booted, leased or shut down by SimTool.
         if device.isPhysical { throw PhysicalDevices.unsupported("This command", device: device.name) }
         let booted = try await SimulatorDeviceClient.ensureBooted(device, lease: lease, idleTimeout: idleTimeout)
@@ -36,7 +36,7 @@ enum SimulatorHold {
 
     /// A server is starting on `device`: SimTool holds it from now on,
     /// whoever booted it — a script's `simctl boot` ahead of `serve` included.
-    static func adopt(_ device: SimulatorDevice, idleTimeout: TimeInterval?) async -> SimulatorLease {
+    public static func adopt(_ device: SimulatorDevice, idleTimeout: TimeInterval?) async -> SimulatorLease {
         let bootPID = await SimulatorProcessSnapshot.take().bootPID(of: device.udid)
         let lease = SimulatorLeaseStore.shared.take(device, booted: false, bootPID: bootPID, idleTimeout: idleTimeout)
         LeaseReaper.ensureRunning()
@@ -47,7 +47,7 @@ enum SimulatorHold {
     /// busy with the simulator for long without a word to it — a build for it,
     /// above all one in Xcode, where no `xcodebuild` says whose it is — must
     /// not see it shut down under it.
-    static func keepAlive(_ udid: String) -> Task<Void, Never> {
+    public static func keepAlive(_ udid: String) -> Task<Void, Never> {
         Task {
             while !Task.isCancelled {
                 SimulatorLeaseStore.shared.touch(udid: udid)
@@ -56,44 +56,12 @@ enum SimulatorHold {
         }
     }
 
-    /// Said on stderr when a command boots the simulator it was asked to drive.
-    static func bootNote(_ device: SimulatorDevice, idleTimeout: TimeInterval?) -> String {
+    /// Said (as a note) when a tool boots the simulator it was asked to drive.
+    public static func bootNote(_ device: SimulatorDevice, idleTimeout: TimeInterval?) -> String {
         let timeout = idleTimeout ?? SimulatorIdleTimeout.defaultSeconds
         let after = timeout > 0 ? " — SimTool shuts it down again after \(SimulatorIdleTimeout.describe(timeout)) unused" : ""
         return "Booting \(device.name) (\(device.udid))\(after)."
     }
-}
-
-/// The simulator a command acts on — resolved as `resolveConfiguredDevice`
-/// does — booted. One that is shut down — SimTool powered it down after it sat
-/// idle, or nobody booted it yet — boots first, under SimTool's lease; a lease
-/// SimTool already holds on it is renewed.
-///
-/// A physical iPhone or iPad is taken as it is, by the commands that drive
-/// one through AXe (`allowsPhysical`) — once a person has allowed it in an
-/// alert on the Mac (`PhysicalDeviceConsent`); every other command refuses it.
-func resolveDeviceToDrive(_ value: String?, allowsPhysical: Bool = false) async throws -> SimulatorDevice {
-    let config = try ProjectConfigLoader.loadIfPresent()
-    let device = try await SimulatorDeviceClient.resolve(value, configuredSimulator: config?.simulator)
-    if device.isPhysical {
-        guard allowsPhysical else { throw PhysicalDevices.unsupported("This command", device: device.name) }
-        try await AxeClient.requireSupported(for: "A physical iPhone or iPad")
-        // A person's own device: asked for on the Mac's screen first.
-        try await PhysicalDeviceConsent.requireForCommand(device, command: typedCommand())
-        return device
-    }
-    guard device.state != "Booted" else {
-        if SimulatorLeaseStore.shared.touch(udid: device.udid) != nil { LeaseReaper.ensureRunning() }
-        return device
-    }
-    let idleTimeout = try SimulatorHold.idleTimeout(flag: nil, config: config)
-    FileHandle.standardError.write(Data((SimulatorHold.bootNote(device, idleTimeout: idleTimeout) + "\n").utf8))
-    return try await SimulatorHold.boot(device, idleTimeout: idleTimeout)
-}
-
-/// The command as it was typed, without its options: `simtool input tap`.
-func typedCommand(_ arguments: [String] = CommandLine.arguments) -> String {
-    (["simtool"] + arguments.dropFirst().prefix { !$0.hasPrefix("-") }.prefix(2)).joined(separator: " ")
 }
 
 /// The background reaper, `simtool reap --watch`: one per machine, running
@@ -102,20 +70,20 @@ func typedCommand(_ arguments: [String] = CommandLine.arguments) -> String {
 /// a command, left behind by a server that was SIGKILLed — and it exits once
 /// SimTool holds none. A server ends its own simulator's lease; the reaper is
 /// for the rest.
-enum LeaseReaper {
-    static let interval: Duration = .seconds(30)
+public enum LeaseReaper {
+    public static let interval: Duration = .seconds(30)
 
-    static var lockURL: URL { SimulatorLeaseStore.shared.root.appendingPathComponent("reaper.lock") }
-    static var logURL: URL { SimulatorLeaseStore.shared.root.appendingPathComponent("reaper.log") }
+    public static var lockURL: URL { SimulatorLeaseStore.shared.root.appendingPathComponent("reaper.lock") }
+    public static var logURL: URL { SimulatorLeaseStore.shared.root.appendingPathComponent("reaper.log") }
 
     /// Starts the reaper unless one runs or SimTool holds nothing.
-    static func ensureRunning() {
+    public static func ensureRunning() {
         guard !SimulatorLeaseStore.shared.list().isEmpty, !isRunning() else { return }
         spawn()
     }
 
     /// Whether a reaper holds the lock.
-    static func isRunning() -> Bool {
+    public static func isRunning() -> Bool {
         guard let fd = openLock() else { return false }
         defer { close(fd) }
         if flock(fd, LOCK_EX | LOCK_NB) == 0 {
@@ -132,7 +100,7 @@ enum LeaseReaper {
     /// runs on block SIGTERM and friends, and a child inherits that mask —
     /// a reaper deaf to `kill` would never run its cleanup.
     private static func spawn() {
-        let executable = Bundle.main.executableURL?.path ?? CommandLine.arguments[0]
+        let executable = SelfExecutable.url.path
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
@@ -167,13 +135,20 @@ enum LeaseReaper {
     }
 
     /// The reaper's loop. Returns at once when another reaper holds the lock.
-    static func watch() async {
+    /// `installCleanup` registers what runs when the process is told to stop
+    /// (the CLI's signal trap) and `log` writes a line to the reaper's log —
+    /// both are the caller's, so this layer touches neither a signal handler
+    /// nor standard output.
+    public static func watch(
+        installCleanup: (@escaping @Sendable () async -> Void) -> Void,
+        log: @escaping @Sendable (String) -> Void
+    ) async {
         guard let lock = acquire() else { return }
         var held = lock
         log("watching \(SimulatorLeaseStore.shared.root.path)")
         // Stopping the reaper takes down what only it was watching; a server
         // lets go of its own simulator when it stops.
-        SignalTrap.shared.installCleanup {
+        installCleanup {
             for outcome in await SimulatorLeaseSweep().run(scope: .unserved) where outcome.action != .kept {
                 log(describe(outcome))
             }
@@ -198,7 +173,7 @@ enum LeaseReaper {
         }
     }
 
-    static func describe(_ outcome: SimulatorLeaseSweep.Outcome) -> String {
+    public static func describe(_ outcome: SimulatorLeaseSweep.Outcome) -> String {
         let what: String
         switch outcome.action {
         case .kept: what = "kept"
@@ -223,10 +198,5 @@ enum LeaseReaper {
         try? FileManager.default.createDirectory(at: SimulatorLeaseStore.shared.root, withIntermediateDirectories: true)
         let fd = open(lockURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
         return fd >= 0 ? fd : nil
-    }
-
-    private static func log(_ line: String) {
-        let stamp = ISO8601DateFormatter().string(from: Date())
-        FileHandle.standardOutput.write(Data("\(stamp) [\(getpid())] \(line)\n".utf8))
     }
 }

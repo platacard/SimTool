@@ -824,6 +824,7 @@ public enum SimulatorAppBuildFingerprinter {
         let process = Process()
         process.executableURL = gitURL
         process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
         let stdoutPipe = Pipe()
         process.standardOutput = stdoutPipe
         process.standardError = FileHandle.nullDevice

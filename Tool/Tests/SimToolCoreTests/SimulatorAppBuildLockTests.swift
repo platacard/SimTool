@@ -36,6 +36,33 @@ final class SimulatorAppBuildLockTests: XCTestCase {
         first.release()
     }
 
+    // A waiter whose job was stopped must give the lock up for good: left
+    // to acquire it later, it would hold it for as long as the process lives.
+    func testACancelledWaiterNeverTakesTheLock() async throws {
+        let locks = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: locks) }
+        let first = try await SimulatorAppBuildLock.acquire(paths: ["/work/App/DerivedData"], in: locks)
+
+        let waiting = expectation(description: "the second build waits")
+        let second = Task {
+            try await SimulatorAppBuildLock.acquire(paths: ["/work/App/DerivedData"], in: locks) { _ in waiting.fulfill() }
+        }
+        await fulfillment(of: [waiting], timeout: 5)
+        second.cancel()
+        do {
+            _ = try await second.value
+            XCTFail("a cancelled wait does not acquire")
+        } catch is CancellationError {}
+
+        first.release()
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertFalse(SimulatorAppBuildLock.isHeld(path: "/work/App/DerivedData", in: locks), "nobody holds it: the cancelled waiter let go")
+        let third = try await SimulatorAppBuildLock.acquire(paths: ["/work/App/DerivedData"], in: locks) { message in
+            XCTFail("waited: \(message)")
+        }
+        third.release()
+    }
+
     func testBuildsOfOtherDirectoriesDoNotWait() async throws {
         let locks = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: locks) }

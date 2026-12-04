@@ -2,6 +2,7 @@ import ArgumentParser
 import Foundation
 import SimToolClient
 import SimToolCore
+import SimToolOperations
 import SimToolStream
 
 struct Camera: AsyncParsableCommand {
@@ -50,7 +51,7 @@ struct Camera: AsyncParsableCommand {
         defer { heartbeat.cancel() }
         // A server watching the device owns the camera: it runs the webcam and
         // tells its viewers.
-        let server = ActivityReporter(device: device).servers.first.map { SimToolClient(baseURL: $0) }
+        let server = ActivityReporter(device: device, via: "cli").servers.first.map { SimToolClient(baseURL: $0) }
         switch source?.lowercased() {
         case nil:
             var state = try await server?.camera() ?? SimulatorCamera.state(deviceUDID: udid)
