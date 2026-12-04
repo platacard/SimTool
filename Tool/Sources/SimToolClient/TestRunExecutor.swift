@@ -840,8 +840,8 @@ public final class TestRunExecutor: @unchecked Sendable {
 
     private func attachFailureContext(runner: TestRunner, step: TestStep, index: Int) async {
         var lines: [String] = []
-        let screen = await runner.visibleSummary()
-        if !screen.isEmpty { lines += ["On screen:"] + screen }
+        let screen = await runner.screen()
+        if let outline = screen?.outline, !outline.isEmpty { lines += ["On screen:"] + outline }
         if case .waitFor(let target, _) = step.action {
             let nearest = await runner.nearestTargets(to: target)
             if !nearest.isEmpty { lines += ["Closest matches: " + nearest.joined(separator: ", ")] }
@@ -854,9 +854,9 @@ public final class TestRunExecutor: @unchecked Sendable {
             if let name = await captureScreen(prefix: "failure-step-\(index + 1)") {
                 lines.append("Screenshot: \(name)")
             }
-            if let directory = evidenceDirectory, !screen.isEmpty {
+            if let directory = evidenceDirectory, let dump = screen?.dump, !dump.isEmpty {
                 let name = "failure-step-\(index + 1)-ax.txt"
-                try? screen.joined(separator: "\n").write(
+                try? dump.joined(separator: "\n").write(
                     to: directory.appendingPathComponent(name),
                     atomically: true,
                     encoding: .utf8

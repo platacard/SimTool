@@ -332,10 +332,10 @@ public struct TestTarget: Equatable, Sendable, CustomStringConvertible {
         case .id:
             node.accessibilityIdentifier == query
         case .label:
-            node.label == query || node.title == query
+            AccessibilityText.equals(node.label, query) || AccessibilityText.equals(node.title, query)
         case .text:
             [node.accessibilityIdentifier, node.label, node.title, node.value]
-                .contains { $0?.localizedCaseInsensitiveContains(query) == true }
+                .contains { AccessibilityText.contains($0, query) }
         }
     }
 }

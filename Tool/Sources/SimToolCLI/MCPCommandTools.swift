@@ -66,6 +66,9 @@ struct MCPCommandToolSpec {
         case deeplinkName
         /// `test run` lists the project's tests.
         case projectTests
+        /// `app launch` arms the app's loggers to report to the project's
+        /// server when it runs: `network events` and mocks see nothing otherwise.
+        case appLoggers
     }
 
     var path: [String]
@@ -105,7 +108,7 @@ struct MCPCommandToolSpec {
     static let curated: [MCPCommandToolSpec] = [
         .init(["devices"], annotations: .reads),
         .init(["sessions"], annotations: .reads),
-        .init(["app", "launch"], annotations: .acts, mayRunLong: true, extras: [.launchProfile]),
+        .init(["app", "launch"], annotations: .acts, mayRunLong: true, extras: [.launchProfile, .appLoggers]),
         .init(["input", "tap"], annotations: .acts),
         .init(["input", "long-press"], annotations: .acts),
         .init(["input", "type"], annotations: .acts),
@@ -120,7 +123,9 @@ struct MCPCommandToolSpec {
         .init(["ax", "tree"], annotations: .reads, hidden: ["raw"], defaults: ["flat": .bool(true), "labeled": .bool(true)]),
         .init(["ax", "find"], annotations: .reads, hidden: ["raw"]),
         .init(["logs", "tail"], annotations: MCPToolAnnotations(readOnly: false, destructive: false, idempotent: false, openWorld: false), extras: [.projectApp]),
-        .init(["network", "events"], annotations: .reads, extras: [.projectServer(required: false)]),
+        // Fifteen calls with their bodies are tens of kilobytes: the brief list
+        // finds the call, `method` with `brief: false` reads it whole.
+        .init(["network", "events"], annotations: .reads, defaults: ["brief": .bool(true)], extras: [.projectServer(required: false)]),
         .init(["mock", "set"], annotations: .acts, extras: [.projectServer(required: true)]),
         .init(["mock", "list"], annotations: .reads, extras: [.projectServer(required: true)]),
         .init(["mock", "remove"], annotations: .acts, extras: [.projectServer(required: true)]),
@@ -216,6 +221,10 @@ struct MCPCommandTool {
             parts.append(project.server.map { "Talks to this project's SimTool server at \($0.url)." }
                 ?? "Talks to this project's SimTool server, which is not running: start it with server_start.")
         }
+        if spec.extras.contains(where: { if case .appLoggers = $0 { return true } else { return false } }) {
+            parts.append(project.server.map { "The launch arms the app's SimTool network and state loggers to report to this project's server at \($0.url) — what network_events and mock_* need; pass `server: \"\"` to launch without them." }
+                ?? "This project's SimTool server is not running, so the app's network and state loggers stay off: server_start first for network_events and mock_*.")
+        }
         if spec.exitCodesAreVerdicts {
             parts.append("The JSON report's `verdict` is the answer — satisfied, unsatisfied, inconclusive or infra; a verdict other than satisfied is not a failed call.")
         }
@@ -266,6 +275,10 @@ struct MCPCommandTool {
         if parameter.name == "device" { return "This project's: \(config.simulator)." }
         if parameter.name == "app", spec.extras.contains(where: { if case .projectApp = $0 { return true } else { return false } }) {
             return "Defaults to this project's app, \(config.bundleId); pass \"\" for every process."
+        }
+        if parameter.name == "server", spec.extras.contains(where: { if case .appLoggers = $0 { return true } else { return false } }) {
+            return project.server.map { "Defaults to this project's running server, \($0.url); \"\" launches without the loggers." }
+                ?? "This project's server is not running: without one the loggers stay off."
         }
         return nil
     }
@@ -392,6 +405,10 @@ struct MCPCommandTool {
             case .projectApp:
                 if values["app"] == nil, let config = project.config { values["app"] = .string(config.bundleId) }
                 if values["app"]?.stringValue == "" { values.removeValue(forKey: "app") }
+            case .appLoggers:
+                if names.contains("server"), values["server"] == nil, let server = project.server {
+                    values["server"] = .string(server.url)
+                }
             default:
                 break
             }

@@ -893,15 +893,24 @@ extension Network {
         @Option(name: .customLong("protocol"), help: "Filter by protocol: http, grpc, websocket, or any name the app's logger reports.") var protocolFilter: String?
         @Option(help: "Only the events of this stream session.") var session: String?
         @Option(help: "Return events at or after this ISO-8601 timestamp.") var since: String?
-        @Option(help: "Maximum number of events to return.") var limit: Int = 200
+        @Option(help: "Only the calls whose gRPC method or HTTP path contains this text, case-insensitive — a call as `mock set --method` names it.") var method: String?
+        @Option(help: "Maximum number of events to return: the latest ones.") var limit: Int = 200
+        @Flag(help: "One line of facts per event — time, protocol, request, status, duration, mocked, error — without bodies, headers and metadata. Find the call this way, then read it whole with --method.") var brief = false
         @Option(help: "SimTool server URL for live event queries, for example http://127.0.0.1:3200.") var server: String?
         @Option(help: "SimTool server host for live event queries.") var host: String?
         @Option(help: "SimTool server port for live event queries.") var port: UInt16?
         @OptionGroup var common: CommonJSON
 
+        /// What the server or the app's container is asked for when `--method`
+        /// filters here: every event they hold, so that `--limit` counts the
+        /// matching ones rather than the latest of all.
+        static let everyEvent = 1_000_000
+
         func run() async throws {
             let networkProtocol = protocolFilter.flatMap { $0.isEmpty ? nil : NetworkLoggerProtocol($0) }
-            let payload: NetworkLoggerEventsPayload
+            let methodFilter = method.flatMap { $0.isEmpty ? nil : $0 }
+            let fetchLimit = methodFilter == nil ? limit : Self.everyEvent
+            var payload: NetworkLoggerEventsPayload
             if let serverURL = try serverBaseURL() {
                 let client = SimToolClient(baseURL: serverURL)
                 payload = try await client.networkLoggerEvents(
@@ -909,7 +918,7 @@ extension Network {
                     networkProtocol: networkProtocol,
                     session: session,
                     since: since,
-                    limit: limit
+                    limit: fetchLimit
                 )
             } else {
                 guard let app, !app.isEmpty else {
@@ -919,11 +928,16 @@ extension Network {
                 payload = try await SimulatorNetworkLoggerClient.events(
                     deviceUDID: device.udid,
                     appBundleID: app,
-                    filter: NetworkLoggerEventFilter(networkProtocol: networkProtocol, session: session, since: since, limit: limit)
+                    filter: NetworkLoggerEventFilter(networkProtocol: networkProtocol, session: session, since: since, limit: fetchLimit)
                 )
             }
+            if let methodFilter {
+                payload = Self.filter(payload, method: methodFilter, limit: limit)
+            }
 
-            if common.json {
+            if common.json, brief {
+                try printJSON(Self.brief(payload))
+            } else if common.json {
                 try printJSON(payload)
             } else if payload.events.isEmpty {
                 makeNoora().info("No app-emitted network logger events captured.")
@@ -959,6 +973,61 @@ extension Network {
             return url
         }
 
+        /// The latest `limit` events whose request — as the table shows it: a
+        /// gRPC method, an HTTP method and URL, a stream's channel — contains `method`.
+        static func filter(_ payload: NetworkLoggerEventsPayload, method: String, limit: Int) -> NetworkLoggerEventsPayload {
+            let matching = payload.events.filter { event in
+                [event.displayRequest, event.request.path, event.request.url]
+                    .contains { $0?.localizedCaseInsensitiveContains(method) == true }
+            }
+            return NetworkLoggerEventsPayload(events: Array(matching.suffix(max(0, limit))), warnings: payload.warnings)
+        }
+
+        /// An event as `--brief` prints it.
+        struct BriefEvent: Codable, Equatable {
+            var id: String
+            var timestamp: String
+            var app: String?
+            var `protocol`: String
+            var request: String
+            var status: String?
+            var durationMilliseconds: Int
+            var mocked: Bool
+            var mockRuleId: String?
+            var error: String?
+            var launchId: Int?
+        }
+
+        struct BriefPayload: Codable, Equatable {
+            var eventCount: Int
+            var events: [BriefEvent]
+            var warnings: [String]
+        }
+
+        /// The payload without bodies, headers and metadata: fifteen gRPC calls
+        /// with their bodies run to tens of kilobytes, which an agent reads
+        /// in full to find the one call it needs.
+        static func brief(_ payload: NetworkLoggerEventsPayload) -> BriefPayload {
+            BriefPayload(
+                eventCount: payload.eventCount,
+                events: payload.events.map { event in
+                    BriefEvent(
+                        id: event.id,
+                        timestamp: event.timestamp,
+                        app: event.displayApp.isEmpty ? nil : event.displayApp,
+                        protocol: event.networkProtocol.rawValue,
+                        request: event.displayRequest,
+                        status: event.displayStatus.isEmpty ? nil : event.displayStatus,
+                        durationMilliseconds: Int(event.durationMilliseconds.rounded()),
+                        mocked: event.mocked,
+                        mockRuleId: event.mockRuleId,
+                        error: event.error?.message,
+                        launchId: event.launchId
+                    )
+                },
+                warnings: payload.warnings
+            )
+        }
     }
 }
 
@@ -1497,20 +1566,47 @@ extension AppCommand {
         @Option(name: .customLong("env"), help: "Runtime environment entry for the app process, in KEY=VALUE format. Repeatable.")
         var environment: [String] = []
 
+        @Option(help: "SimTool server URL, for example http://127.0.0.1:3200: arms the app's SimTool network and state loggers to report to it, as `run` and `test run` do — the calls `network events` and mocks need, the state the viewer shows. `networkLogger:` / `stateLogger:` in the config turn one off; an --env entry of the same name wins.")
+        var server: String?
+
         @Argument(parsing: .postTerminator, help: "Launch arguments forwarded verbatim to the app after the bundle id (everything after `--`). Reach the app via CommandLine.arguments, e.g. `-- -DebugFlag 1234`.")
         var launchArguments: [String] = []
 
         @OptionGroup var buildOptions: AppBuildOptions
         @OptionGroup var common: CommonJSON
 
+        /// `--env` over the loggers `--server` arms: what the app is launched with.
+        static func launchEnvironment(
+            given: [String: String],
+            server: String?,
+            physicalDevice: Bool,
+            config: ProjectConfig?
+        ) throws -> [String: String] {
+            guard let server, !server.isEmpty else { return given }
+            guard let url = URL(string: server), let host = url.host, !host.isEmpty else {
+                throw SimToolError("Invalid server URL: \(server)")
+            }
+            // A simulator shares the Mac's loopback, where a server answers
+            // plain HTTP even when its door to the network is HTTPS; a physical
+            // device reaches the server only as it was named.
+            var appFacing = server
+            if !physicalDevice, let port = url.port.flatMap({ UInt16(exactly: $0) }) {
+                appFacing = ProjectConfig.Server(host: host, port: port).appFacingURL
+            }
+            let loggers = AppLoggers(network: config?.networkLogger ?? true, state: config?.stateLogger ?? true)
+            return loggers.launchEnvironment(serverURL: appFacing).merging(given) { _, own in own }
+        }
+
         func run() async throws {
             // A build it starts must not outlive it (`SignalTrap`).
             SignalTrap.shared.installOnce()
-            let launchEnvironment = try SimulatorAppLifecycleClient.parseLaunchEnvironment(environment)
+            let given = try SimulatorAppLifecycleClient.parseLaunchEnvironment(environment)
+            let config = (server ?? "").isEmpty ? nil : try? ProjectConfigLoader.loadIfPresent()
             let selection = try buildOptions.selection()
             let buildCache = SimulatorAppBuildCache(simtoolDirectory: SimToolDirectory.resolve())
             if common.json {
                 let resolved = try await resolveDeviceToDrive(device)
+                let launchEnvironment = try Self.launchEnvironment(given: given, server: server, physicalDevice: resolved.isPhysical, config: config)
                 let heartbeat = SimulatorHold.keepAlive(resolved.udid)
                 defer { heartbeat.cancel() }
                 let payload = try await SimulatorAppLifecycleClient.launch(
@@ -1538,6 +1634,7 @@ extension AppCommand {
                 let idleTimeout = try SimulatorHold.idleTimeout(flag: nil, config: try? ProjectConfigLoader.loadIfPresent())
                 resolved = try await bootSimulatorWithProgress(resolved, idleTimeout: idleTimeout)
             }
+            let launchEnvironment = try Self.launchEnvironment(given: given, server: server, physicalDevice: resolved.isPhysical, config: config)
             let heartbeat = SimulatorHold.keepAlive(resolved.udid)
             defer { heartbeat.cancel() }
             let buildPayload = try await buildAppWithProgress(selection: selection.targeting(resolved), force: buildOptions.force, cache: buildCache)
@@ -1568,6 +1665,11 @@ extension AppCommand {
             ]
             if !payload.launchArguments.isEmpty {
                 takeaways.append("Launch args: \(payload.launchArguments.joined(separator: " "))")
+            }
+            if let reportsTo = launchEnvironment["SIMTOOL_SERVER_URL"], given["SIMTOOL_SERVER_URL"] == nil {
+                let armed = [("network", "SIMTOOL_NETWORK_LOGGER"), ("state", "SIMTOOL_STATE_LOGGER")]
+                    .filter { launchEnvironment[$0.1] == "1" }.map(\.0)
+                takeaways.append("Loggers: \(armed.isEmpty ? "none" : armed.joined(separator: ", ")) → \(reportsTo)")
             }
             makeNoora().success(.alert("Launched app", takeaways: takeaways))
         }

@@ -41,8 +41,10 @@ final class SimToolMCPProvider: MCPToolProvider, @unchecked Sendable {
         label rather than coordinates where you can; wait for the screen with ax_wait or \
         tap_and_wait instead of sleeping. app_launch builds, installs and launches the \
         project's app (`profile` for its launch profiles); test_run runs a YAML test and \
-        answers with a verdict. mock_* and logs_follow need this project's server: \
-        server_start. A call running longer than \(Int(waitBudget)) s answers with a job id: \
+        answers with a verdict. mock_*, logs_follow and the app's network events need this \
+        project's server: server_start, then app_launch — a launch arms the app's loggers to \
+        report to the running server. network_events lists calls briefly; `method` with \
+        `brief: false` reads one whole. A call running longer than \(Int(waitBudget)) s answers with a job id: \
         call job_wait for its answer. A command's parameters are its CLI options in \
         camelCase (--start-x is startX); its errors quote the CLI's spelling.
         """
@@ -125,7 +127,7 @@ final class SimToolMCPProvider: MCPToolProvider, @unchecked Sendable {
             MCPTool(
                 name: "tap_and_wait",
                 title: "Tap, then wait for an element",
-                description: "input_tap and then ax_wait in one call: tap an element (`id`, `label`) or a point (`x`, `y`), then wait for the element the tap should bring (`waitId`, `waitLabel`, `waitText`), or for one to go (`gone`).",
+                description: "input_tap and then ax_wait in one call: tap an element (`id`, `label`) or a point (`x`, `y`), then wait for the element the tap should bring (`waitId`, `waitLabel`, `waitText`), or for one to go (`gone`). What already matched before the tap does not count — the wait is for something new; for an element that stays, ax_wait.",
                 inputSchema: objectSchema([
                     "id": schemaString("Accessibility identifier to tap."),
                     "label": schemaString("Accessibility label to tap."),
@@ -388,14 +390,24 @@ final class SimToolMCPProvider: MCPToolProvider, @unchecked Sendable {
             [id.map { "id \"\($0)\"" }, label.map { "label \"\($0)\"" }, text.map { "text \"\($0)\"" }].compactMap { $0 }.joined(separator: ", ")
         }
 
+        /// A label matches spaces aside: a formatted number's no-break spaces
+        /// read as the spaces the caller typed.
         func matches(_ node: [String: JSONValue]) -> Bool {
             if let id, node["id"]?.stringValue != id { return false }
-            if let label, node["label"]?.stringValue != label { return false }
+            if let label, !AccessibilityText.equals(node["label"]?.stringValue, label) { return false }
             if let text {
                 let fields = ["label", "value", "title"].compactMap { node[$0]?.stringValue }
-                if !fields.contains(where: { $0.localizedCaseInsensitiveContains(text) }) { return false }
+                if !fields.contains(where: { AccessibilityText.contains($0, text) }) { return false }
             }
             return true
+        }
+
+        /// One element on screen: what it says and where it is. The same
+        /// text at another place — a title on the screen a tap opened — is
+        /// another element.
+        static func key(_ node: [String: JSONValue]) -> String {
+            let frame = node["frame"]?.arrayValue?.map(MCPCommandTool.plain).joined(separator: ",") ?? ""
+            return (["id", "label", "value", "type"].map { node[$0].map(MCPCommandTool.plain) ?? "" } + [frame]).joined(separator: "|")
         }
     }
 
@@ -404,21 +416,37 @@ final class SimToolMCPProvider: MCPToolProvider, @unchecked Sendable {
         return try await waitFor(target, gone: arguments["gone"]?.boolValue ?? false, timeout: arguments["timeout"]?.doubleValue, device: arguments["device"]?.stringValue, context: context)
     }
 
-    private func waitFor(_ target: Target, gone: Bool, timeout: Double?, device: String?, context: MCPCallContext) async throws -> MCPCallResult {
+    /// What a read of the screen gave: the flat list of labeled nodes, or the
+    /// failed command's answer to pass on.
+    private enum ScreenRead {
+        case nodes([[String: JSONValue]])
+        case failed(MCPCallResult)
+    }
+
+    private func screenNodes(device: String?, project: MCPProject, timeout: TimeInterval, context: MCPCallContext) async throws -> ScreenRead {
+        var command = ["ax", "tree", "--flat", "--labeled", "--json"]
+        if let device = device ?? (project.explicitConfigPath != nil ? project.config?.simulator : nil) { command.append("--device=\(device)") }
+        let (json, result) = try await runToEnd(command, directory: project.directory, timeout: timeout, context: context)
+        if result.isError { return .failed(result) }
+        return .nodes((json?.objectValue?["nodes"]?.arrayValue ?? []).compactMap(\.objectValue))
+    }
+
+    /// Waits for `target` — or for it to go. A node whose `Target.key` is in
+    /// `seenBefore` does not count: it was there before the action waited on.
+    private func waitFor(_ target: Target, gone: Bool, timeout: Double?, device: String?, seenBefore: Set<String> = [], context: MCPCallContext) async throws -> MCPCallResult {
         guard !target.isEmpty else { throw SimToolError("Name the element: `id`, `label` or `text`.") }
         let project = self.project
         let limit = min(max(timeout ?? 10, 0), waitBudget)
-        var command = ["ax", "tree", "--flat", "--labeled", "--json"]
-        if let device = device ?? (project.explicitConfigPath != nil ? project.config?.simulator : nil) { command.append("--device=\(device)") }
         let started = Date()
         var last: [[String: JSONValue]] = []
         repeat {
-            let (json, result) = try await runToEnd(command, directory: project.directory, timeout: max(limit, 20), context: context)
-            if result.isError { return result }
-            last = (json?.objectValue?["nodes"]?.arrayValue ?? []).compactMap(\.objectValue)
-            let match = last.first(where: target.matches)
+            switch try await screenNodes(device: device, project: project, timeout: max(limit, 20), context: context) {
+            case .failed(let result): return result
+            case .nodes(let nodes): last = nodes
+            }
+            let match = last.first { target.matches($0) && !seenBefore.contains(Target.key($0)) }
             let elapsed = Double(Int(Date().timeIntervalSince(started) * 10)) / 10
-            if gone, match == nil {
+            if gone, last.first(where: target.matches) == nil {
                 return .json(["gone": .bool(true), "elapsedSeconds": .number(elapsed)])
             }
             if !gone, let match {
@@ -430,16 +458,32 @@ final class SimToolMCPProvider: MCPToolProvider, @unchecked Sendable {
         let onScreen = last.prefix(60).map { node in
             ["id", "label", "value"].compactMap { key in node[key]?.stringValue.map { "\(key)=\($0)" } }.joined(separator: " ")
         }
-        let what = gone ? "still on screen" : "not on screen"
+        var message = "\(target.description) is \(gone ? "still on screen" : "not on screen") after \(Int(limit)) s."
+        if !gone, last.contains(where: target.matches) {
+            message = "Only what was on screen before the tap matches \(target.description) — nothing new appeared in \(Int(limit)) s. The tap may not have changed the screen; to wait for an element that stays, ax_wait."
+        }
         return .json([
             gone ? "gone" : "found": .bool(false),
-            "message": .string("\(target.description) is \(what) after \(Int(limit)) s."),
+            "message": .string(message),
             "onScreen": .array(onScreen.map { .string($0) }),
         ], isError: true)
     }
 
+    /// Taps, then waits for what the tap brings. What matched the wait before
+    /// the tap is left out: a `waitText` of "Save" already on the screen being
+    /// left would otherwise answer at once, before the next screen came.
     private func tapAndWait(_ arguments: [String: JSONValue], context: MCPCallContext) async throws -> MCPCallResult {
         let project = self.project
+        let target = Target(id: arguments["waitId"]?.stringValue, label: arguments["waitLabel"]?.stringValue, text: arguments["waitText"]?.stringValue)
+        guard !target.isEmpty else { throw SimToolError("Name the element to wait for: `waitId`, `waitLabel` or `waitText`.") }
+        let gone = arguments["gone"]?.boolValue ?? false
+        var seenBefore: Set<String> = []
+        if !gone {
+            switch try await screenNodes(device: arguments["device"]?.stringValue, project: project, timeout: 20, context: context) {
+            case .failed(let result): return result
+            case .nodes(let nodes): seenBefore = Set(nodes.filter(target.matches).map(Target.key))
+            }
+        }
         var tap = ["input", "tap", "--json"]
         for key in ["id", "label", "x", "y", "device"] {
             guard let value = arguments[key] else { continue }
@@ -448,8 +492,7 @@ final class SimToolMCPProvider: MCPToolProvider, @unchecked Sendable {
         if arguments["device"] == nil, project.explicitConfigPath != nil, let simulator = project.config?.simulator { tap.append("--device=\(simulator)") }
         let (tapped, tapResult) = try await runToEnd(tap, directory: project.directory, timeout: waitBudget, context: context)
         if tapResult.isError { return tapResult }
-        let target = Target(id: arguments["waitId"]?.stringValue, label: arguments["waitLabel"]?.stringValue, text: arguments["waitText"]?.stringValue)
-        var waited = try await waitFor(target, gone: arguments["gone"]?.boolValue ?? false, timeout: arguments["timeout"]?.doubleValue, device: arguments["device"]?.stringValue, context: context)
+        var waited = try await waitFor(target, gone: gone, timeout: arguments["timeout"]?.doubleValue, device: arguments["device"]?.stringValue, seenBefore: seenBefore, context: context)
         var structured = waited.structured ?? [:]
         structured["tap"] = tapped ?? .object([:])
         waited.structured = structured

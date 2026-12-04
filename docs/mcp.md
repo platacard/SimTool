@@ -66,11 +66,11 @@ are made here, where one command is not the shape an agent needs.
 
 | Generated from a command | |
 | --- | --- |
-| `app_launch` | Build, install and launch the project's app; `profile` picks a launch profile of the config. |
+| `app_launch` | Build, install and launch the project's app; `profile` picks a launch profile of the config. With the project's server running, the launch arms the app's network and state loggers to report to it (`server: ""` launches without them). |
 | `input_tap`, `input_long_press`, `input_swipe`, `input_scroll`, `input_type`, `input_paste`, `input_button`, `input_keyboard` | Drive the screen — by accessibility id or label where the command takes one, else by point. |
 | `ax_tree`, `ax_find` | The accessibility tree; `ax_tree` answers with the flat list of labeled nodes unless told otherwise. |
 | `logs_tail` | A few seconds of the app's log, scoped to the project's app. |
-| `network_events` | The app's network traffic, from the project's server or the app's own container. |
+| `network_events` | The app's network traffic, from the project's server or the app's own container: one line of facts a call (`brief`) unless `brief: false`; `method` picks the calls of one gRPC method or HTTP path. |
 | `mock_set`, `mock_list`, `mock_remove`, `mock_clear` | Mocks on the project's server. |
 | `test_run`, `test_list` | Run a YAML test; its verdict is the answer. |
 | `deeplink_open` | Open one of the config's `deeplinks:` by name. |
@@ -83,7 +83,7 @@ are made here, where one command is not the shape an agent needs.
 | `server_start`, `server_stop` | The project's SimTool server, started detached (`serve --detach`) or the one already running; it outlives the session. Mocks and `logs_follow` need it. |
 | `logs_follow` | Log lines the server captures, read on from a cursor: call without `since` to start, then with the last `cursor`. |
 | `ax_wait` | Wait until an element is there — or, with `gone`, until it is not — instead of sleeping. |
-| `tap_and_wait` | A tap and the wait for what it should bring, in one call. |
+| `tap_and_wait` | A tap and the wait for what it should bring, in one call; what matched before the tap does not count. |
 | `job_wait`, `job_cancel` | The answer of a call that outlived its wait; stopping it. |
 
 ### How the tools are generated
@@ -122,7 +122,8 @@ From `.simtool/config.yml`, read on every `tools/list` and every call:
 - `deeplinks:` are `deeplink_open`'s `name` enum;
 - the tests under `.simtool/tests` are listed in `test_run`'s description;
 - the project's running server (`server.port`) is where `mock_*` and
-  `network_events` go, without being told.
+  `network_events` go, and what `app_launch` arms the app's loggers to report
+  to, without being told.
 
 ## Long calls
 

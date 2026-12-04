@@ -47,25 +47,52 @@ public struct TestRunner {
         return URL(fileURLWithPath: expanded, relativeTo: directory ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)).standardizedFileURL
     }
 
-    /// Flat "type id label" lines of what is currently on screen, for failure
-    /// logs.
-    public func visibleSummary(limit: Int = 40) async -> [String] {
-        guard let tree = try? await client.accessibilityTree() else { return [] }
+    /// "type id label" lines of what is currently on screen, for failure
+    /// logs: the outline a note shows and the whole tree the `-ax.txt` keeps,
+    /// from one read. Nil when the tree cannot be read.
+    public func screen(outline limit: Int = 40) async -> (outline: [String], dump: [String])? {
+        guard let tree = try? await client.accessibilityTree() else { return nil }
+        return (Self.summary(of: tree, limit: limit), Self.dump(of: tree))
+    }
+
+    /// The first `limit` elements, breadth first: the screen's outline, short
+    /// enough for a failure note.
+    public static func summary(of tree: AccessibilityTreePayload, limit: Int) -> [String] {
         var lines: [String] = []
         var queue = tree.roots
         while !queue.isEmpty, lines.count < limit {
             let node = queue.removeFirst()
             queue.append(contentsOf: node.children)
-            var parts: [String] = []
-            if let type = node.type ?? node.role { parts.append(type) }
-            // Underscore-prefixed identifiers are private SwiftUI/UIKit hosting
-            // wrappers — noise that buries the meaningful elements.
-            if let id = node.accessibilityIdentifier, !id.isEmpty, !id.hasPrefix("_") { parts.append("id=\(id)") }
-            if let label = node.label, !label.isEmpty { parts.append("label=\(label)") }
-            if let value = node.value, !value.isEmpty { parts.append("value=\(value)") }
-            if parts.count > 1 { lines.append(parts.joined(separator: " ")) }
+            if let line = line(for: node) { lines.append(line) }
         }
         return lines
+    }
+
+    /// Every element on screen, each under its parent — what the failure's
+    /// `-ax.txt` keeps. The note's outline stops at forty elements, which on a
+    /// sheet over a screen are the screen's: the sheet's own fields, deeper
+    /// down, never made it into the file that is there to show them.
+    public static func dump(of tree: AccessibilityTreePayload) -> [String] {
+        var lines: [String] = []
+        func visit(_ node: AccessibilityNode, depth: Int) {
+            let shown = line(for: node)
+            if let shown { lines.append(String(repeating: "  ", count: depth) + shown) }
+            for child in node.children { visit(child, depth: shown == nil ? depth : depth + 1) }
+        }
+        for root in tree.roots { visit(root, depth: 0) }
+        return lines
+    }
+
+    /// "type id=… label=… value=…", or nil for a node with nothing to show.
+    private static func line(for node: AccessibilityNode) -> String? {
+        var parts: [String] = []
+        if let type = node.type ?? node.role { parts.append(type) }
+        // Underscore-prefixed identifiers are private SwiftUI/UIKit hosting
+        // wrappers — noise that buries the meaningful elements.
+        if let id = node.accessibilityIdentifier, !id.isEmpty, !id.hasPrefix("_") { parts.append("id=\(id)") }
+        if let label = node.label, !label.isEmpty { parts.append("label=\(label)") }
+        if let value = node.value, !value.isEmpty { parts.append("value=\(value)") }
+        return parts.count > 1 ? parts.joined(separator: " ") : nil
     }
 
     /// The elements on screen whose text is closest to a missed target — the

@@ -164,7 +164,11 @@ swift run simtool app cache prune --older-than 30 --delete
 ```
 
 Pass runtime flags to the launched app with repeatable `--env KEY=VALUE`
-options. This is useful for enabling app-side SimTool diagnostics:
+options. `--server` arms the app-side SimTool network and state loggers to
+report to that server — the same variables `run` and `test run` set
+(`SIMTOOL_NETWORK_LOGGER`, `SIMTOOL_STATE_LOGGER`, `SIMTOOL_SERVER_URL`); the
+config's `networkLogger:` / `stateLogger:` turn one off, and an `--env` entry
+of the same name wins:
 
 ```sh
 swift run simtool serve --detach --json --port 3311
@@ -172,10 +176,10 @@ swift run simtool app launch \
   --device <udid-or-name> \
   --workspace MyApp.xcworkspace \
   --scheme MyApp \
-  --env SIMTOOL_NETWORK_LOGGER=1 \
-  --env SIMTOOL_SERVER_URL=http://127.0.0.1:3311 \
+  --server http://127.0.0.1:3311 \
   --json
-swift run simtool network events --server http://127.0.0.1:3311 --json
+swift run simtool network events --server http://127.0.0.1:3311 --brief --json   # one line of facts a call
+swift run simtool network events --server http://127.0.0.1:3311 --method GetProfile --json   # those calls, whole
 swift run simtool network events --server http://127.0.0.1:3311 --protocol websocket --session <id>
 ```
 
