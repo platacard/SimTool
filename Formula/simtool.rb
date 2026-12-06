@@ -1,12 +1,14 @@
 class Simtool < Formula
   desc "Stream and automate Apple Simulators"
   homepage "https://github.com/platacard/SimTool"
-  url "https://github.com/platacard/SimTool/releases/download/v1.2.1/simtool-v1.2.1-macos-arm64.tar.gz"
-  version "1.2.1"
-  sha256 "951d6124c2967e26c3c6a34c45c3989ee3ade748038c88235509f36e8d91d20c"
+  url "https://github.com/platacard/SimTool/releases/download/v1.3.0/simtool-v1.3.0-macos-arm64.tar.gz"
+  version "1.3.0"
+  sha256 "17901d89ac848c2dd601a6a75487a2142f5f6f9e7b49d661bff1da973a3987c0"
 
   def install
     bin.install "bin/simtool"
+    # SimTool's own AXe, which it runs from libexec/axe.
+    libexec.install "libexec/axe" if File.directory?("libexec/axe")
     prefix.install "README.md" if File.exist?("README.md")
   end
 
@@ -14,13 +16,16 @@ class Simtool < Formula
     <<~EOS
       SimTool requires local Apple simulator tooling.
       Install Xcode or Command Line Tools, select it with xcode-select, and install simulator runtimes.
-      AXe 2 or later (brew install cameroncooke/axe/axe) drives the accessibility tree,
-      typing and buttons, and every physical iPhone or iPad; simulators stream without it.
-      Run: simtool doctor
+      SimTool carries its own AXe, which drives the accessibility tree, typing and buttons,
+      and every physical iPhone or iPad. AXe is GPL-3.0 software: #{libexec}/axe/LICENSE.
+      Add it to your coding agent (.mcp.json):
+        {"mcpServers":{"simtool":{"command":"simtool","args":["mcp"]}}}
+      The viewer, for people: simtool serve --web
     EOS
   end
 
   test do
     assert_match "Stream and automate Apple Simulators", shell_output("#{bin}/simtool --help")
+    assert_match version.to_s, shell_output("#{bin}/simtool --version")
   end
 end
