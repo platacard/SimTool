@@ -580,7 +580,7 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "axYamlStep({ accessibilityIdentifier: 'About', label: 'About us' })"), #"- tap: { id: "About" }"#)
         XCTAssertEqual(value(context, "axYamlStep({ label: ' Settings ' })"), #"- tap: { label: "Settings" }"#)
         XCTAssertEqual(value(context, "axYamlStep({ frame: { x: 10, y: 20, width: 100, height: 40 } })"), "- tap: { x: 60, y: 40 }", "a nameless element is tapped at its centre")
-        XCTAssertEqual(value(context, "axCliCommand({ label: \"Bob's\" })"), #"simtool input tap --label 'Bob'\''s'"#)
+        XCTAssertEqual(value(context, "axToolCall({ label: \"Bob's\" })"), #"input_tap {"label":"Bob's"}"#)
         XCTAssertEqual(value(context, "axSelectorCount([{ title: 'Done', children: [{ label: ' Done ' }, { accessibilityIdentifier: 'Done' }] }], { key: 'label', value: 'Done' })"), "2",
                        "a label matches a label or a title, never an id")
     }
@@ -610,7 +610,7 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "axYamlStep(row.children[0], roots)"), #"- tap: { label: "Row 0" }"#, "its id is shared with the row; its label is not")
         XCTAssertEqual(value(context, "axYamlStep(cardOverlay, roots)"), "- tap: { x: 157, y: 419 }",
                        "nothing at its centre is unique: the centre, never an ambiguous id")
-        XCTAssertEqual(value(context, "axCliCommand(lone, roots)"), "simtool input tap --x 310 --y 610")
+        XCTAssertEqual(value(context, "axToolCall(lone, roots)"), #"input_tap {"x":310,"y":610}"#)
         XCTAssertEqual(value(context, "axYamlStep(overlay)"), #"- tap: { id: "TouchOverlayView" }"#, "without the tree, as before")
         XCTAssertEqual(value(context, "axIsAnonymous({ role: 'AXGroup', label: '  ' })"), "true")
         XCTAssertEqual(value(context, "axRoleName({ role: 'AXButton' })"), "Button")
@@ -1005,13 +1005,25 @@ final class WebViewerActivityLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "gestureRatios({ from: { x: 1, y: 1 }, to: { x: 1, y: 1 } }, null)"), "null")
     }
 
-    func testATouchCopiesAsTheCommandThatRepeatsIt() throws {
+    func testATouchCopiesAsTheToolCallThatRepeatsIt() throws {
         let context = try makeContext()
-        XCTAssertEqual(value(context, "activityCommand({ kind: 'tap', gesture: { from: { x: 201.4, y: 339.6 }, to: { x: 201.4, y: 339.6 }, press: 0.06 } })"),
-                       "simtool input tap --x 201 --y 340")
-        XCTAssertEqual(value(context, "activityCommand({ kind: 'scroll', gesture: { from: { x: 201, y: 655 }, to: { x: 201, y: 345 }, press: 0 } })"),
-                       "simtool input swipe --start-x 201 --start-y 655 --end-x 201 --end-y 345")
-        XCTAssertEqual(value(context, "activityCommand({ kind: 'type', title: 'Type “a”' })"), "")
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'tap', gesture: { from: { x: 201.4, y: 339.6 }, to: { x: 201.4, y: 339.6 }, press: 0.06 } })"),
+                       #"input_tap {"x":201,"y":340}"#)
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'scroll', gesture: { from: { x: 201, y: 655 }, to: { x: 201, y: 345 }, press: 0 } })"),
+                       #"input_swipe {"startX":201,"startY":655,"endX":201,"endY":345}"#)
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'type', title: 'Type “a”' })"), "")
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'long-press', gesture: { from: { x: 10, y: 20 }, to: { x: 10, y: 20 }, press: 0.6 } })"),
+                       #"input_long_press {"x":10,"y":20,"duration":0.6}"#)
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'fling', gesture: { from: { x: 1, y: 2 }, to: { x: 3, y: 4 }, press: 0 } })"),
+                       #"input_swipe {"startX":1,"startY":2,"endX":3,"endY":4,"hold":0}"#)
+    }
+
+    func testWhoReportedAnActivityReadsAsAName() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "activityVia({ via: 'mcp' })"), "MCP")
+        XCTAssertEqual(value(context, "activityVia({ via: 'cli' })"), "the command line")
+        XCTAssertEqual(value(context, "activityVia({ via: 'something-new' })"), "something-new")
+        XCTAssertEqual(value(context, "activityVia({})"), "")
     }
 
     func testAgesReadInSecondsThenMinutes() throws {
@@ -1254,12 +1266,11 @@ final class WebViewerReviewLogicTests: XCTestCase {
     func testComparisonNotesNameWhatSkewsIt() throws {
         let context = try makeContext()
         context.evaluateScript("""
-        var rec = (extra) => Object.assign({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'localNetwork' }, app: 'com.example.app', picturePaused: true }, extra || {});
+        var rec = (extra) => Object.assign({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'localNetwork' }, app: 'com.example.app' }, extra || {});
         """)
         XCTAssertEqual(value(context, "perfCompareNotes(rec(), rec()).length"), "0")
         XCTAssertEqual(value(context, "perfCompareNotes(rec(), rec({ device: { name: 'iPhone 15', osVersion: 'iOS 26.0' } }))[0]"), "Different devices: A is iPhone Air iOS 27.2.1, B is iPhone 15 iOS 26.0.")
         XCTAssertEqual(value(context, "perfCompareNotes(rec(), rec({ app: null }))[0]"), "Different apps: A is com.example.app, B is none.")
-        XCTAssertTrue(value(context, "perfCompareNotes(rec({ picturePaused: false }), rec())[0]").hasPrefix("The picture was paused for B but not for A"))
         XCTAssertTrue(value(context, "perfCompareNotes(rec(), rec({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'wired' } }))[0]").hasPrefix("B was recorded over cable"))
         XCTAssertTrue(value(context, "perfCompareNotes(rec({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'wired' } }), rec({ device: { name: 'iPhone Air', osVersion: 'iOS 27.2.1', transport: 'wired' } }))[0]").hasPrefix("Both were recorded over cable"))
         XCTAssertEqual(value(context, "perfCompareNotes(rec({ device: null }), rec({ device: null })).length"), "0")
@@ -1349,6 +1360,17 @@ final class WebViewerReviewLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "launchEntryLabel({ profile: null, arguments: ['-UseProxy', 'YES'], environment: { LOG_LEVEL: 'debug', B: '1' } })"), "-UseProxy YES · 2 env")
         XCTAssertEqual(value(context, "launchEntryLabel({ profile: null, arguments: [], environment: {} })"), "No arguments")
         XCTAssertEqual(value(context, "launchEntryLabel({ profile: null, arguments: [], environment: { K: 'V' } })"), "No arguments · 1 env")
+    }
+
+    func testTheAgentsLaunchIsSpelledOutInFull() throws {
+        let context = try makeContext()
+        XCTAssertEqual(json(context, "launchEntryLines({ profile: null, arguments: ['-UITests', 'YES', '-Name', 'a b'], environment: { LOG: '1', API_URL: 'https://example.test/v1?x=1' } })"),
+                       #"{"arguments":"-UITests YES -Name \"a b\"","environment":["API_URL=https://example.test/v1?x=1","LOG=1"]}"#)
+        XCTAssertEqual(json(context, "launchEntryLines({ profile: 'staging', arguments: ['-Verbose'], environment: {} })"),
+                       #"{"arguments":"profile staging + -Verbose","environment":[]}"#)
+        XCTAssertEqual(json(context, "launchEntryLines({ profile: null, arguments: [], environment: {} })"),
+                       #"{"arguments":"No arguments","environment":[]}"#)
+        XCTAssertEqual(json(context, "launchEntryLines(null)"), #"{"arguments":"No arguments","environment":[]}"#)
     }
 
     func testTheAppFilterMatchesNameAndBundleIdByWords() throws {

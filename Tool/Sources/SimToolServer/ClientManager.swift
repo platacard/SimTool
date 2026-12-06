@@ -155,6 +155,8 @@ final class StreamClient: @unchecked Sendable {
     private var queued = 0
     /// When the write in progress began; nil between writes.
     private var writingSince: Date?
+    /// When the last write ended: the connection's start, before any.
+    private var lastWriteAt = Date()
     /// Nothing decodes until a keyframe: at the start, and after a skip.
     private var needsKeyframe = true
     /// A keyframe was asked for since this client last needed one. A new
@@ -221,6 +223,23 @@ final class StreamClient: @unchecked Sendable {
         return .queued
     }
 
+    /// Four zero bytes: a record of no length, which a viewer skips.
+    static let probe = Data(count: 4)
+
+    /// Asks the connection whether it is still there, when nothing went to
+    /// it for `quiet` seconds: a screen that gives no picture — a device out
+    /// of reach, a stream that has not started — writes nothing, and a
+    /// client that left is only found by writing to it. Without this each
+    /// one that left kept its thread of the server for good.
+    func probeIfQuiet(for quiet: TimeInterval = 2, now: Date = Date()) {
+        let due = lock.withLock { () -> Bool in
+            guard !closed, writer != nil, queued == 0, now.timeIntervalSince(lastWriteAt) >= quiet else { return false }
+            queued += 1
+            return true
+        }
+        if due { writes.async { self.write(Self.probe) } }
+    }
+
     private func write(_ data: Data) {
         lock.lock()
         guard !closed, let writer else {
@@ -233,6 +252,7 @@ final class StreamClient: @unchecked Sendable {
         let written = writer(data)
         lock.lock()
         writingSince = nil
+        lastWriteAt = Date()
         queued = max(0, queued - 1)
         if !written { closed = true }
         let ask = written && queued == 0 && needsKeyframe && !askedForKeyframe

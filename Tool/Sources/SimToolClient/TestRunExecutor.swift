@@ -545,7 +545,7 @@ public final class TestRunExecutor: @unchecked Sendable {
             infraReason = "Strict mock `\(unfired.method)` never answered a call in SimTool's proxy. Check the method path against the Network tab — and whether the app answers that call itself (mocks of its own, a cache, a call it blocks): such a call never reaches the network and shows only in the app's OSLog."
         } else if let unfired = evidence.mocks.first(where: { $0.strict && $0.hits == 0 }) {
             infraReason = evidence.sawNetworkEvents
-                ? "Strict mock `\(unfired.method)` never intercepted a call. Check the method path against `simtool network events --protocol grpc`, and that a `body:` decodes into the method's response type — a body the app cannot decode is ignored and the real backend answers."
+                ? "Strict mock `\(unfired.method)` never intercepted a call. Check the method path against the `network_events` tool (`protocol` grpc), and that a `body:` decodes into the method's response type — a body the app cannot decode is ignored and the real backend answers."
                 : "Strict mock `\(unfired.method)` never fired and the app reported no network events at all. Launch with the network logger armed (`SIMTOOL_NETWORK_LOGGER=1`, `SIMTOOL_SERVER_URL=…`) and make sure the build links SimToolNetworkLogger."
         }
 
@@ -864,8 +864,8 @@ public final class TestRunExecutor: @unchecked Sendable {
 
     private func attachFailureContext(runner: TestRunner, step: TestStep, index: Int) async {
         var lines: [String] = []
-        let screen = await runner.visibleSummary()
-        if !screen.isEmpty { lines += ["On screen:"] + screen }
+        let screen = await runner.screen()
+        if let outline = screen?.outline, !outline.isEmpty { lines += ["On screen:"] + outline }
         if case .waitFor(let target, _) = step.action {
             let nearest = await runner.nearestTargets(to: target)
             if !nearest.isEmpty { lines += ["Closest matches: " + nearest.joined(separator: ", ")] }
@@ -878,9 +878,9 @@ public final class TestRunExecutor: @unchecked Sendable {
             if let name = await captureScreen(prefix: "failure-step-\(index + 1)") {
                 lines.append("Screenshot: \(name)")
             }
-            if let directory = evidenceDirectory, !screen.isEmpty {
+            if let directory = evidenceDirectory, let dump = screen?.dump, !dump.isEmpty {
                 let name = "failure-step-\(index + 1)-ax.txt"
-                try? screen.joined(separator: "\n").write(
+                try? dump.joined(separator: "\n").write(
                     to: directory.appendingPathComponent(name),
                     atomically: true,
                     encoding: .utf8

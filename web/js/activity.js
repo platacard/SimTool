@@ -94,7 +94,7 @@ function activityEmpty() {
     node.append(el("button", { class: "btn btn-sm", type: "button", text: "Show all actions", onclick: () => { activity.who = "all"; store("activity.who", "all"); activityWho.sync(); activityFilter.clear(); } }));
     return node;
   }
-  return el("div", { class: "empty", html: "<b>Nothing has acted on the device yet</b>Taps, scrolls, typing and launches from <code>simtool input</code>, the HTTP API and test runs appear here as they happen — and on the screen, in course ink, where the finger went — and so do the taps, swipes and typing of a person on this screen." });
+  return el("div", { class: "empty", html: "<b>Nothing has acted on the device yet</b>Taps, scrolls, typing and launches from a coding agent's MCP tools, the HTTP API and test runs appear here as they happen — and on the screen, in course ink, where the finger went — and so do the taps, swipes and typing of a person on this screen." });
 }
 
 function activityVisible() {
@@ -103,7 +103,7 @@ function activityVisible() {
     if (entry.id < activity.cleared) return false;
     if (activity.who !== "all" && entry.actor !== activity.who) return false;
     if (!query && !chips.length) return true;
-    const hay = [entry.title, entry.detail, entry.kind, ACTOR_NAMES[entry.actor], entry.via, entry.error].filter(Boolean).join(" ").toLowerCase();
+    const hay = [entry.title, entry.detail, entry.kind, ACTOR_NAMES[entry.actor], activityVia(entry), entry.error].filter(Boolean).join(" ").toLowerCase();
     return matchesFilters(hay, chips, query);
   }), activity.sort);
 }
@@ -130,10 +130,10 @@ function renderActivity() {
 }
 
 function activityMenu(entry) {
-  const command = activityCommand(entry);
+  const command = activityToolCall(entry);
   return [
     { icon: "pick", label: "Show on the screen", disabled: !entry.gesture || app.dataset.mode === "replay", run: () => markActivity(entry, { replay: true }) },
-    { icon: "terminal", label: "Copy as command", disabled: !command, run: () => copyText(command, "Command copied") },
+    { icon: "terminal", label: "Copy as tool call", disabled: !command, run: () => copyText(command, "Tool call copied") },
     { icon: "copy", label: "Copy the action", run: () => copyText(entry.title + (entry.detail ? " — " + entry.detail : ""), "Copied") },
     "-",
     { icon: "filter", label: "Show only " + (ACTOR_NAMES[entry.actor] || entry.actor), run: () => { activity.who = entry.actor; store("activity.who", entry.actor); activityWho.sync(); renderActivity(); } }
@@ -144,7 +144,7 @@ function renderActivityDetail() {
   const entry = activity.selected;
   showDetail(activityView.panel, !!entry);
   if (!entry) return;
-  const command = activityCommand(entry);
+  const command = activityToolCall(entry);
   const ms = entry.endedAt ? Date.parse(entry.endedAt) - Date.parse(entry.at) : NaN;
   const gesture = entry.gesture;
   const point = (p) => Math.round(p.x) + ", " + Math.round(p.y) + " pt";
@@ -167,12 +167,12 @@ function renderActivityDetail() {
       Screen: gesture.screen ? Math.round(gesture.screen.width) + " × " + Math.round(gesture.screen.height) + " pt" : ""
     });
   }
-  if (command) body += '<div class="sec">Repeat it</div><div class="snippet"><pre class="code" translate="no">' + escapeHTML(command) + '</pre><button class="tb-btn" type="button" data-act="copy-command" aria-label="Copy the command" data-tip="Copy the command">' + icon("copy", "ic-sm") + "</button></div>";
+  if (command) body += '<div class="sec">Repeat it</div><div class="snippet"><pre class="code" translate="no">' + escapeHTML(command) + '</pre><button class="tb-btn" type="button" data-act="copy-command" aria-label="Copy the tool call" data-tip="Copy the tool call">' + icon("copy", "ic-sm") + "</button></div>";
   patchPane(activityView.detail, String(entry.id) + "|" + entry.revision,
     '<div class="dhead">' + actorTag(entry) + '<span class="dtitle ui" translate="no">' + escapeHTML(entry.title) + "</span>" +
       '<div class="dactions">' + (gesture ? '<button class="btn btn-sm btn-course" type="button" data-act="show">' + icon("pick", "ic-sm") + "Show on the screen</button>" : "") +
       '<button class="tb-btn" type="button" data-act="close" aria-label="Close the details">' + icon("close") + "</button></div></div>" +
-    '<div class="dmeta"><span>' + escapeHTML(formatClock(entry.at, true)) + "</span>" + (entry.via ? "<span>via " + escapeHTML(entry.via) + "</span>" : "") + "<span>" + activityResult(entry) + "</span></div>" +
+    '<div class="dmeta"><span>' + escapeHTML(formatClock(entry.at, true)) + "</span>" + (entry.via ? "<span>via " + escapeHTML(activityVia(entry)) + "</span>" : "") + "<span>" + activityResult(entry) + "</span></div>" +
     '<div class="dbody">' + body + "</div>");
 }
 
@@ -180,7 +180,7 @@ activityView.detail.addEventListener("click", (event) => {
   const action = event.target.closest("[data-act]");
   if (!action || !activity.selected) return;
   if (action.dataset.act === "show") markActivity(activity.selected, { replay: true });
-  if (action.dataset.act === "copy-command") copyText(activityCommand(activity.selected), "Command copied");
+  if (action.dataset.act === "copy-command") copyText(activityToolCall(activity.selected), "Tool call copied");
   if (action.dataset.act === "close") { activityList.select(null); activityList.focus(); }
 });
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// What `simtool doctor` says about driving an iPhone Duo: a runtime that can
+/// What the `doctor` tool says about driving an iPhone Duo: a runtime that can
 /// run one, and, for each booted one, whether Device Hub has taken its input.
 public enum FoldableReadiness {
     public static let duoDeviceType = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"

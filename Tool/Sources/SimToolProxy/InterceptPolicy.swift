@@ -7,7 +7,7 @@ import SimToolCore
 /// SimTool's interception authority (pinning, or the authority not installed),
 /// or the proxy's own bridge broke — is `degraded`: from then on it goes
 /// through as it is too, so the app keeps working without a log, until the
-/// server restarts or `simtool proxy reset <host>`.
+/// server restarts or the `proxy` tool's action `reset` names it.
 public final class InterceptPolicy: @unchecked Sendable {
     public enum Mode: String, Codable, Equatable, Sendable {
         case mitm, blind, degraded

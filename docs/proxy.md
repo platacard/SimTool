@@ -29,8 +29,9 @@ network:
   intercept: [api.example.com, "*.example.net"]   # exact names, or every name under a domain
 ```
 
-`simtool serve` (and `simtool run`) is then in **proxy mode** for the apps it
-launches:
+`simtool serve` — the server `server_start` starts — is then in **proxy
+mode** for the apps SimTool launches (`app_launch`, the viewer's Launch, test
+runs):
 
 - each launch gets `SIMTOOL_PROXY_URL=http://<launch>:<token>@127.0.0.1:<port>`
   and `SIMTOOL_NETWORK_LOGGER=0`: the proxy logs the app's calls, the network
@@ -45,8 +46,8 @@ launches:
 `serve --no-intercept`, or a config without `network.intercept`, turns proxy
 mode off: the app is launched with its own network logger, as before.
 
-`simtool test run` launches its app the same way when its server is in proxy
-mode; the test's network evidence is the proxy's.
+`test_run` launches its app the same way when its server is in proxy mode;
+the test's network evidence is the proxy's.
 
 ## What is decrypted
 
@@ -75,8 +76,8 @@ interception authority, refuses the proxy's certificate. The proxy logs it
 once (a `tls` row: "the app did not trust SimTool's interception authority for
 …"), takes the host off decryption and lets every later connection to it
 through as it is, so the app keeps working without a log of that host. The
-Network tab and `simtool proxy` say so. `simtool proxy reset <host>` (or a
-restart of the server) tries it again.
+Network tab and the `proxy` tool (`simtool mcp --all-tools`) say so. The `proxy` tool's action `reset`
+with `hostName` (or a restart of the server) tries it again.
 
 ## The interception authority
 
@@ -87,8 +88,9 @@ other site to a device that trusts it. It lives in
 `~/Library/Application Support/SimTool/network/interception/` (moved with
 `SIMTOOL_NETWORK_HOME`), its key readable by you alone, and is valid two
 years; each host's certificate is issued on first use (397 days) and kept.
-A list that grows past what it covers makes a new one; `simtool proxy ca`
-lists them, `--prune` removes all but the one in use.
+A list that grows past what it covers makes a new one; the `proxy` tool's
+action `authority` lists them, `prune-authorities` removes all but the one in
+use.
 
 - **A simulator** is given it by the server, once per simulator
   (`simctl keychain <udid> add-root-cert`). simctl cannot take one root out
@@ -171,12 +173,12 @@ network:
 - `cacheKey` prints the schemas' version — a commit, a pipeline id. The set is
   kept in `.simtool/cache/protobuf/` by that key and the command: the same key
   builds nothing. Without `cacheKey` it builds when nothing is cached, and on
-  `simtool proxy protobuf refresh`.
+  the `proxy` tool's action `refresh-schemas`.
 - `descriptorSets` are read as they are, and again when the file changes.
 - A build that fails leaves the last set that built in use (`stale`); without
   one the proxy shows numbered fields and refuses mock rules that need a
-  schema, saying why. `simtool proxy`, `simtool doctor` (`protobuf schemas`)
-  and `GET /api/v1/proxy` say which it is.
+  schema, saying why. The `proxy` tool, `doctor` (`protobuf schemas`) and
+  `GET /api/v1/proxy` say which it is.
 
 The machine needs what the command needs — for buf, `buf` itself
 (`brew install bufbuild/buf/buf`), the schemas' repository, and the first time
@@ -206,7 +208,7 @@ true` keeps no gRPC bodies of the listed hosts at all.
 
 ## Mocks
 
-In proxy mode the proxy answers the mock rules — `simtool mock set`,
+In proxy mode the proxy answers the mock rules — `mock_set`,
 `POST /api/v1/mocks` and a test's `mocks:` ([tests](tests.md#mocks-in-proxy-mode)).
 A rule is matched as each request reaches the proxy, so it holds from the
 moment it is posted; the app needs no code for it and its own poller is not
@@ -222,8 +224,8 @@ asked.
   type of each method its `method` glob matches is refused with the path to
   the bad field — narrow the glob when it matches other versions of a service.
   A `host` the proxy does not decrypt is accepted with a warning.
-- `skip` and `times` count for as long as the rule lives; `simtool mock list`
-  and `GET /api/v1/mocks` show how many times each answered (`hits`).
+- `skip` and `times` count for as long as the rule lives; `mock_list` and
+  `GET /api/v1/mocks` show how many times each answered (`hits`).
 - A mocked call is in the Network tab as the app got it, tagged **Mock**:
   "SimTool's proxy answered; the backend was not called".
 - **What the app answers itself** — its own debug mocks, a cache, a call it
@@ -235,18 +237,18 @@ asked.
 A server stream or a bidirectional one (known from its method's descriptor;
 without schemas, from a second message either way) is a session in the
 Network tab: connected, each message each way as it passes, the end with its
-status. While it is open SimTool can act on it — `simtool network streams`
-lists the open ones by session, as the Network tab shows them:
+status. While it is open SimTool can act on it with the `network_stream`
+tool — its action `list` lists the open ones by session, as the Network tab
+shows them:
 
-- `simtool network inject --session <id> --message '{…}'` (or
-  `--body-base64`) puts a message into the app's side, written through the
+- `inject` with `session` and `message: {…}` (or `bodyBase64`) puts a
+  message into the app's side, written through the
   method's response type. It goes in between the backend's messages, never
   inside one: a message the backend is still sending is let through first.
-- `simtool network end --session <id> --status unavailable --message …
-  [--trailer k=v]` ends the app's side with that status, as the backend
-  would; the backend's side is cancelled.
-- `simtool network reset --session <id>` cuts the stream off, as a failing
-  network would.
+- `end` with `session`, `status: unavailable`, `reason` (and `trailers`)
+  ends the app's side with that status, as the backend would; the backend's
+  side is cancelled.
+- `reset` with `session` cuts the stream off, as a failing network would.
 
 A message SimTool put in carries `"simtool": "injected"` in its event's
 metadata; an end it made, `"simtool": "ended"` or `"reset"`.
@@ -286,20 +288,19 @@ each `publication` with its channel, data (the application's JSON as text)
 and offset, `join`, `leave`, `disconnect`, and the empty commands and replies
 that are its pings. Connect and subscribe tokens are hidden.
 
-While a socket is open (`simtool network streams` lists it):
+While a socket is open (`network_stream`'s action `list` lists it):
 
-- `simtool network send --session <id> --text …` (or `--body-base64`) puts a
-  message into it, to the app — `--to-backend` the other way — never inside a
-  message still arriving in fragments;
-- `simtool network publish --session <id> --channel <channel> --data '{…}'
-  [--tag k=v]` puts a publication into a Centrifugo channel, to the app,
+- `send` with `session` and `text` (or `bodyBase64`) puts a message into it,
+  to the app — `toBackend: true` the other way — never inside a message still
+  arriving in fragments;
+- `publish` with `session`, `channel` and `message: {…}` (and `tags`) puts a
+  publication into a Centrifugo channel, to the app,
   **without an offset**: the app's place in the channel's history does not
   move, so its recovery after a reconnect is not disturbed;
-- `simtool network close --session <id> --code 3005 --reason …` sends the app
-  a close frame with that code — Centrifugo's disconnect codes included — and
+- `close` with `session`, `code: 3005` and `reason` sends the app a close
+  frame with that code — Centrifugo's disconnect codes included — and
   closes the backend's side; what the app does with the code is its own;
-- `simtool network drop --session <id>` drops both connections without a
-  close frame, as a failing network would: the app reconnects and, with
+- `drop` with `session` drops both connections without a close frame, as a failing network would: the app reconnects and, with
   Centrifugo, recovers from the real server.
 
 A rule on the upgrade request answers it like any HTTP request: `status:
@@ -314,13 +315,12 @@ and status.
 
 ## Network conditions
 
-`simtool network condition` holds the app's traffic to the proxy to the
-condition, as it holds traffic to the backends; SimTool's loggers on loopback
+`network_condition` holds the app's traffic to the proxy to the condition, as it holds traffic to the backends; SimTool's loggers on loopback
 stay untouched.
 
 ## Checking it
 
-`simtool proxy` shows what the running server's proxy decrypts, every host it
-saw and how (`mitm`, `blind`, `degraded`), and what went wrong — an app that
+The `proxy` tool shows what the running server's proxy decrypts, every host
+it saw and how (`mitm`, `blind`, `degraded`), and what went wrong — an app that
 launched and never went through it, a host it gave up on. `GET /api/v1/proxy`
 answers the same ([HTTP API](http-api.md#simtools-proxy)).

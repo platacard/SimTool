@@ -163,14 +163,12 @@ final class PhysicalDisplayTests: XCTestCase {
     func testAnUprightPhoneIsItsPanelInPoints() throws {
         let display = try PhysicalDisplay(devicectlJSON: displays())
         XCTAssertEqual(display.points, SimulatorScreenSize(width: 402, height: 874, scale: 3))
-        XCTAssertEqual(display.frameRotation, 0)
         XCTAssertFalse(display.isLandscape)
     }
 
-    func testAPhoneTurnedOnItsSideSwapsThePointsAndTurnsItsPicture() throws {
+    func testAPhoneTurnedOnItsSideSwapsThePoints() throws {
         let display = try PhysicalDisplay(devicectlJSON: displays(current: "rot90"))
         XCTAssertEqual(display.points, SimulatorScreenSize(width: 874, height: 402, scale: 3))
-        XCTAssertEqual(display.frameRotation, 90)
         XCTAssertTrue(display.isLandscape)
     }
 
@@ -179,7 +177,6 @@ final class PhysicalDisplayTests: XCTestCase {
         let display = try PhysicalDisplay(devicectlJSON: displays(native: "rot270", current: "rot90", size: [2752, 2064], scale: 2))
         XCTAssertEqual(display.interfaceRotation, 0)
         XCTAssertEqual(display.points, SimulatorScreenSize(width: 1032, height: 1376, scale: 2))
-        XCTAssertEqual(display.frameRotation, 90)
     }
 
     func testAReportWithoutAScreenIsAnError() {
@@ -327,7 +324,7 @@ final class PhysicalDeviceInputTests: XCTestCase {
 
     func testAnUnreachableDeviceIsToldWhatToCheck() {
         let advice = PhysicalDeviceInput.advice(for: AxeFailure(code: "deviceNotConnected", message: "CoreDevice has no active connection."), deviceUDID: "00008150-000A1B2C3D4E5F60")
-        XCTAssertEqual(advice, "CoreDevice has no active connection. `simtool axe doctor --udid 00008150-000A1B2C3D4E5F60` checks pairing, Developer Mode, the connection and the lock.")
+        XCTAssertEqual(advice, "CoreDevice has no active connection. The `doctor` tool with `device` 00008150-000A1B2C3D4E5F60 checks pairing, Developer Mode, the connection and the lock.")
         XCTAssertEqual(PhysicalDeviceInput.advice(for: AxeFailure(code: "deviceLocked", message: "The device is locked."), deviceUDID: "X"), "The device is locked. Unlock the device and try again.")
     }
 }

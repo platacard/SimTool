@@ -29,7 +29,7 @@ Users need:
 - Installed iOS simulator runtimes for simulator commands.
 - `xcode-select` pointing at the selected developer directory.
 
-The release archive carries SimTool's own AXe, which drives the accessibility tree, typing and buttons, and physical devices — nothing to install for it. Homebrew does not install simulator runtimes. Use `simtool doctor` after installation to inspect local dependencies: it names the AXe SimTool runs and the physical devices it sees.
+The release archive carries SimTool's own AXe, which drives the accessibility tree, typing and buttons, and physical devices — nothing to install for it. Homebrew does not install simulator runtimes. Use the `doctor` tool of `simtool mcp` after installation to inspect local dependencies: it names the AXe SimTool runs and the physical devices it sees.
 
 ## SimTool's AXe
 
@@ -61,11 +61,11 @@ gh repo clone platacard/homebrew-simtool ../homebrew-simtool
 
 ## Release Flow
 
-Choose a SemVer tag such as `v0.1.0`. One tag releases both the `simtool` CLI
+Choose a SemVer tag such as `v0.1.0`. One tag releases both the `simtool` binary
 and the logger libraries apps link, so bump the one release number first and
 commit it: `SimToolNetworkLogger.version` in
 `NetworkLogger/Sources/SimToolNetworkLogger/SimToolNetworkLoggerVersion.swift`
-(the CLI reports the same number, `SimToolVersion.base`) and `version` / `url`
+(the binary reports the same number, `SimToolVersion.base`) and `version` / `url`
 in `Formula/simtool.rb`. A test fails while the formula disagrees.
 
 1. Check prerequisites:
@@ -145,7 +145,7 @@ github:platacard/SimTool@<version>`; see [install.md](install.md)):
 brew tap platacard/simtool
 brew trust platacard/simtool   # recent Homebrew requires trusting a third-party tap before install
 brew install simtool
-simtool doctor
+simtool --version
 ```
 
 Upgrade:
@@ -165,7 +165,7 @@ Source fallback:
 
 ```sh
 swift build --package-path Tool
-swift run --package-path Tool simtool doctor
+swift run --package-path Tool simtool --version
 ```
 
 ## Validation
@@ -179,6 +179,11 @@ swift test --package-path Tool
 swift build --package-path Tool -c release --product simtool
 Scripts/package-release.sh v0.0.0
 ```
+
+`package-release.sh` unpacks the archive and smoke-tests the binary in it: it calls the `doctor` tool
+through `Scripts/mcp-call.sh` (`Scripts/mcp-call.sh "$UNPACK_DIR/bin/simtool" doctor '{}'`) and looks for SimTool's own AXe
+in the answer. The same call checks a download by hand:
+`Scripts/mcp-call.sh "./bin/simtool" doctor '{}'`.
 
 If a tap clone is available, validate the generated formula:
 
@@ -204,7 +209,7 @@ gh release delete v0.1.0 --repo platacard/SimTool --cleanup-tag
 
 ```sh
 git -C ../homebrew-simtool revert HEAD
-git -C ../homebrew-simtool push
+(cd ../homebrew-simtool && git push)
 ```
 
 3. Publish a fixed version with a new tag.

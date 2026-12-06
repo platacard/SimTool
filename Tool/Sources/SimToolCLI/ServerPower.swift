@@ -1,5 +1,6 @@
 import Foundation
 import SimToolCore
+import SimToolOperations
 import SimToolServer
 
 /// Keeps a server's simulator on while someone uses it and off while nobody

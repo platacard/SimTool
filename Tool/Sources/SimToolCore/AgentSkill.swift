@@ -1,7 +1,10 @@
 import Foundation
 
-/// One bundled agent skill: a Markdown brief that teaches a coding agent how to
-/// drive this CLI. Embedded as a string rather than a SwiftPM resource so the
+/// One bundled agent skill: a Markdown brief that teaches a coding agent a way
+/// of working with SimTool that its MCP tools' descriptions cannot carry — how
+/// to write a verifying test and drive it red to green. Which tool does what is
+/// the tools' own descriptions and the server's instructions, not a skill.
+/// Embedded as a string rather than a SwiftPM resource so the
 /// Homebrew-installed binary stays a single self-contained file with no bundle
 /// to locate at runtime.
 public struct AgentSkill: Sendable, Equatable {
@@ -15,7 +18,7 @@ public struct AgentSkill: Sendable, Equatable {
         self.markdown = markdown
     }
 
-    public static let all: [AgentSkill] = [.simtool, .simtoolTest]
+    public static let all: [AgentSkill] = [.simtoolTest]
 
     public static let fileName = "SKILL.md"
 }
@@ -93,9 +96,9 @@ public enum AgentSkillInstaller {
 
     /// Writes each skill for each agent. Never clobbers a file whose contents
     /// differ from the bundled skill unless `force` is set — an edited skill is
-    /// the user's, `simtool init` is re-run often, and silently overwriting it
-    /// would lose the launch-argument catalog they filled in. The check is per
-    /// file, so an edited `simtool` does not hold back a fresh sibling.
+    /// the user's, `project_init` is re-run often, and silently overwriting it
+    /// would lose what they wrote into it. The check is per file, so one edited
+    /// copy does not hold back a fresh one for another agent.
     @discardableResult
     public static func install(
         skills: [AgentSkill] = AgentSkill.all,

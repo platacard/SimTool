@@ -53,7 +53,7 @@ const TEXT_SIZES = [
 ];
 
 async function loadDeviceSettings() {
-  // A physical device has the stream and its orientation here; the rest is a simulator's.
+  // A physical device has its orientation here; the rest is a simulator's.
   if (deviceInfo.physical) {
     deviceSettings.loaded = true;
     deviceSettings.error = "";
@@ -322,7 +322,7 @@ const deviceRefresh = el("button", { class: "tb-btn", type: "button", "aria-labe
 deviceRefresh.addEventListener("click", () => loadDeviceSettings());
 const deviceProblem = el("div", { class: "callout warn", hidden: true });
 const devicePhysical = el("div", { class: "callout", hidden: true });
-devicePhysical.innerHTML = "<span>A physical device, driven through AXe: the stream, touches, typing, keys, the Home, Lock and Siri buttons, turning it, the accessibility tree and screenshots. Settings, the camera, network conditions, apps, logs, recordings and test runs are a simulator's.</span>";
+devicePhysical.innerHTML = "<span>A physical device, driven through AXe: typing, keys, the Home, Lock and Siri buttons, turning it, the accessibility tree and a screenshot when asked. Its screen is not shown here. Settings, the camera, network conditions, apps, logs, recordings and test runs are a simulator's.</span>";
 
 const appearanceSeg = segmented("Appearance", [["light", "Light"], ["dark", "Dark"]], () => deviceSettings.data && deviceSettings.data.appearance, setAppearance);
 const textSizeSelect = select(TEXT_SIZES, "Text size");

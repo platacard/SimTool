@@ -221,8 +221,10 @@ public enum SimulatorInputClient {
             queue.append(contentsOf: node.children)
             let matches = if let id {
                 node.accessibilityIdentifier == id
+            } else if let label {
+                AccessibilityText.equals(node.label, label) || AccessibilityText.equals(node.title, label)
             } else {
-                node.label == label || node.title == label
+                false
             }
             guard matches,
                   let frame = node.frame,
@@ -328,7 +330,7 @@ public enum SimulatorAccessibilityClient {
     }
 
     public static func findNodes(needle: String, in tree: AccessibilityTreePayload) throws -> AccessibilityFindPayload {
-        let lower = needle.lowercased()
+        let lower = AccessibilityText.normalized(needle).lowercased()
         var matches: [AccessibilityMatch] = []
         for (index, root) in tree.roots.enumerated() {
             collectMatches(root, query: lower, path: [index], matches: &matches)
@@ -393,7 +395,7 @@ public enum SimulatorAccessibilityClient {
             node.role,
             node.roleDescription,
             node.type,
-        ].compactMap { $0?.lowercased() }.joined(separator: " ")
+        ].compactMap { $0.map { AccessibilityText.normalized($0).lowercased() } }.joined(separator: " ")
         if haystack.contains(query) {
             matches.append(AccessibilityMatch(
                 id: path.map(String.init).joined(separator: "."),

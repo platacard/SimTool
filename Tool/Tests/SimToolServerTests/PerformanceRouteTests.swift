@@ -27,14 +27,6 @@ final class PerformanceRouteTests: XCTestCase {
         let (_, marked) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((marked as? HTTPURLResponse)?.statusCode, 409)
 
-        // A simulator's picture comes from the Mac: there is nothing on a device to pause.
-        var pause = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/performance/picture")!)
-        pause.httpMethod = "POST"
-        pause.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        pause.httpBody = Data(#"{"paused":true}"#.utf8)
-        let (_, paused) = try await URLSession.shared.data(for: pause)
-        XCTAssertEqual((paused as? HTTPURLResponse)?.statusCode, 409)
-
         var unmark = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/performance/marks/1")!)
         unmark.httpMethod = "DELETE"
         let (_, unmarked) = try await URLSession.shared.data(for: unmark)
@@ -56,7 +48,7 @@ final class PerformanceRecordingRouteTests: XCTestCase {
         let store = DevicePerformanceRecordingStore(root: SimToolDirectory.performanceDirectory(in: project))
         let sample = DevicePerformanceSample(seq: 1, time: 101, fps: 60)
         let saved = DevicePerformanceRecording.make(id: "20261201-100000-abcd", name: "Effect on", start: 100, end: 110,
-            device: .init(name: "iPhone"), app: "com.example.app", picturePaused: true, intervalSeconds: 1,
+            device: .init(name: "iPhone"), app: "com.example.app", intervalSeconds: 1,
             samples: [sample], marks: [])
         try store.save(saved)
 

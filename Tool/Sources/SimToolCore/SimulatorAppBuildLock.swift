@@ -48,18 +48,36 @@ public final class SimulatorAppBuildLock: @unchecked Sendable {
                     throw SimToolError("Unable to lock \(url.path): \(String(cString: strerror(errno)))")
                 }
                 onWait("Waiting for another build of \(path) to finish (\(holder(of: descriptor)))…")
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    // flock blocks its thread: keep it off the cooperative pool.
-                    Thread.detachNewThread {
-                        while flock(descriptor, LOCK_EX) != 0, errno == EINTR {}
-                        continuation.resume()
-                    }
+                do {
+                    try await waitUntilFree(descriptor)
+                } catch {
+                    // A waiter that is cancelled must not take the lock later
+                    // and keep it for as long as this process lives.
+                    close(descriptor)
+                    held.release()
+                    throw error
                 }
             }
             held.append(descriptor)
             record(owner: owner, path: path, in: descriptor)
         }
         return held
+    }
+
+    /// How often a build waiting for another's lock tries again.
+    static let pollInterval: Duration = .milliseconds(250)
+
+    /// Takes the lock on `descriptor` once its holder lets go. A poll rather
+    /// than a blocked `flock`: a thread stuck in `flock` cannot be cancelled,
+    /// and a waiter whose job was stopped would acquire the lock afterwards
+    /// with nobody left to release it.
+    private static func waitUntilFree(_ descriptor: Int32) async throws {
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR else {
+                throw SimToolError("Unable to lock the build lock: \(String(cString: strerror(errno)))")
+            }
+            try await Task.sleep(for: pollInterval)
+        }
     }
 
     /// Whether some build holds the lock for `path` right now.
@@ -98,7 +116,7 @@ public final class SimulatorAppBuildLock: @unchecked Sendable {
         }
     }
 
-    /// `simtool app build`: the command that holds a lock, as the next build
+    /// `app_build`: the tool that holds a lock, as the next build
     /// waiting for it reads.
     public static func currentOwner() -> String {
         let arguments = ProcessInfo.processInfo.arguments

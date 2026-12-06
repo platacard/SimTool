@@ -118,7 +118,6 @@
               <div class="note-layer" id="noteLayer" aria-hidden="true"></div>
               <video class="replay-video" id="replayVideo" playsinline></video>
               <div class="replay-note" id="replayNote" hidden>The recording is unavailable — the timeline still works.</div>
-              <div class="picture-note" id="pictureNote" role="status" hidden><span>Picture paused while measuring — the last frame</span><button class="btn btn-sm" type="button" id="pictureResume">Resume</button></div>
               <div class="placeholder" id="placeholder">Connecting to the simulator…</div>
               <div class="offline-veil" id="offlineVeil">
                 <div class="veil-card" role="alert">
@@ -143,7 +142,7 @@
           </div>
         </div>
 
-        <div class="device-bar" id="deviceBar" role="toolbar" aria-label="Orientation, keyboard and picture">
+        <div class="device-bar" id="deviceBar" role="toolbar" aria-label="Orientation and keyboard">
           <button class="tb-btn" type="button" id="rotateButton" aria-label="Rotate left" aria-description="⌘→ rotates right" data-tip="Rotate left · ⌘→ right" data-key="⌘←" aria-keyshortcuts="Meta+ArrowLeft Meta+ArrowRight"><svg class="ic" aria-hidden="true"><use href="#i-rotate"/></svg></button>
           <span class="fold-group" id="foldGroup" hidden>
             <span class="seg" role="group" aria-label="Pose">
@@ -154,7 +153,6 @@
             <button class="pill" type="button" id="view3dButton" aria-pressed="false" data-tip="Show the device in 3D"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cube"/></svg>3D</button>
           </span>
           <button class="tb-btn tb-menu" type="button" id="keyboardButton" aria-haspopup="menu" aria-expanded="false" aria-label="Keyboard" data-tip="Keyboard — the software keyboard and the Mac keyboard"><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg><svg class="ic caret" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
-          <button class="tb-btn" type="button" id="pictureButton" aria-pressed="false" aria-label="Pause the picture" data-tip="Pause the picture"><svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg></button>
         </div>
 
         <div class="readout mono" id="readout" aria-hidden="true">

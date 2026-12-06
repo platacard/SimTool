@@ -252,7 +252,7 @@ public enum SimulatorSlimming {
     }
 }
 
-/// What `simtool device slim` did, or found with `--status`.
+/// What slimming did, or found when only asked for the status.
 public struct SimulatorSlimPayload: Codable, Equatable, Sendable {
     public var udid: String
     public var name: String
@@ -271,8 +271,11 @@ public struct SimulatorSlimPayload: Codable, Equatable, Sendable {
     public var mismatched: [String]?
     /// The list's file on the host.
     public var overrides: String
+    /// True when the list was written to a running simulator that was not
+    /// rebooted: it holds from the simulator's next boot. Absent otherwise.
+    public var fromNextBoot: Bool?
 
-    public init(udid: String, name: String, servicesOff: Int, categoriesOff: [String], categoriesPartly: [String], categoriesOn: [String], rebooted: Bool, verified: Bool?, mismatched: [String]?, overrides: String) {
+    public init(udid: String, name: String, servicesOff: Int, categoriesOff: [String], categoriesPartly: [String], categoriesOn: [String], rebooted: Bool, verified: Bool?, mismatched: [String]?, overrides: String, fromNextBoot: Bool? = nil) {
         self.udid = udid
         self.name = name
         self.servicesOff = servicesOff
@@ -283,5 +286,161 @@ public struct SimulatorSlimPayload: Codable, Equatable, Sendable {
         self.verified = verified
         self.mismatched = mismatched
         self.overrides = overrides
+        self.fromNextBoot = fromNextBoot
+    }
+}
+
+/// What a caller asks slimming for: the services to keep on, the whole
+/// catalog, everything back, or only what is off. The rules are the old
+/// command's, in one place for the tool and the server's route.
+public struct SimulatorSlimRequest: Codable, Equatable, Sendable {
+    /// A category or a service to leave on as well.
+    public var keep: [String]
+    /// Turn off the whole catalog.
+    public var all: Bool
+    /// Bring every service back.
+    public var off: Bool
+    /// Say what is off, change nothing.
+    public var status: Bool
+
+    public init(keep: [String] = [], all: Bool = false, off: Bool = false, status: Bool = false) {
+        self.keep = keep
+        self.all = all
+        self.off = off
+        self.status = status
+    }
+
+    enum CodingKeys: String, CodingKey { case keep, all, off, status }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            keep: try values.decodeIfPresent([String].self, forKey: .keep) ?? [],
+            all: try values.decodeIfPresent(Bool.self, forKey: .all) ?? false,
+            off: try values.decodeIfPresent(Bool.self, forKey: .off) ?? false,
+            status: try values.decodeIfPresent(Bool.self, forKey: .status) ?? false
+        )
+        try validated()
+    }
+
+    /// The request, or why its parts do not go together.
+    @discardableResult
+    public func validated() throws -> SimulatorSlimRequest {
+        if status, off || all || !keep.isEmpty { throw SimToolError("`status` changes nothing: it takes no `off`, `all` or `keep`") }
+        if off, all || !keep.isEmpty { throw SimToolError("`off` brings everything back: it takes no `all` or `keep`") }
+        return self
+    }
+}
+
+/// How the server's route and its serve options run slimming; a test passes
+/// its own, which touches no simulator.
+public struct SimulatorSlimmingControl: Sendable {
+    public var run: @Sendable (SimulatorSlimRequest, SimulatorDevice) async throws -> SimulatorSlimPayload
+
+    public init(run: @escaping @Sendable (SimulatorSlimRequest, SimulatorDevice) async throws -> SimulatorSlimPayload) {
+        self.run = run
+    }
+
+    /// The simulator as it is now (its state in a config may be old), slimmed
+    /// without a reboot: a server owns its simulator's stream.
+    public static let live = SimulatorSlimmingControl { request, device in
+        let current = (try? await SimulatorDeviceClient.listDevices())?.first { $0.udid == device.udid } ?? device
+        return try await SimulatorSlimming.apply(request, device: current, reboot: false)
+    }
+}
+
+extension SimulatorSlimming {
+    /// Changes what the simulator runs, or reports it (`request.status`).
+    ///
+    /// The list is written while the simulator is shut down — its launchd reads
+    /// it as it boots and keeps its own copy while it runs. A booted simulator
+    /// that differs from what is asked is shut down and booted again when
+    /// `reboot` is set (the tool's way); without it the list is written and
+    /// holds from the simulator's next boot (`fromNextBoot`), which is what a
+    /// server wants: it owns the simulator's stream.
+    ///
+    /// A reboot that does not read back as written is reported as
+    /// `verified == false` with the labels that differ — the caller decides
+    /// whether that is an error.
+    public static func apply(
+        _ request: SimulatorSlimRequest,
+        device: SimulatorDevice,
+        reboot: Bool,
+        overridesRoot: URL = URL(fileURLWithPath: "/private/var/tmp"),
+        note: @Sendable (String) -> Void = { _ in },
+        afterReboot: @Sendable (_ leaseHeld: Bool) -> Void = { _ in }
+    ) async throws -> SimulatorSlimPayload {
+        try request.validated()
+        if device.isPhysical { throw SimToolError("\(device.name) is a physical device: SimTool slims simulators.") }
+        if let refusal = refusal(runtime: device.runtime) { throw SimToolError(refusal) }
+        let url = overridesURL(udid: device.udid, root: overridesRoot)
+        let booted = device.state == "Booted"
+        let managed = managedLabels
+
+        if request.status {
+            let off = try booted ? await reportedOff(udid: device.udid) : writtenOff(at: url)
+            return payload(device, off: off.intersection(managed), url: url, rebooted: false, verified: booted ? true : nil, mismatched: nil)
+        }
+
+        let wanted = request.off ? Set<String>() : try labelsToTurnOff(all: request.all, keep: request.keep)
+        let written = try writtenOff(at: url)
+        if written == wanted, booted {
+            // Nothing to write: only to read back, without a reboot.
+            let reported = try await reportedOff(udid: device.udid).intersection(managed)
+            if reported == wanted {
+                return payload(device, off: wanted, url: url, rebooted: false, verified: true, mismatched: nil)
+            }
+        }
+        guard booted else {
+            try writeOverrides(off: wanted, at: url)
+            return payload(device, off: wanted, url: url, rebooted: false, verified: nil, mismatched: nil)
+        }
+        guard reboot else {
+            try writeOverrides(off: wanted, at: url)
+            note("\(device.name) is running: the services are slim from its next boot.")
+            return payload(device, off: wanted, url: url, rebooted: false, verified: nil, mismatched: nil, fromNextBoot: true)
+        }
+
+        let held = SimulatorLeaseStore.shared.lease(udid: device.udid) != nil
+        note("Shutting \(device.name) down to change what runs in it; it boots again.")
+        guard await SimulatorDeviceClient.shutdown(device.udid) else {
+            throw SimToolError("Could not shut \(device.name) (\(device.udid)) down; nothing was changed")
+        }
+        try writeOverrides(off: wanted, at: url)
+        var down = device
+        down.state = "Shutdown"
+        // Booted again as it was: SimTool's to shut down when idle only if it was before.
+        _ = try await SimulatorDeviceClient.ensureBooted(down, lease: held)
+        afterReboot(held)
+        let reported = try await reportedOff(udid: device.udid).intersection(managed)
+        let mismatched = reported.symmetricDifference(wanted).sorted()
+        return payload(device, off: wanted, url: url, rebooted: true, verified: mismatched.isEmpty, mismatched: mismatched.isEmpty ? nil : mismatched)
+    }
+
+    public static func payload(_ device: SimulatorDevice, off: Set<String>, url: URL, rebooted: Bool, verified: Bool?, mismatched: [String]?, fromNextBoot: Bool? = nil) -> SimulatorSlimPayload {
+        let summary = summary(off: off)
+        return SimulatorSlimPayload(
+            udid: device.udid, name: device.name, servicesOff: off.count,
+            categoriesOff: summary.off, categoriesPartly: summary.partly, categoriesOn: summary.on,
+            rebooted: rebooted, verified: verified, mismatched: mismatched, overrides: url.path, fromNextBoot: fromNextBoot
+        )
+    }
+
+    /// The catalog's labels the list on the host turns off.
+    public static func writtenOff(at url: URL) throws -> Set<String> {
+        Set(try readOverrides(at: url).filter(\.value).keys).intersection(managedLabels)
+    }
+
+    /// What the booted simulator's launchd says is off.
+    public static func reportedOff(udid: String) async throws -> Set<String> {
+        let output = try await ProcessRunner.run(
+            executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+            arguments: ["simctl", "spawn", udid, "launchctl", "print-disabled", "system"],
+            timeoutSeconds: 120
+        )
+        guard output.status == 0 else {
+            throw SimToolError("Could not read what is off in \(udid): \(output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        return Set(parsePrintDisabled(output.stdoutString).filter(\.value).keys)
     }
 }

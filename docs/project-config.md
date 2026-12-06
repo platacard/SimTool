@@ -1,44 +1,48 @@
-# Project config, `run` and `open`
+# Project config
 
 For a checked-out project you can record the simulator, app, build selection, and
-deeplinks once in `.simtool/config.yml` at the project root, then drive everything
-with one command. SimTool discovers the config by searching the working directory
-and walking up to parent directories. The `.simtool` folder is automatically
-git-ignored via its own auto-created `.gitignore`. Pass `--config <path>` to point
-at a specific file; its directory then plays the `.simtool` role, so relative paths
-in the config resolve against that directory's parent.
+deeplinks once in `.simtool/config.yml` at the project root, and the tools of
+[`simtool mcp`](mcp.md) then need no arguments: they build, launch and drive the
+project's own app on its own simulator. SimTool discovers the config by searching
+the working directory and walking up to parent directories. The `.simtool` folder
+is automatically git-ignored via its own auto-created `.gitignore`. Pass
+`--config <path>` to `simtool mcp` or `simtool serve` to point at a specific file;
+its directory then plays the `.simtool` role, so relative paths in the config
+resolve against that directory's parent.
 
-Run `simtool init` from the project root to scaffold a starter `.simtool/config.yml`:
-it detects the `.xcworkspace`/`.xcodeproj` and scheme where it can, defaults
-`simulator` to `booted`, creates the self-ignoring `.gitignore`, and leaves `# TODO`
-fields (such as `bundleId`) for you to fill in. It refuses to clobber an existing
-config unless you pass `--force`.
+The agent's `project_init` tool scaffolds a starter `.simtool/config.yml` in the
+project root: it detects the `.xcworkspace`/`.xcodeproj` and scheme where it can,
+defaults `simulator` to `booted`, creates the self-ignoring `.gitignore`, and
+leaves `# TODO` fields (such as `bundleId`) for you to fill in — the answer's
+notes say which. It never asks anything, and refuses to clobber an existing
+config unless you pass `force`.
 
-`init` also offers to install the two bundled **agent skills** — `simtool`
-(build, launch, drive, mock, inspect) and `simtool-test` (write a verifying test
-and drive it red to green) — Markdown briefs that teach a coding agent how to
-work with your app through this CLI. Run interactively it asks where to put
-them; pass `--skill local|global|none` to choose the tree up front and
-`--skill-agent claude|codex|both` to choose the layout (`.claude/skills` or
-`.codex/skills`):
+It also installs the bundled **agent skill**, `simtool-test` — a Markdown brief
+that teaches a coding agent to write a verifying YAML test and drive it red to
+green. Which tool does what needs no skill: the tools' descriptions and the
+server's instructions say it, with this project's config filled in. What a
+person would be asked is a parameter: `skill` chooses the tree (`local`,
+`global` or `none`, the default) and `skillAgent` the layout (`claude`, `codex`
+or `both`: `.claude/skills` or `.codex/skills`):
 
-| Scope | Destination | Applies to |
+| `skill` | Destination | Applies to |
 |---|---|---|
-| `--skill local` | `<project>/.claude/skills/` (or `.codex/skills/`) | this checkout (commit it to share with the team) |
-| `--skill global` | `~/.claude/skills/` (or `~/.codex/skills/`) | every project on this machine |
-| `--skill none` | — | nothing installed |
+| `local` | `<project>/.claude/skills/` (or `.codex/skills/`) | this checkout (commit it to share with the team) |
+| `global` | `~/.claude/skills/` (or `~/.codex/skills/`) | every project on this machine |
+| `none` | — | nothing installed |
 
-Non-interactive runs (`--json`, or no TTY) default to `none`, so scripted `init`
-never writes outside the project. Re-running `init` leaves an installed skill
-alone once you have edited it — `--force` replaces it with the bundled version,
-because the `simtool` skill has two placeholder sections, *Project options* and
-*Launch argument catalog*, that you are expected to fill in with your
-workspace/scheme and with the debug launch arguments your own app reads.
+The default is `none`, so a call that does not ask never writes outside the
+project, and `global` only ever happens when the call says so. Calling it again
+leaves an installed skill alone once you have edited it; `force` replaces it
+with the bundled version. A `simtool` skill an older SimTool installed —
+written for its command line, or for the MCP tools before their descriptions
+carried what it said — is not removed or updated by `project_init`: delete its
+folder (`.claude/skills/simtool/`, `.codex/skills/simtool/`).
 
-```sh
-swift run simtool init --skill local                        # config + both skills for this project
-swift run simtool init --skill global --skill-agent both    # …skills for both agents, everywhere
-swift run simtool init --skill local --force                 # refresh config and skills from the bundled versions
+```
+project_init {"skill": "local"}                                // config + the skill for this project
+project_init {"skill": "global", "skillAgent": "both"}         // …the skill for both agents, everywhere
+project_init {"skill": "local", "force": true}                 // refresh config and skill from the bundled versions
 ```
 
 ```yaml
@@ -109,53 +113,50 @@ launch: { profile: staging-account1 }     # whose argv refers to ${ACCOUNT}
 ```
 
 `${VAR}` is resolved from `variables:` first, then from the process environment,
-and `--var NAME=value` overrides both. The file beats the environment on purpose:
+and `var` (`NAME=value`) overrides both. The file beats the environment on purpose:
 a stale `export` must not silently redirect a test to a different account. Keep a
 value out of `variables:` when it must stay in the shell — a real credential,
 anything for a production account. Either way an unresolved `${VAR}` fails the
 run rather than expanding to nothing, because an empty account argument logs in
 as nobody and the test then tests nothing.
 
-`simulator:` is also the default device for **every** command, not just
-`run`/`serve`/`open`. With several simulators booted and neither `--device` nor a
-config to go by, commands fail instead of picking one: on a machine running
+`simulator:` is also the default `device` of **every** tool, and of `serve`. With
+several simulators booted and neither `device` nor a config to go by, tools fail
+instead of picking one: on a machine running
 parallel checkouts, guessing means driving another one's simulator, where taps
 land elsewhere and the accessibility tree merely looks stale.
 
 Relative `workspace`/`project`/`derivedDataPath` paths resolve against the config
 file's directory.
 
-`simtool run` reads the config, boots the configured simulator if needed, builds
+`app_launch` reads the config, boots the configured simulator if needed, builds
 for that simulator only (reusing the checksum cache), installs, and launches the
-app, then starts the viewer server and prints its URL (`Open http://…`, or the
-`url` field with `--json`) — handy for scripts that open the page themselves.
-Pass `--web` to also open the browser viewer. It runs in the foreground like
-`serve` (Ctrl-C stops it), or pass `--detach` to leave the viewer server running
-in the background once the app is launched — build and launch still report in
-the foreground, and the printed session (`url` with `--json`) is ready to open.
+app. `server_start` starts the viewer server for an agent, and `simtool serve`
+does for a person: it prints the viewer's URL (`Open http://…`, or the `url`
+field with `--detach --json`) — handy for scripts that open the page themselves.
+Pass `--web` to also open the browser viewer.
 
 ```sh
-swift run simtool run            # server only; open the printed URL yourself
-swift run simtool run --web      # …and open the browser viewer
-swift run simtool run --detach   # build, launch, leave the server in the background
-swift run simtool run --device booted        # run on the first booted simulator
-swift run simtool run --device "iPhone 16"   # …or a specific UDID/name, overriding the config
-swift run simtool run --config path/to/.simtool/config.yml
+simtool serve --web                      # the configured simulator, and its viewer
+simtool serve --app com.example.MyApp    # …with the app's logs and loggers
+simtool serve --device booted            # the first booted simulator
+simtool serve --device "iPhone 16"       # …or a specific UDID/name, overriding the config
+simtool serve --config path/to/.simtool/config.yml
 ```
 
-`run` enables the app-side SimTool network and state loggers by default so the
-viewer's Network and State panels work out of the box — it exports
-`SIMTOOL_NETWORK_LOGGER`, `SIMTOOL_STATE_LOGGER`, and `SIMTOOL_SERVER_URL` to the
-app (via the `SIMCTL_CHILD_` prefix, so they also survive the server's
-stdout-capture relaunch). Both are inert for apps that do not link the
-corresponding logger package and are compiled out of Release builds. Turn them
-off with `--no-network` / `--no-state` or `networkLogger: false` /
-`stateLogger: false` in the config.
+With the project's server running, `app_launch` enables the app-side SimTool
+network and state loggers by default so the viewer's Network and State panels
+work out of the box — it exports `SIMTOOL_NETWORK_LOGGER`, `SIMTOOL_STATE_LOGGER`,
+and `SIMTOOL_SERVER_URL` to the app (via the `SIMCTL_CHILD_` prefix, so they
+also survive the server's stdout-capture relaunch). Both are inert for apps that
+do not link the corresponding logger package and are compiled out of Release
+builds. Turn them off with `networkLogger: false` / `stateLogger: false` in the
+config, or per launch with `server: ""`.
 
 `serve --app <bundle-id>` arms the same loggers, pointed at itself, for the app
 it launches — its stdout-capture relaunch and the viewer's Launch / Relaunch —
-with the same `--no-network` / `--no-state` and config switches. An installed
-build served this way fills the Network and State panels without `run`.
+with `--no-network` / `--no-state` and the same config switches. An installed
+build served this way fills the Network and State panels without `app_launch`.
 
 The source fingerprint hashes only git-tracked (and untracked-but-not-ignored)
 files when the project is in a git work tree, falling back to a filesystem walk
@@ -197,36 +198,17 @@ time cannot be set back, so content rewritten behind restored timestamps is
 still seen; a file changed within two seconds of its hashing is read again
 next time.
 
-`run --force` skips the checksum cache: it always builds (xcodebuild, or Xcode
+`app_launch` with `force` (and `app_build`) skips the checksum cache: it always builds (xcodebuild, or Xcode
 with `xcode-mcp`) and reinstalls the app. Use it when a dependency the fingerprint cannot see
 changed — e.g. a local package outside the project root, or a Tuist binary
 cache that went stale (then regenerate with `tuist generate` first).
 
-`simtool checksum` records the source checksum for an app you built outside
-SimTool — typically from an Xcode post-build phase — so the next `simtool run`
-sees a cache hit and reuses that `.app` instead of re-running xcodebuild. It
-reads the same `.simtool/config.yml` as `run` (so the recorded checksum and its
-cache key match what `run` looks up) and writes the metadata against the built
-bundle. The bundle path defaults to `$BUILT_PRODUCTS_DIR/$FULL_PRODUCT_NAME`
-(set inside Xcode build phases); pass `--app-path` to override. A build phase
-runs before Xcode signs the bundle, which rewrites it, so the bundle's stamp is
-taken when a later `run` first reuses it — provided the bundle settled within
-ten minutes of the record; changed later than that, it is another build.
+## Deeplinks
 
-```sh
-# As an Xcode "Run Script" post-build phase, from $SRCROOT:
-simtool checksum --config "$SRCROOT/.simtool/config.yml"
+`deeplink_open` opens a configured deeplink on the configured simulator via
+`xcrun simctl openurl`; its `name` is one of the config's `deeplinks:`, listed in
+the tool's schema:
 
-# Or standalone, pointing at a built bundle:
-swift run simtool checksum --app-path /path/to/MyApp.app --json
 ```
-
-`simtool open` opens a configured deeplink on the configured simulator via
-`xcrun simctl openurl`. Pass a deeplink `name` to open it directly, or omit it to
-choose interactively. `--json` prints a structured result.
-
-```sh
-swift run simtool open                 # interactive picker
-swift run simtool open Details         # open by name
-swift run simtool open Settings --json
+deeplink_open {"name": "Details"}
 ```

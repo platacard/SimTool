@@ -73,6 +73,13 @@ public enum SimToolDirectory {
         directory.appendingPathComponent("build", isDirectory: true)
     }
 
+    /// `<.simtool>/launch-history/<device>.json` — the apps launched on a device
+    /// through SimTool, how, and by whom.
+    public static func launchHistoryFile(in directory: URL, deviceUDID: String) -> URL {
+        let safe = String(deviceUDID.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" })
+        return directory.appendingPathComponent("launch-history", isDirectory: true).appendingPathComponent(safe + ".json")
+    }
+
     /// `<.simtool>/test-sessions` — recorded agent test sessions.
     public static func testSessionsDirectory(in directory: URL) -> URL {
         directory.appendingPathComponent("test-sessions", isDirectory: true)
@@ -83,7 +90,7 @@ public enum SimToolDirectory {
         directory.appendingPathComponent("performance", isDirectory: true)
     }
 
-    /// `<.simtool>/tests` — declarative YAML UI tests for `simtool test run`.
+    /// `<.simtool>/tests` — declarative YAML UI tests for the `test_run` tool.
     public static func testsDirectory(in directory: URL) -> URL {
         directory.appendingPathComponent("tests", isDirectory: true)
     }

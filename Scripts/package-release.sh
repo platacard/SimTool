@@ -106,7 +106,7 @@ COPYFILE_DISABLE=1 tar -czf "$ARCHIVE_PATH" -C "$STAGE_DIR" .
 tar -xzf "$ARCHIVE_PATH" -C "$UNPACK_DIR"
 "$UNPACK_DIR/bin/simtool" --help >/dev/null
 # The unpacked simtool runs the AXe beside it.
-DOCTOR="$(env -u SIMTOOL_AXE "$UNPACK_DIR/bin/simtool" doctor --json)"
+DOCTOR="$(env -u SIMTOOL_AXE "$SCRIPT_DIR/mcp-call.sh" "$UNPACK_DIR/bin/simtool" doctor '{}')"
 grep -q "SimTool's own" <<<"$DOCTOR" || {
   echo "The packaged simtool does not find its own AXe in libexec/axe" >&2
   exit 1
@@ -144,14 +144,21 @@ Install with Homebrew after the tap formula is published:
 brew tap ${SIMTOOL_TAP_OWNER}/${SIMTOOL_TAP_REPO#homebrew-}
 brew trust ${SIMTOOL_TAP_OWNER}/${SIMTOOL_TAP_REPO#homebrew-}   # recent Homebrew requires trusting a third-party tap before install
 brew install ${SIMTOOL_FORMULA_NAME}
-simtool doctor
 \`\`\`
+
+Then add it to your coding agent as an MCP server (\`.mcp.json\`):
+
+\`\`\`json
+{"mcpServers": {"simtool": {"command": "simtool", "args": ["mcp"]}}}
+\`\`\`
+
+The viewer, for people: \`simtool serve --web\`.
 
 Tested on macOS ${SIMTOOL_MIN_MACOS}+ with ${SIMTOOL_TESTED_XCODE}.
 
 Runtime prerequisites:
 - Xcode or Command Line Tools with simulator support.
-- Installed iOS simulator runtimes for simulator commands.
+- Installed iOS simulator runtimes for simulator tools.
 
 SimTool carries its own AXe (\`libexec/axe\`): AXe ${BUNDLED_AXE%%-simtool*} with SimTool's patches
 (${BUNDLED_AXE}), which drives the accessibility tree, typing and buttons, and physical iPhones and

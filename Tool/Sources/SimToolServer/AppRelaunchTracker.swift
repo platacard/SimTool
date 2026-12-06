@@ -7,7 +7,7 @@ import SimToolCore
 /// something outside SimTool does — takes its apps with it, and the next boot
 /// starts at the home screen with SimTool attached to nothing. So the server
 /// keeps the last launch it heard of (its own Launch, the viewer's stdout
-/// capture, `simtool app launch`, a test run) and, if that app was running when
+/// capture, the `app_launch` tool, a test run) and, if that app was running when
 /// the simulator went off, launches it again the same way once it is on: the
 /// same argv and environment, the loggers armed, the camera and the network
 /// conditions as they are now.

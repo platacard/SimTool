@@ -1,14 +1,17 @@
 # The viewer and the server
 
-The examples here and in the other docs run the CLI from a checkout, as `swift
-run simtool …` inside `Tool/` (or `swift run --package-path Tool simtool …` from
-the repo root). With `simtool` installed, drop `swift run`.
+`simtool serve` starts the viewer and the HTTP API for one simulator. The
+examples here run it as an installed `simtool`; from a checkout, `swift run
+--package-path Tool simtool serve …`. A coding agent does not need it to drive
+the simulator — that is [`simtool mcp`](mcp.md) — but the viewer is where a
+person watches what the agent does.
 
 ```sh
-swift run simtool devices --json
-swift run simtool serve --device <udid-or-name> --port 3200
+simtool serve --device <udid-or-name> --port 3200
 ```
 
+The simulators and devices to pass as `--device` are what the agent's `devices`
+tool lists, or `xcrun simctl list devices`.
 `--device` names a simulator — or a physical iPhone or iPad paired in Xcode,
 which SimTool streams and drives through AXe 2: see
 [physical devices](physical-devices.md) for what it does there and what stays a
@@ -23,9 +26,7 @@ between them that remembers where you leave it; in a narrow pane the inspector
 moves under the device instead of covering it. When the inspector is too narrow
 for every tab, its tab strip scrolls sideways — with the wheel or the trackpad —
 the tab you switch to comes into view, and a fade marks the side with more. Under the device are the rotate
-and keyboard buttons — for a physical device also the picture's pause, which
-gives its camera and microphone back to its apps ([A physical
-device](physical-devices.md#performance-heat-and-frames)) — then its size in points, the frame rate (frames that
+and keyboard buttons, then its size in points, the frame rate (frames that
 changed the screen in the last second; *idle* while it is still) and the
 pointer's position in points; the status bar at the bottom holds the session's facts —
 connection, device and runtime, UDID (click to copy), server, attached app, the
@@ -64,10 +65,10 @@ the server with RealityKit from the device model Device Hub draws it with
 asset) and streamed like the screen. Clicks and drags on its screen land on
 that panel. Without the model — or with RealityKit's offscreen renderer
 missing (macOS 14) or failing — the button says why and the viewer stays on
-the flat screen; `simtool doctor` reports it as "iPhone Duo 3D preview".
+the flat screen; the `doctor` tool reports it as "iPhone Duo 3D preview".
 
 What an agent or a test run does to the device shows as it happens. Every touch
-from `simtool input`, the HTTP API or a YAML step is drawn on the screen in
+from an agent's `input_*` tools, the HTTP API or a YAML step is drawn on the screen in
 course ink — a ring where the finger went down, a stroke to where it lifted, a
 caption naming it (`Tap “General”`, `Scroll up 300 pt`) — and launches, typing,
 mocks armed and test steps caption the top of the screen. The toolbar says who
@@ -83,7 +84,7 @@ screen is in the list too: a tap, a long press, a swipe or a drag, a pinch, and
 a burst of typing as one `Type “…”` that grows while the keys keep coming —
 measured in the screen's points, so a touch's row shows its path the same way.
 A touch's row shows its path in points,
-draws it again on the screen and copies as the `simtool input` command that
+draws it again on the screen and copies as the tool call that
 repeats it. A touch, key or button from the page while a test or an agent drives
 the device — while the page is framed — asks first whether to take the device
 over; **Take over** lets the person act until the agent or the test acts again,
@@ -93,8 +94,11 @@ the feed.
 The play button after the screenshot button starts an app with arguments: a menu of
 the device's apps — the ones launched through SimTool most recently on top,
 those running marked — and, on an app, its ways to launch: as it is, with one
-of the project's launch profiles (the served app's), again the way it was
-launched recently, or with arguments and environment variables of your own.
+of the project's launch profiles (the served app's), again the way the agent
+launched it — its last launches (`app_launch`, or the API) spelled out
+in full, the arguments and every environment variable, a line each — again the
+way it was launched here recently, or with arguments and environment variables
+of your own.
 The launch terminates the app first if it runs; the activity feed names the
 profile rather than its values.
 
@@ -127,7 +131,7 @@ says so; the ring turns dashed while they go elsewhere — to a SimTool field su
 inspector filter, which keeps its keys, or to another window. Off, the keyboard belongs to the page and the
 browser. Keys reach the simulator in a few milliseconds over the same helper as
 the finger; ⌘W, ⌘T and ⌘Q stay with the browser. Agents show and hide the
-software keyboard with `simtool input keyboard show|hide` and YAML tests with a
+software keyboard with `input_keyboard` and YAML tests with a
 `keyboard: show|hide` step; both confirm the keyboard on screen (or off it)
 through the accessibility tree, and `show` fails when no text field is focused.
 
@@ -139,20 +143,16 @@ the device in the web viewer instead. With `--detach --json` the started session
 is printed as JSON whose `url` field is the viewer address, ready to feed into a
 browser or another tool.
 
-Run `simtool` with no subcommand (or `simtool interactive`) in a terminal to
-pick and open configured deeplinks in a loop. Requires a `deeplinks:` list in
-`.simtool/config.yml`; select `Exit` or press Ctrl+C to leave. Non-interactive
-callers should keep using explicit subcommands such as `simtool devices` —
-bare `simtool` no longer defaults to `devices`.
-
-For detached agent usage:
+For a server that outlives the terminal — an agent's, or a script's:
 
 ```sh
-swift run simtool serve --detach --json --port 3200
-swift run simtool status --json
-swift run simtool kill <session-id> --json
+simtool serve --detach --json --port 3200   # prints the session: url, pid, device
+kill -TERM <pid>                            # stops it gracefully, its simulator shut down
 ```
 
+An agent starts and stops the project's server with `server_start` and
+`server_stop`; `sessions` lists every running server. Deeplinks of the config
+are opened with `deeplink_open` or from the viewer.
 ## The viewer on other devices
 
 An iPhone, an iPad or another Mac on the same Wi-Fi can open the viewer of a
@@ -175,7 +175,7 @@ First time on a device: open http://my-mac.local:3200/ to install SimTool's cert
 Its SHA-256 fingerprint, to compare on the device before trusting it: 1F 94 A4 …
 ```
 
-This Mac keeps the plain address — the viewer, the CLI and the loggers in the
+This Mac keeps the plain address — the viewer, `simtool mcp` and the loggers in the
 simulator work as before. Its viewer gains **Network** in the status bar: a QR
 code of the address (a phone's camera opens it), the addresses and SimTool's
 certificate with its fingerprint.
@@ -326,24 +326,23 @@ Every SimTool server registers itself, whichever `simtool` binary started it —
 a Homebrew install, another checkout's debug build — and runs helpers of its
 own: the HID and fold helpers SimTool compiles into
 `~/Library/Caches/SimTool/SimulatorHelpers`, the `simctl spawn` that runs one
-inside the simulator, its log streams. `simtool ps` lists them all, each server
-with what runs for it, besides the reaper and running commands; an **orphan** is
-a helper whose server or command is gone, which nothing will stop.
+inside the simulator, its log streams. The `ps` tool (extended set) lists them all, each server
+with what runs for it, besides the reaper and running tool sessions; an **orphan** is
+a helper whose server or tool session is gone, which nothing will stop.
 
-```sh
-swift run simtool ps                  # every SimTool process on this Mac
-swift run simtool ps --json           # the same, for an agent
-swift run simtool kill <pid>          # one process and what runs for it
-swift run simtool kill --orphans      # every orphan
+```
+ps {}                                 // every SimTool process on this Mac
+kill {"sessionId": "12345"}           // one process (a PID `ps` lists) and what runs for it
+kill {"orphans": true}                // every orphan
 ```
 
-`kill <pid>` takes only a PID `ps` lists — another process is refused. A server
-stops through its session, as `kill <session-id>` stops it: SIGTERM, so it shuts
+`kill` takes only a PID `ps` lists — another process is refused. A server
+stops through its session, as `kill` with its session id stops it: SIGTERM, so it shuts
 its simulator down, and SIGKILL if it will not go; anything else gets SIGTERM,
 then SIGKILL. Its helpers and children go with it. In the viewer, the server's
 address in the status bar (or **SimTool processes** in the command palette)
 opens the same list, refreshed every two seconds, with **Kill** on each row and
-**Kill all orphans**; stopping a server, a command or the reaper asks first, and
+**Kill all orphans**; stopping a server, a tool session or the reaper asks first, and
 stopping the viewer's own server says the page will lose its device.
 
 The same window says what the server's Mac spends on simulators — the Mac
@@ -374,24 +373,24 @@ Mac's own.
 
 A booted simulator with its app burns a core or so doing nothing, so nothing
 SimTool brings up stays booted once the work is done. SimTool **holds** a
-simulator it boots — `serve`, `run`, a test run's server, `open`, or any command
+simulator it boots — `serve`, a test run's server, `app_launch`, or any tool
 pointed at a simulator that is shut down, which boots it first — and one a SimTool
 server runs on, whoever booted it (a script's `xcrun simctl boot` ahead of
 `serve` included). What it holds, it shuts down:
 
-- **when its server stops** — Ctrl-C, `simtool kill`, a SIGTERM — unless another
+- **when its server stops** — Ctrl-C, `server_stop`, a SIGTERM — unless another
   SimTool server is still on it;
 - **when nothing has used it for the idle timeout** — 15 minutes by default. Use
-  is a command or an agent's request, a test run in progress, a screen recording,
+  is an agent's tool call, a test run in progress, a screen recording,
   or a person in the viewer: a touch, a key, the pointer moving over the page. A
   viewer tab left open is not use — its own streams and polls do not count, nor
   do the app's loggers posting events. The server shuts the simulator down and
   **stays up** — see *A server with its simulator off* below;
-- **when it was left behind** — booted by a command, or its server SIGKILLed — by
-  the reaper: `simtool reap --watch`, started in the background while SimTool
-  holds any simulator, which exits once it holds none. Stopping the reaper (a
+- **when it was left behind** — booted by a tool, or its server SIGKILLed — by
+  the reaper, which SimTool starts in the background while it
+  holds any simulator and which exits once it holds none. Stopping the reaper (a
   SIGTERM, `pkill simtool`) shuts down what only it was watching, unless a
-  command used it in the last minute and a half.
+  tool call used it in the last minute and a half.
 
 A simulator SimTool never booted or served — an Xcode run, a Device Hub window —
 is never shut down, nor one an `xcodebuild` is running on (by `id=` or `name=` in
@@ -399,19 +398,22 @@ its destination), until that run ends. A hold covers one boot: a simulator shut
 down and booted again outside SimTool is no longer SimTool's.
 
 ```sh
-swift run simtool serve --idle-timeout 1h        # this server; `off` keeps it up
-SIMTOOL_IDLE_TIMEOUT=30m swift run simtool run   # whatever this shell starts
-swift run simtool reap --dry-run                 # what SimTool holds, and for how long unused
-swift run simtool reap                           # shut down what is idle, now
-swift run simtool reap --all                     # shut down everything SimTool holds, now
+simtool serve --idle-timeout 1h                  # this server; `off` keeps it up
+SIMTOOL_IDLE_TIMEOUT=30m simtool mcp             # whatever this agent session starts
 ```
 
-The timeout comes from `--idle-timeout` (`serve`, `run`), then
+```
+reap {"dryRun": true}      // what SimTool holds, and for how long unused
+reap {}                    // shut down what is idle, now
+reap {"all": true}         // shut down everything SimTool holds, now
+```
+
+The timeout comes from `--idle-timeout` (`serve`), then
 `SIMTOOL_IDLE_TIMEOUT`, then `idleTimeout:` in `.simtool/config.yml` — which
-`simtool init` writes, commented out. A running server reads it again every
+`project_init` writes, commented out. A running server reads it again every
 15 s, so an edited `idleTimeout:` applies without a restart (unless the flag or
-the variable set it; a config that does not read keeps the last value). A command
-that boots a simulator says so on stderr, with when SimTool will shut it down
+the variable set it; a config that does not read keeps the last value). A tool
+that boots a simulator says so in its answer, with when SimTool will shut it down
 again. Holds live in `$TMPDIR/simtool/simulators` (one JSON file per simulator,
 plus the reaper's `reaper.log`), so every SimTool process sees them.
 
@@ -426,12 +428,12 @@ simulator comes back on — and the viewer streams it again by itself — when:
 
 - someone presses **Start simulator** (`POST /api/v1/device/wake`), which
   boots it and answers once the server streams it;
-- an agent or the CLI sends the server a request that acts on the device
+- an agent or a script sends the server a request that acts on the device
   (`input`, `ax`, `screenshot`, `app`, `tests/run`, …): the server boots it
   first and then answers, so a script never sees the gap. What the viewer
   asks by itself is answered 409 with the simulator's state instead —
   an open tab never boots anything;
-- a SimTool command boots it — `simtool input …`, `app launch`, another
+- a SimTool tool boots it — `input_tap`, `app_launch`, another
   server: the server takes on that boot within a few seconds. A boot started
   outside SimTool — Xcode, `xcrun simctl boot` — it leaves alone until someone
   presses Start, and the viewer says the simulator is on outside SimTool: a
@@ -446,7 +448,7 @@ a restart. A simulator that is already on when it starts is taken on as usual.
 The app comes back with it. A simulator that went off took its apps along,
 so once the server has the simulator on again it launches the app that was
 running when it went off — the last one launched through SimTool (the viewer's
-Launch, its stdout capture, `simtool app launch`, a test run), else the
+Launch, its stdout capture, `app_launch`, a test run), else the
 server's own `--app` — the same way it was launched: the same arguments and
 variables, the loggers armed, the camera and the network conditions as they are
 now. So Network, Logs and State pick up where they stopped. Whether it was
@@ -465,7 +467,7 @@ off the same way, instead of stopping it. Two servers on one simulator: the
 first to go idle lets go of it (`released`), the last one shuts it down. A
 server with its simulator off holds no simulator — the reaper, `reap` and
 another server stopping on it go by the servers that are on — and stopping it
-(`simtool kill`, a SIGTERM) leaves the simulator as it is.
+(`server_stop`, a SIGTERM) leaves the simulator as it is.
 
 A boot SimTool starts itself that comes up with its touch screen stood down —
 on Xcode 27 a simulator booted after it sat off for a while often starts its
@@ -543,7 +545,7 @@ and on and why, an app relaunched after it (or why not), a log capture that
 did not start again, a viewer that reads the video slower than the screen
 changes or stopped reading, a request it could not answer (`Error`), with the
 helpers' and the lease's details at `Debug`. It is kept apart from the app's
-lines — `simtool logs` and the capture routes never mix them in — needs no
+lines — `logs_tail` and the capture routes never mix them in — needs no
 attached app, and works with the same levels, filter, columns and Clear; the
 button carries a red dot while it holds errors. The server keeps the newest
 2,000 lines while it runs; `--verbose` also writes them to stderr.

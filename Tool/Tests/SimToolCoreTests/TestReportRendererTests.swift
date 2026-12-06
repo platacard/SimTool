@@ -111,9 +111,8 @@ final class TestReportRendererTests: XCTestCase {
 
         XCTAssertTrue(report.contains("`simtool` 0.9.0 or newer"), report)
         XCTAssertTrue(report.contains("`com.example.app` installed on a booted simulator"), report)
-        XCTAssertTrue(report.contains("these variables exported: `ACCOUNT`"), report)
-        XCTAssertTrue(report.contains("export ACCOUNT=…"), report)
-        XCTAssertTrue(report.contains("simtool test run tab_order.yml"), report)
+        XCTAssertTrue(report.contains("these variables passed as `var`: `ACCOUNT`"), report)
+        XCTAssertTrue(report.contains(#"test_run {"test": "tab_order.yml", "var": ["ACCOUNT=…"]}"#), report)
         XCTAssertTrue(report.contains("starts a server itself when none is running"), report)
     }
 
@@ -154,7 +153,7 @@ final class TestReportRendererTests: XCTestCase {
 
         let report = TestReportRenderer.render(session: subject, definition: definition())
 
-        XCTAssertTrue(report.contains("simtool test run .simtool/tests/tab_order.yml"), report)
+        XCTAssertTrue(report.contains(#"test_run {"test": ".simtool/tests/tab_order.yml"}"#), report)
     }
 
     // The truncation note used to send the reader to `logs.jsonl`, which holds
@@ -202,7 +201,7 @@ final class TestReportRendererTests: XCTestCase {
         let report = TestReportRenderer.render(session: session(), definition: subject)
 
         XCTAssertTrue(report.contains("The test defines `ACCOUNT` itself"), report)
-        XCTAssertTrue(report.contains("`--var NAME=value`"), report)
+        XCTAssertTrue(report.contains("`var` (`NAME=value`)"), report)
     }
 
     func testForwardingWarnsAboutRealAccountDataAndInlineValues() {

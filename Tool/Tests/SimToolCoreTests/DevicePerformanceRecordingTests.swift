@@ -45,7 +45,7 @@ final class DevicePerformanceRecordingTests: XCTestCase {
                      DevicePerformanceMark(id: 2, time: 104.8, label: "Twice"),
                      DevicePerformanceMark(id: 3, time: 150, label: "Outside")]
         let recording = DevicePerformanceRecording.make(id: "r1", name: "Effect", start: 100, end: 110,
-            device: .init(name: "iPhone"), app: "com.example.app", picturePaused: true, intervalSeconds: 1,
+            device: .init(name: "iPhone"), app: "com.example.app", intervalSeconds: 1,
             samples: samples, marks: marks)
         XCTAssertEqual(recording.samples?.count, 10, "samples outside the recording are not its")
         XCTAssertEqual(recording.marks.map(\.label), ["Effect open", "Twice"])
@@ -63,7 +63,7 @@ final class DevicePerformanceRecordingTests: XCTestCase {
         XCTAssertEqual(store.list(), [])
         func recording(_ id: String, _ start: Double) -> DevicePerformanceRecording {
             .make(id: id, name: id, start: start, end: start + 2, device: .init(name: "iPhone"), app: nil,
-                  picturePaused: false, intervalSeconds: 1, samples: [sample(start + 1, fps: 60)], marks: [])
+                  intervalSeconds: 1, samples: [sample(start + 1, fps: 60)], marks: [])
         }
         try store.save(recording("20261201-100000-aaaa", 100))
         try store.save(recording("20261201-110000-bbbb", 200))
@@ -95,9 +95,9 @@ final class DevicePerformanceRecordingTests: XCTestCase {
                                                locateAxe: { axe })
         defer { monitor.stop() }
 
-        let started = try monitor.startRecording(name: "  ", context: .init(device: .init(name: "iPhone"), app: nil, picturePaused: true))
+        let started = try monitor.startRecording(name: "  ", context: .init(device: .init(name: "iPhone"), app: nil))
         XCTAssertEqual(started.name, "Recording")
-        XCTAssertThrowsError(try monitor.startRecording(name: "Again", context: .init(device: .init(name: "iPhone"), app: nil, picturePaused: false)))
+        XCTAssertThrowsError(try monitor.startRecording(name: "Again", context: .init(device: .init(name: "iPhone"), app: nil)))
         XCTAssertEqual(monitor.snapshot(after: nil, app: nil).recording, started)
         // Sampling never started: the recording alone keeps AXe reading.
         Thread.sleep(forTimeInterval: 1.6)
@@ -111,7 +111,6 @@ final class DevicePerformanceRecordingTests: XCTestCase {
 
         let recording = try XCTUnwrap(monitor.stopRecording(at: Date().addingTimeInterval(2)))
         XCTAssertEqual(recording.id, started.id)
-        XCTAssertTrue(recording.picturePaused)
         XCTAssertEqual(recording.marks.map(\.label), ["Effect open"])
         XCTAssertGreaterThan(recording.samples?.count ?? 0, 3)
         XCTAssertEqual(recording.summary.fps?.avg, 60)

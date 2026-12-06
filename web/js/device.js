@@ -593,6 +593,8 @@ function addSecondFinger(event) {
 
 canvas.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
+  // A physical device's screen is not shown: a click here must not touch it blind.
+  if (screenState.noPicture) return;
   if (event.pointerType === "touch" && touch && touch.pointerId !== event.pointerId) { addSecondFinger(event); return; }
   // A click that dismisses a menu must not also tap the device.
   if (closeMenu() || closeLaunchMenu()) { event.preventDefault(); return; }

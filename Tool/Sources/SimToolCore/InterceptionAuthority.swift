@@ -12,7 +12,7 @@ import Foundation
 /// list's domains — so a copy of its key could not impersonate anything else
 /// to a device that trusts it. A list that grows past what the current
 /// authority covers gets a new authority; the old one stays on disk until
-/// `simtool proxy ca --prune`.
+/// the `proxy` tool's action `prune-authorities`.
 ///
 /// Everything lives in `<network home>/interception/<id>/`, readable by its
 /// owner alone: the authority (`ca.pem`, `ca-key.pem`), what it covers

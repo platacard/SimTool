@@ -9,16 +9,17 @@ GET /api/v1/status
 GET /api/v1/devices
 GET /api/v1/metrics
 GET /api/v1/events (Server-Sent Events)
+POST /api/v1/presence
 GET /stream.avcc
 GET /stream.avcc?sid=<stream id>
 GET /stream.avcc?view=3d&theme=dark&bg=1b1d20&aspect=0.8
-GET /stream.jpeg
-GET /stream.mjpeg
 POST /api/v1/input
 GET /api/v1/input/stream (WebSocket)
 GET /api/v1/device
 POST /api/v1/device
 POST /api/v1/device/wake
+GET /api/v1/device/slim
+POST /api/v1/device/slim
 GET /api/v1/app?bundleId=<id>
 POST /api/v1/app/reveal
 POST /api/v1/app/install
@@ -31,20 +32,32 @@ POST /api/v1/network/condition
 DELETE /api/v1/network/condition
 POST /api/v1/input/paste-image
 POST /api/v1/photos
+GET /api/v1/camera
+POST /api/v1/camera
+POST /api/v1/camera/webcam
+DELETE /api/v1/camera
 GET /api/v1/ax/tree?raw=1&format=flat&labeled=1
 GET /api/v1/ax/raw
 GET /api/v1/ax/find?q=<text>&raw=1
+GET /api/v1/launches
 GET /api/v1/logs?lines=200&seconds=2
 POST /api/v1/logs/capture
 GET /api/v1/logs/capture?since=<cursor>&limit=500
 POST /api/v1/logs/capture/stop
+DELETE /api/v1/logs/launches/<launch id>
 GET /api/v1/logs/simtool?since=<cursor>&limit=500
 GET /api/v1/network?seconds=2&limit=200
 POST /api/v1/network/events
 GET /api/v1/network/events?protocol=<name>&session=<id>&since=<iso8601>&limit=200
 GET /api/v1/network/events/<id>/image?side=response|request
 GET /api/v1/network/image?url=<link>
-GET /api/v1/mocks
+DELETE /api/v1/network/launches/<launch id>
+POST /api/v1/state/events
+GET /api/v1/state/events?since=<cursor>&limit=500
+POST /api/v1/mocks
+GET /api/v1/mocks?since=<generation>
+DELETE /api/v1/mocks
+DELETE /api/v1/mocks/<id>
 GET /api/v1/mocks/ack
 GET /api/v1/proxy
 POST /api/v1/proxy/reset
@@ -61,6 +74,16 @@ POST /api/v1/network/streams/<session>/centrifugo/publish
 POST /api/v1/network/streams/<session>/centrifugo/disconnect
 GET /api/v1/activity?since=<revision>&limit=200
 POST /api/v1/activity
+GET /api/v1/tests/definitions
+POST /api/v1/tests/run
+GET /api/v1/tests/run
+POST /api/v1/tests/run/stop
+GET /api/v1/tests
+POST /api/v1/tests/start
+POST /api/v1/tests/entries
+POST /api/v1/tests/stop
+DELETE /api/v1/tests/<session-id>
+GET /api/v1/tests/<session-id>/video
 GET /api/v1/tests/<session-id>/evidence/<file>
 GET /api/v1/screenshot?maxDim=800&display=<screen>&bezel=1
 GET /api/v1/recording
@@ -70,7 +93,6 @@ GET /api/v1/recording/<id>/video
 GET /api/v1/performance?after=<seq>
 POST /api/v1/performance/marks
 DELETE /api/v1/performance/marks/<id>
-POST /api/v1/performance/picture
 POST /api/v1/performance/sampling
 POST /api/v1/performance/recording
 POST /api/v1/performance/recording/stop
@@ -85,8 +107,8 @@ GET /api/v1/network/qr.png
 GET /simtool-ca.cer
 ```
 
-The API answers the viewer's own page and clients that are not browsers — the
-CLI, `curl`, the app-side loggers posting from the simulator. A page on any
+The API answers the viewer's own page and clients that are not browsers —
+`simtool mcp`, `curl`, the app-side loggers posting from the simulator. A page on any
 other origin is refused with 403 on every route: it reads no answer (there are
 no CORS headers), cannot tap, mock or delete through a plain form-style POST,
 cannot open the input socket, and cannot frame the viewer — a link elsewhere
@@ -96,11 +118,13 @@ or `server.host` is refused too, so a DNS-rebinding page whose name resolves to
 Policy that allows only its own files from `/assets/`; nothing under `web/` may
 be inline script or `<style>`.
 
-A server streaming a physical iPhone or iPad ([physical devices](physical-devices.md))
-says so in `/config` — `"physical": true` and the device's `model` — and answers
+A server on a physical iPhone or iPad ([physical devices](physical-devices.md))
+says so in `/config` — `"physical": true` and the device's `model`. It does not
+stream the device's screen: `/stream.avcc` answers `409` with `{"error": "…",
+"picture": false}`, and `GET /api/v1/screenshot` takes one picture. It answers
 `501` with `{"error": "… works on a simulator only: <device> is a physical
 device. …"}` to what only a simulator does: `POST /api/v1/input/paste-image`,
-`/api/v1/photos`, `GET`/`POST /api/v1/device`, `GET /api/v1/app`, `POST
+`/api/v1/photos`, `GET`/`POST /api/v1/device`, `GET`/`POST /api/v1/device/slim`, `GET /api/v1/app`, `POST
 /api/v1/app/reveal`, `POST`/`DELETE /api/v1/camera`, `POST
 /api/v1/camera/webcam`, `/logs/capture`, `/tests/start`, `/tests/run`,
 `/recording`, and `POST`/`DELETE /api/v1/network/condition`. `POST
@@ -173,7 +197,7 @@ only a build from there (see below). The door keeps a browser's connection acros
 request body over 512 MB (`413`), one sent without a length (`411`) and a head
 over 64 KB (`431`).
 
-`processes` lists every SimTool process on the Mac, as `simtool ps --json`
+`processes` lists every SimTool process on the Mac, as the `ps` tool
 does, and adds what the Mac spends: `usage` on each process (`memory`, its
 physical footprint in bytes; `cpu`, in cores — 1 is one core busy — since the
 previous request, `null` without one) and `machine` — its `name`, `cores`,
@@ -186,9 +210,12 @@ first request in ten seconds reads twice, 0.25 s apart, and one right after
 another waits until 0.25 s have passed since it. The Mac's `cpu` is measured
 over a second or more once a client polls — the kernel moves its counters in
 batches — and is `null` while they have not moved.
-`processes/<pid>/kill` stops one as `simtool kill <pid>` does — 403 for a
+`processes/<pid>/kill` stops one as the `kill` tool does — 403 for a
 PID that is not SimTool's, and 409 for the server's own PID unless the body is
-`{"confirm": true}`, when it answers first and then stops.
+`{"confirm": true}`, when it answers first and then stops. That is how a server
+is stopped over HTTP — from the Mac itself or through an SSH tunnel, since the
+network door refuses it: `POST /api/v1/processes/<its pid>/kill` with
+`{"confirm": true}`, its pid being in the `processes` list.
 
 `performance` is a physical device's work, a sample a second, read through
 SimTool's AXe (`axe device-metrics`) from the device's Instruments hub — once
@@ -210,13 +237,7 @@ Xcode's energy impact `total`, `cpu`, `gpu`, `display`, `networking`,
 `performance/marks` sets a mark — `{"label": "…", "time": <Unix seconds>}`, now
 without a `time` — answered as `{"mark": {"id", "time", "label"}}`, and
 `DELETE /api/v1/performance/marks/<id>` takes one away (404 for an unknown id);
-every answer of `performance` lists them all. `performance/picture` with `{"paused":
-true}` pauses the device's picture so that it does not capture and encode its
-screen while it is measured — the viewers keep the last frame, the activity feed
-says who paused it, the samples get a *Picture off* mark — and `{"paused":
-false}` turns it on again; it answers `{"paused"}`, and every answer of
-`performance` carries `picturePaused` (409 for a simulator). The event stream's
-`device` topic carries `picturePaused` too. `performance/sampling` with `{"on":
+every answer of `performance` lists them all. `performance/sampling` with `{"on":
 true}` starts reading the device, watched or not, until `{"on": false}` or the
 server stops — a server starts with it paused; it answers `{"on"}`, and every
 answer of `performance` carries `sampling`. `performance/recording` starts a
@@ -227,7 +248,7 @@ device until `performance/recording/stop`, watched or not, which keeps it in the
 project's `.simtool/performance/<id>.json` and answers it. `performance/recordings`
 lists the project's recordings, newest first, on any server — each `id`, `name`,
 `startedAt`, `endedAt`, `device` (`name`, `model`, `osVersion`, `transport`),
-`app`, `picturePaused` (as it started), `intervalSeconds`, `summary`, `segments`
+`app`, `intervalSeconds`, `summary`, `segments`
 (one from the start and one from each mark: `label`, `start`, `end`, `summary`)
 and `marks`; `performance/recordings/<id>` is one with its `samples`, and DELETE
 removes it (404 for an unknown id). A `summary` has `seconds`, `samples` and, for
@@ -236,11 +257,28 @@ device's cores), `appEnergy` and `appMemoryMB` — each `count`, `avg`, `min`, `
 `p50`, `p95`, `max`; `DELETE /api/v1/performance` forgets the
 samples and marks (the numbering goes on).
 
-`tests/<session-id>/evidence/<file>` serves a recorded run's evidence — only
-the files its session lists (`network.jsonl`, `logs.jsonl`, `state.jsonl`,
-failure screenshots…). Step times in a session carry milliseconds.
+`tests/definitions` lists the YAML tests under the project's `.simtool/tests`,
+as the Tests tab shows them: `tests`, each `file`, `name`, `description`,
+`kind`, `reference`, `stepCount`, `steps`, `criteria` and, for one that does
+not parse, `parseError`. `POST tests/run` (`{"file": "login.yml"}`, a file name
+in that folder rather than a path; `"video": false` records no screen video)
+runs one on this server without building the app first ([tests](tests.md)),
+and answers `409` with the reason when it cannot start — a run already going,
+this server's or a `test_run` recording here, or a test that is not there.
+`GET tests/run` is the run in progress or the last one: `active`, `file`,
+`name`, `sessionId`, `completedSteps`, `totalSteps`, `status` (`running`,
+`passed`, `failed`, `stopped`), `verdict`, `error` and `stoppable` — false for
+a run this server did not start, which `tests/run/stop` cannot end.
+`GET tests` lists the recorded sessions (`sessions`); `DELETE
+tests/<session-id>` removes one, `tests/<session-id>/video` serves its mp4
+(byte ranges included) and `tests/<session-id>/evidence/<file>` its evidence —
+only the files its session lists (`network.jsonl`, `logs.jsonl`,
+`state.jsonl`, failure screenshots…). Step times in a session carry
+milliseconds. `tests/start`, `tests/entries` and `tests/stop` drive a session
+by hand — what `test_run` sends to the server it records on; one session is
+active at a time.
 
-`activity` is what was done to the device and by whom — `agent` (the CLI, the
+`activity` is what was done to the device and by whom — `agent` (`simtool mcp`'s tools, the
 HTTP API), `test` (a YAML run) or `viewer` (a person at a SimTool page, shown
 as **User**): every input with the path its finger took in screen points, mocks
 armed and removed, test runs and their steps — and what a person does by hand
@@ -250,11 +288,11 @@ entry that grows while the keys keep coming. Each entry carries a `revision` tha
 it changes (a tap opens, learns where it lands, finishes), so `since` the last
 `revision` returns what changed, once per change — the same entries the event
 stream's `activity` topic pushes; `run` is the test run driving
-the device, while one is. `simtool input …`, `app launch` and `open` act on the
-simulator in their own process and report themselves to every live server
+the device, while one is. The `input_*` tools, `app_launch` and `deeplink_open` act on the
+simulator in the process of `simtool mcp` and report themselves to every live server
 streaming that device with `POST /api/v1/activity` — `{"kind", "title",
 "detail", "gesture"}` opens an entry, `{"id", "status"}` finishes it — best
-effort, never failing the command. A request that sends `X-SimTool-Source:
+effort, never failing the call. A request that sends `X-SimTool-Source:
 viewer` is the viewer's own; one from the page of an `--allow-origin` site,
 which cannot send that header, is a person on that site — `viewer`, with the
 site's origin as `via` — never an agent driving the device. An input that
@@ -267,6 +305,46 @@ is skipped and counted as `rejectedCount`, and the rest are kept. The server
 keeps the newest 1,000 calls and, apart from them, the newest 3,000 stream
 events. `GET network/events` returns both in the order they happened;
 `protocol=` takes any protocol name, `session=` keeps one stream session.
+
+`POST state/events` takes the batches an app's state logger sends ([model
+state inspector](state-inspector.md)) and answers `acceptedCount`. The server
+keeps the newest 200 events of each model, for the 50 models updated most
+recently. `GET state/events` returns them oldest first after `since`, at most
+`limit` (500 by default), with `nextCursor` to pass back as `since`; with
+`limit=0` and no `since` it answers only the cursor from which new events are
+read.
+
+`launches` are the app's process lives the server has seen — a new one
+whenever the pid in its log or in its loggers' batches changes: `launches`,
+each `launchId` (stable for the server's life, even when a pid comes back),
+`pid`, `app`, `startedAt` and, once a later launch supersedes it, `endedAt`.
+Log lines, network events and state events carry the `launchId` they belong
+to. `DELETE logs/launches/<launch id>` and `DELETE network/launches/<launch id>`
+forget one launch's log lines or network events — the viewer's clear of one
+launch — answered with `{"ok": true, "removed": <count>}`, and the event
+stream's `logs` or `network` topic sends `removedLaunch`.
+
+`mocks` are the rules an app's network logger answers from instead of the
+backend ([the network logger](network-logger.md)). `POST mocks` adds one:
+
+```json
+{"match": {"method": "/example.v1.FooService/GetBar", "skip": 0, "times": 1},
+ "response": {"kind": "success", "bodyJSON": "{\"bar\": {\"id\": \"1\"}}"},
+ "delayMs": 0}
+```
+
+`method` is a gRPC full method or an HTTP path, `*` matching any run of
+characters; `headerMatch` (every pair equal) and `bodyMatch` (a subset of the
+request's JSON) narrow it, `skip` passes over the first matches and `times`
+caps how often it fires (unlimited without it). A response of `kind` `error`
+takes `grpcStatus` (`unavailable`, `deadlineExceeded`, …) and `message`;
+`trailers` go with either. It answers the rule's `id` and the rules' new
+`generation`. `GET mocks` lists `generation` and `rules`; the app's poller
+passes the generation it has as `since` (and its release as `loggerVersion`)
+and gets `unchanged: true` and no rules while nothing changed. `DELETE
+mocks/<id>` removes one and `DELETE mocks` all of them, each answered with
+`{"ok": true, "removed": <count>}`. Arming and removing a rule are activity
+entries; the `mock_*` tools go through these routes.
 
 `mocks/ack` reports the server's mock-rule generation and the newest one an app
 has confirmed applying (learned from its poll). A run that declares `mocks:`
@@ -377,6 +455,12 @@ fresh snapshot instead. It is same-origin only: the stream sends no CORS headers
 The JSON routes above stay, and the viewer falls back to polling them while the
 stream is down.
 
+`POST /api/v1/presence` says a person is at the viewer: its page sends it, at
+most twice a minute, while a pointer moves, presses or scrolls over it or a key
+goes down, and only while the page is shown. It counts as use of the simulator
+for the idle timeout ([usage](usage.md)), which the page's own streams and
+polls do not; it answers `{"ok": true}`.
+
 `POST /api/v1/input` takes an `action` — `tap`, `longPress`, `type`, `paste`,
 `swipe`, `scroll`, `fling`, `drag`, `button`, `shake`, `terminate`, `launch`,
 `software-keyboard`, `hardware-keyboard`, `pose`, `rotate` — plus that action's fields: `x`/`y` or
@@ -393,6 +477,13 @@ Coordinates are screen points. Images go as the raw request body instead:
 `POST /api/v1/input/paste-image` pastes one into the focused field, and
 `POST /api/v1/photos` adds an image or a video to Photos. Both read the type from
 `Content-Type` and an optional percent-encoded `X-SimTool-Filename` header.
+
+`GET /api/v1/device/slim` says which of the simulator's background services are
+turned off, and `POST /api/v1/device/slim` — `{"keep": [...]}`, `{"all": true}`,
+`{"off": true}` or `{"status": true}`, as the `device_slim` tool and `serve
+--slim`/`--slim-keep`/`--slim-all` take them — writes the list the simulator
+holds from its next boot: a running simulator is not rebooted. It answers
+`400` for a physical device. See [SimTool on a shared Mac](remote.md#a-slim-simulator).
 
 `POST /api/v1/device` changes a setting of the device or acts on it, as one
 activity entry, and answers with what the device reports afterwards in
@@ -438,7 +529,7 @@ server runs on — a CI archive in a bucket never passes through whoever asked:
 of them, one from https to http is refused — and are never logged or answered
 back.
 
-Asked for on the Mac itself — its viewer, the CLI, `curl` on loopback — any
+Asked for on the Mac itself — its viewer, `simtool mcp`, `curl` on loopback — any
 http(s) URL is fetched. Asked for from the network or by an `--allow-origin`
 site's page, it is fetched only with `serve --install-from <prefix>` and only
 from under one of the prefixes (`https://builds.example/simulator/`, repeatable;
@@ -494,16 +585,21 @@ asks for it and is refused by a server that has none (a physical device served
 without `--network`, a simulator); a profile that does not exist, or a variable
 nothing defines, is refused (400) before anything launches — then the
 request's own, and its `deeplink` is opened once the app runs. Each launch is
-kept in the project's `.simtool/launch-history/<device>.json`: the profile by
-name and what the request added, never the profile's own values.
+kept in the project's `.simtool/launch-history/<device>.json` with who made it —
+`agent` without `X-SimTool-Source: viewer`, `viewer` with it, `test` during a
+test session: the profile by name and what the request added, never the
+profile's own values. `app_launch` adds its launches there too, as the
+agent's, whether a server runs or not.
 `GET /api/v1/apps` lists the device's apps for the viewer's apps menu — a
 simulator's user apps, a physical device's installed ones — as `apps`, launched
 through SimTool most recently first, then those that run, then by name: each
-`bundleId`, `name`, `version`, `running`, `lastLaunchedAt` and `recent` (its
-last ways of launching, newest first, each once: `profile`, `arguments`,
-`environment`, `launchedAt`); with `servedApp` and the project's `profiles`.
+`bundleId`, `name`, `version`, `running`, `lastLaunchedAt`, `agentLaunches`
+(the agent's last ways of launching it, newest first, each once: `profile`,
+`arguments`, `environment`, `launchedAt`) and `recent` (the same for everyone
+else's — the viewer's, a test run's); with `servedApp` and the project's
+`profiles`.
 `POST /api/v1/app/launched` (`{"bundleId", "arguments", "environment", "pid"}`)
-tells the server about a launch made outside it — `simtool app launch` and
+tells the server about a launch made outside it — `app_launch` and
 test runs send it — so that, if the simulator goes off and on again, the server
 launches the app the same way (see *A server with its simulator off* in
 [usage](usage.md)).

@@ -30,6 +30,11 @@ enum PhysicalDeviceRoutes {
         "DELETE /api/v1/network/condition": "Emulating a network condition",
     ]
 
+    /// Why a physical device has no stream: SimTool does not take its picture.
+    static func noPicture(device: String) -> String {
+        "\(device) is a physical device: SimTool does not stream its screen — look at the device. `GET /api/v1/screenshot` takes one picture of it."
+    }
+
     /// The `POST /api/v1/input` actions a physical device refuses; the rest
     /// go through AXe.
     static func refusal(action: String, device: String) -> SimToolError? {

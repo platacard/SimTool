@@ -258,12 +258,10 @@ code { font: var(--fs-11)/1.4 var(--font-mono); }
 .app.keys-on.keys-paused .screen { box-shadow: 0 0 0 1px var(--device-line), 0 0 0 5px var(--g0), 0 0 0 6px var(--line-thin); outline: 2px dashed var(--course); outline-offset: 5px; }
 .placeholder { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--sp-4); text-align: center; color: var(--screen-ink); pointer-events: none; }
 /* A physical device (AXe): no recordings, shake, fold, 3D or Start — those are a simulator's — and
-   of the Device tab only the stream and the orientation. */
-/* The picture's pause is a physical device's: a simulator's picture costs the device nothing. */
-.app:not([data-physical]) #pictureButton { display: none !important; }
+   of the Device tab only the orientation. Its screen is not shown. */
 .app[data-physical] #recordButton, .app[data-physical] #shakeButton, .app[data-physical] #foldGroup,
 .app[data-physical] #view3dButton, .app[data-physical] #startDevice { display: none !important; }
-.app[data-physical] #panel-device details.dev-sec:not([data-sec="stream"]):not([data-sec="orientation"]) { display: none; }
+.app[data-physical] #panel-device details.dev-sec:not([data-sec="orientation"]) { display: none; }
 /* The 3D preview is the whole device on the stage's colour: no bezel line, no
    rulers, no marks drawn in screen points — they would not land on it. */
 .app[data-view="3d"] .device-area { padding: 0; }
@@ -352,11 +350,6 @@ code { font: var(--fs-11)/1.4 var(--font-mono); }
 .replay-video { position: absolute; inset: 0; z-index: 4; display: none; width: 100%; height: 100%; border-radius: inherit; object-fit: contain; background: var(--screen-black); }
 .app[data-mode="replay"] .replay-video { display: block; }
 .replay-note { position: absolute; left: 0; right: 0; bottom: 12px; z-index: 6; text-align: center; color: var(--screen-ink); }
-/* A physical device's picture paused while it is measured: its last frame, dimmed, and why. */
-.picture-note { position: absolute; left: 50%; bottom: 16px; z-index: 6; transform: translateX(-50%); display: flex; align-items: center; gap: var(--sp-2); max-width: calc(100% - 24px); padding: 6px 6px 6px 12px; border: 1px solid var(--line-thin); border-radius: var(--r-2); background: var(--g1); color: var(--ink1); font-size: var(--fs-12); white-space: nowrap; }
-.picture-note[hidden] { display: none; }
-.picture-note span { overflow: hidden; text-overflow: ellipsis; }
-.app[data-picture-paused="true"] #screenCanvas { filter: saturate(0.4) brightness(0.6); }
 .transport { display: none; align-items: center; gap: var(--sp-2); height: 40px; padding: 0 var(--sp-3); border-top: 1px solid var(--line-thin); background: var(--g1); flex: none; }
 .app[data-mode="replay"] .transport { display: flex; }
 .t-time { font-size: var(--fs-11); color: var(--ink2); white-space: nowrap; }
@@ -939,6 +932,15 @@ select.input { padding-right: 2px; }
 .launch-sub .l-item .l-args { flex: 1; min-width: 0; color: var(--ink3); font: var(--fs-11) var(--font-mono); text-align: right; }
 .launch-sub .l-item .l-time { margin-left: auto; }
 .launch-sub .l-item .l-args + .l-time { margin-left: 0; }
+/* The agent's launches, spelled out: the arguments, wrapped, and an environment entry a line. */
+.launch-sub .l-agent { height: auto; align-items: flex-start; padding: 5px 8px; white-space: normal; }
+.launch-sub .l-agent > .ic, .launch-sub .l-agent > span:first-child { margin-top: 1px; }
+.launch-sub .l-agent .l-time { margin-left: 0; }
+.l-lines { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; font: var(--fs-11)/1.4 var(--font-mono); }
+.menu button .l-lines span { overflow: hidden; text-overflow: ellipsis; }
+.l-lines .l-cmd, .l-lines .l-env { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.l-lines .l-cmd { color: var(--ink1); }
+.l-lines .l-env { color: var(--ink3); -webkit-line-clamp: 3; }
 .l-form { display: grid; gap: 4px; padding: 4px 8px 6px; }
 .l-form label { color: var(--ink3); font-size: var(--fs-11); font-weight: 500; }
 .l-form .input { width: 100%; font-family: var(--font-mono); }

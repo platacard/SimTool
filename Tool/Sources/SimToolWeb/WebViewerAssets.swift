@@ -132,7 +132,7 @@ enum WebViewerAssets {
             node.append(el("button", { class: "btn btn-sm", type: "button", text: "Show all actions", onclick: () => { activity.who = "all"; store("activity.who", "all"); activityWho.sync(); activityFilter.clear(); } }));
             return node;
           }
-          return el("div", { class: "empty", html: "<b>Nothing has acted on the device yet</b>Taps, scrolls, typing and launches from <code>simtool input</code>, the HTTP API and test runs appear here as they happen — and on the screen, in course ink, where the finger went — and so do the taps, swipes and typing of a person on this screen." });
+          return el("div", { class: "empty", html: "<b>Nothing has acted on the device yet</b>Taps, scrolls, typing and launches from a coding agent's MCP tools, the HTTP API and test runs appear here as they happen — and on the screen, in course ink, where the finger went — and so do the taps, swipes and typing of a person on this screen." });
         }
 
         function activityVisible() {
@@ -141,7 +141,7 @@ enum WebViewerAssets {
             if (entry.id < activity.cleared) return false;
             if (activity.who !== "all" && entry.actor !== activity.who) return false;
             if (!query && !chips.length) return true;
-            const hay = [entry.title, entry.detail, entry.kind, ACTOR_NAMES[entry.actor], entry.via, entry.error].filter(Boolean).join(" ").toLowerCase();
+            const hay = [entry.title, entry.detail, entry.kind, ACTOR_NAMES[entry.actor], activityVia(entry), entry.error].filter(Boolean).join(" ").toLowerCase();
             return matchesFilters(hay, chips, query);
           }), activity.sort);
         }
@@ -168,10 +168,10 @@ enum WebViewerAssets {
         }
 
         function activityMenu(entry) {
-          const command = activityCommand(entry);
+          const command = activityToolCall(entry);
           return [
             { icon: "pick", label: "Show on the screen", disabled: !entry.gesture || app.dataset.mode === "replay", run: () => markActivity(entry, { replay: true }) },
-            { icon: "terminal", label: "Copy as command", disabled: !command, run: () => copyText(command, "Command copied") },
+            { icon: "terminal", label: "Copy as tool call", disabled: !command, run: () => copyText(command, "Tool call copied") },
             { icon: "copy", label: "Copy the action", run: () => copyText(entry.title + (entry.detail ? " — " + entry.detail : ""), "Copied") },
             "-",
             { icon: "filter", label: "Show only " + (ACTOR_NAMES[entry.actor] || entry.actor), run: () => { activity.who = entry.actor; store("activity.who", entry.actor); activityWho.sync(); renderActivity(); } }
@@ -182,7 +182,7 @@ enum WebViewerAssets {
           const entry = activity.selected;
           showDetail(activityView.panel, !!entry);
           if (!entry) return;
-          const command = activityCommand(entry);
+          const command = activityToolCall(entry);
           const ms = entry.endedAt ? Date.parse(entry.endedAt) - Date.parse(entry.at) : NaN;
           const gesture = entry.gesture;
           const point = (p) => Math.round(p.x) + ", " + Math.round(p.y) + " pt";
@@ -205,12 +205,12 @@ enum WebViewerAssets {
               Screen: gesture.screen ? Math.round(gesture.screen.width) + " × " + Math.round(gesture.screen.height) + " pt" : ""
             });
           }
-          if (command) body += '<div class="sec">Repeat it</div><div class="snippet"><pre class="code" translate="no">' + escapeHTML(command) + '</pre><button class="tb-btn" type="button" data-act="copy-command" aria-label="Copy the command" data-tip="Copy the command">' + icon("copy", "ic-sm") + "</button></div>";
+          if (command) body += '<div class="sec">Repeat it</div><div class="snippet"><pre class="code" translate="no">' + escapeHTML(command) + '</pre><button class="tb-btn" type="button" data-act="copy-command" aria-label="Copy the tool call" data-tip="Copy the tool call">' + icon("copy", "ic-sm") + "</button></div>";
           patchPane(activityView.detail, String(entry.id) + "|" + entry.revision,
             '<div class="dhead">' + actorTag(entry) + '<span class="dtitle ui" translate="no">' + escapeHTML(entry.title) + "</span>" +
               '<div class="dactions">' + (gesture ? '<button class="btn btn-sm btn-course" type="button" data-act="show">' + icon("pick", "ic-sm") + "Show on the screen</button>" : "") +
               '<button class="tb-btn" type="button" data-act="close" aria-label="Close the details">' + icon("close") + "</button></div></div>" +
-            '<div class="dmeta"><span>' + escapeHTML(formatClock(entry.at, true)) + "</span>" + (entry.via ? "<span>via " + escapeHTML(entry.via) + "</span>" : "") + "<span>" + activityResult(entry) + "</span></div>" +
+            '<div class="dmeta"><span>' + escapeHTML(formatClock(entry.at, true)) + "</span>" + (entry.via ? "<span>via " + escapeHTML(activityVia(entry)) + "</span>" : "") + "<span>" + activityResult(entry) + "</span></div>" +
             '<div class="dbody">' + body + "</div>");
         }
 
@@ -218,7 +218,7 @@ enum WebViewerAssets {
           const action = event.target.closest("[data-act]");
           if (!action || !activity.selected) return;
           if (action.dataset.act === "show") markActivity(activity.selected, { replay: true });
-          if (action.dataset.act === "copy-command") copyText(activityCommand(activity.selected), "Command copied");
+          if (action.dataset.act === "copy-command") copyText(activityToolCall(activity.selected), "Tool call copied");
           if (action.dataset.act === "close") { activityList.select(null); activityList.focus(); }
         });
 
@@ -1077,7 +1077,7 @@ enum WebViewerAssets {
         // Accessibility: the served AX tree, picking on the screen, and redlines —
         // the picked element's frame with its distances to the screen edges and to the
         // element under the pointer, in points: the same numbers a YAML step or
-        // `simtool input tap --x/--y` uses — and a ruler that measures between any two
+        // the `input_tap` tool's `x`/`y` use — and a ruler that measures between any two
         // points on the screen, its ends snapping to elements' edges and centres.
         // The tab's other view lists the annotations made on the screen (annotate.js).
 
@@ -1347,7 +1347,7 @@ enum WebViewerAssets {
             { icon: "note", label: "Annotate for the agent…", disabled: !axHasFrame(node), run: () => openNoteForNode(node, axView.list.querySelector('.row[data-key="' + CSS.escape(node._key) + '"]') || canvas) },
             "-",
             { icon: "copy", label: "Copy as YAML step", run: () => copyText(axYamlStep(node, axRoots()), "YAML step copied") },
-            { icon: "terminal", label: "Copy CLI command", run: () => copyText(axCliCommand(node, axRoots()), "Command copied") },
+            { icon: "terminal", label: "Copy as tool call", run: () => copyText(axToolCall(node, axRoots()), "Tool call copied") },
             { icon: "copy", label: "Copy JSON", run: () => copyText(JSON.stringify(axCopyPayload(node), null, 2), "Element copied") }
           ];
         }
@@ -1360,7 +1360,7 @@ enum WebViewerAssets {
           const frame = node.frame || {};
           const roots = axRoots();
           const yaml = axYamlStep(node, roots);
-          const cli = axCliCommand(node, roots);
+          const toolCall = axToolCall(node, roots);
           const note = axSelectorNote(node, axSelector(node, roots), roots);
           // The tree refreshes every two seconds; the detail changes only with the element.
           patchPane(axView.detail, node._key,
@@ -1379,7 +1379,7 @@ enum WebViewerAssets {
             }) +
               '<div class="sec">Use in a test</div>' +
               '<div class="snippet"><pre class="code" translate="no">' + escapeHTML(yaml) + '</pre><button class="btn btn-sm" type="button" data-act="yaml">' + icon("copy", "ic-sm") + "YAML step</button></div>" +
-              '<div class="snippet"><pre class="code" translate="no">' + escapeHTML(cli) + '</pre><button class="btn btn-sm" type="button" data-act="cli">' + icon("copy", "ic-sm") + "CLI</button></div>" +
+              '<div class="snippet"><pre class="code" translate="no">' + escapeHTML(toolCall) + '</pre><button class="btn btn-sm" type="button" data-act="tool-call">' + icon("copy", "ic-sm") + "Tool call</button></div>" +
               (note ? '<p class="muted small">' + escapeHTML(note) + "</p>" : "") +
             "</div>");
         }
@@ -1391,7 +1391,7 @@ enum WebViewerAssets {
           if (action.dataset.act === "note") openNoteForNode(node, action);
           if (action.dataset.act === "json") copyText(JSON.stringify(axCopyPayload(node), null, 2), "Element copied");
           if (action.dataset.act === "yaml") copyText(axYamlStep(node, axRoots()), "YAML step copied");
-          if (action.dataset.act === "cli") copyText(axCliCommand(node, axRoots()), "Command copied");
+          if (action.dataset.act === "tool-call") copyText(axToolCall(node, axRoots()), "Tool call copied");
           if (action.dataset.act === "close") { axList.select(null); axList.focus(); }
         });
 
@@ -1689,7 +1689,7 @@ enum WebViewerAssets {
             updateAxMode();
             if (inspector.tab === "ax") renderAx();
           } catch (error) {
-            ax.error = "The tree could not be read: " + error.message + ". Accessibility needs AXe — `simtool doctor` checks it.";
+            ax.error = "The tree could not be read: " + error.message + ". Accessibility needs AXe — the `doctor` tool checks it.";
             if (inspector.tab === "ax") renderAx();
             throw error;
           } finally {
@@ -2806,6 +2806,8 @@ enum WebViewerAssets {
 
         canvas.addEventListener("pointerdown", (event) => {
           if (event.button !== 0) return;
+          // A physical device's screen is not shown: a click here must not touch it blind.
+          if (screenState.noPicture) return;
           if (event.pointerType === "touch" && touch && touch.pointerId !== event.pointerId) { addSecondFinger(event); return; }
           // A click that dismisses a menu must not also tap the device.
           if (closeMenu() || closeLaunchMenu()) { event.preventDefault(); return; }
@@ -3181,8 +3183,6 @@ enum WebViewerAssets {
           if (payload.displays) applyDisplays(payload.displays, payload.activeDisplay);
           // The topic is the whole state: no fold is a device that does not fold.
           applyFold(payload.fold);
-          // A physical device's picture paused while it is measured (the Performance tab).
-          applyPicturePaused(payload.picturePaused === true);
         }
 
         // Everything the server holds, in place of what the page had: the stream's
@@ -3547,9 +3547,9 @@ enum WebViewerAssets {
           const node = el("div", { class: "noapp" });
           node.innerHTML = "<h2>No app attached</h2>" +
             "<p>The " + what + " come from your app, so SimTool has to launch it: that attaches the network and state loggers and scopes log capture to it. Accessibility and Tests work without an attached app.</p>";
-          for (const [title, command] of [["From your project (recommended)", "simtool run --web"], ["Or restart this server for an installed app", serveCommand]]) {
+          for (const [title, command] of [["Ask your agent, from your project (recommended)", "app_launch {}"], ["Or restart this server for an installed app", serveCommand]]) {
             const line = el("div", { class: "cmdline" }, el("span", { class: "cmd-title", text: title }), el("code", { text: command, translate: "no" }));
-            line.append(el("button", { class: "btn btn-sm", type: "button", html: icon("copy", "ic-sm") + "Copy", onclick: () => copyText(command, "Command copied") }));
+            line.append(el("button", { class: "btn btn-sm", type: "button", html: icon("copy", "ic-sm") + "Copy", onclick: () => copyText(command, "Copied") }));
             node.append(line);
           }
           return node;
@@ -3638,8 +3638,9 @@ enum WebViewerAssets {
     static let jsLaunchJs = #"""
         // Start an app with launch arguments: a button in the Device group opens a
         // list of the device's apps; the one in hand opens a submenu beside it with
-        // Launch, the project's launch profiles, the launches made through SimTool
-        // before, and a form for arguments and environment of one's own.
+        // Launch, the project's launch profiles, the agent's last launches spelled out
+        // in full, the launches made here before, and a form for arguments and
+        // environment of one's own.
 
         const launch = {
           apps: null,       // the last answer of api/v1/apps, kept to show at once the next time
@@ -3807,6 +3808,31 @@ enum WebViewerAssets {
           return item;
         }
 
+        // An agent's launch: its arguments and every environment entry in full, a line
+        // each — what it started the app with is what a person wants to see. A click
+        // launches it the same way.
+        const LAUNCH_AGENT_ENV_LINES = 8;
+        function launchAgentItem(app, entry) {
+          const lines = launchEntryLines(entry);
+          const shown = lines.environment.length > LAUNCH_AGENT_ENV_LINES ? lines.environment.slice(0, LAUNCH_AGENT_ENV_LINES - 1) : lines.environment;
+          const more = lines.environment.length - shown.length;
+          const item = el("button", {
+            type: "button", class: "l-item l-agent", role: "menuitem", tabindex: "-1",
+            title: [lines.arguments, ...lines.environment].join("\n"),
+            "aria-label": "Launch again: " + [lines.arguments, ...lines.environment].join(", ")
+          },
+            el("span", { html: icon("chev-r") }),
+            el("span", { class: "l-lines" },
+              el("span", { class: "l-cmd", text: lines.arguments }),
+              ...shown.map((line) => el("span", { class: "l-env", text: line })),
+              more ? el("span", { class: "l-env", text: "+" + more + " more" }) : null),
+            el("span", { class: "l-time", text: launchAgo(entry.launchedAt) }));
+          item.addEventListener("click", () => launchApp(app, {
+            profile: entry.profile || undefined, arguments: entry.arguments || [], environment: entry.environment || {}
+          }));
+          return item;
+        }
+
         function renderLaunchSub(app) {
           const sub = $("launchSub");
           sub.innerHTML = "";
@@ -3816,6 +3842,11 @@ enum WebViewerAssets {
           if (profiles.length) {
             sub.append(el("div", { class: "m-caption", role: "presentation", text: "Profiles" }));
             for (const profile of profiles) sub.append(launchSubItem(profile.name, launchArgumentsPreview(profile.arguments, 48), "", () => launchApp(app, { profile: profile.name })));
+          }
+          const byAgent = app.agentLaunches || [];
+          if (byAgent.length) {
+            sub.append(el("div", { class: "m-caption", role: "presentation", text: "Launched by the agent" }));
+            for (const entry of byAgent) sub.append(launchAgentItem(app, entry));
           }
           const recent = app.recent || [];
           if (recent.length) {
@@ -5550,7 +5581,7 @@ enum WebViewerAssets {
         }
 
         // How many elements of the tree a selector finds, matched as the runner and
-        // `simtool input` match: an id exactly, a label against the label or the title.
+        // the `input_*` tools match: an id exactly, a label against the label or the title.
         function axSelectorCount(roots, selector) {
           let count = 0;
           const walk = (node) => {
@@ -5607,13 +5638,15 @@ enum WebViewerAssets {
           return "- " + verb + ": { " + selector.key + ": " + JSON.stringify(selector.value) + " }";
         }
 
-        function axCliCommand(node, roots) {
+        // The tool call that taps the element, as an agent would make it: its
+        // identifier or label when one finds it alone, else its centre.
+        function axToolCall(node, roots) {
           const selector = axSelector(node, roots);
           if (!selector) {
             const frame = node.frame || {};
-            return "simtool input tap --x " + Math.round(frame.x + frame.width / 2) + " --y " + Math.round(frame.y + frame.height / 2);
+            return 'input_tap ' + JSON.stringify({ x: Math.round(frame.x + frame.width / 2), y: Math.round(frame.y + frame.height / 2) });
           }
-          return "simtool input tap --" + selector.key + " " + shellQuote(selector.value);
+          return "input_tap " + JSON.stringify({ [selector.key]: selector.value });
         }
 
         // Screen reference = the largest-area ROOT frame (the AXApplication, in points).
@@ -5865,7 +5898,7 @@ enum WebViewerAssets {
           return newestId != null && launchId != null && Number(launchId) < Number(newestId);
         }
 
-        // Who acted: an agent (the CLI, a script, the HTTP API), a test run, a
+        // Who acted: an agent (MCP, a script, the HTTP API), a test run, a
         // person — by hand in a viewer, or with its buttons — or SimTool itself
         // (the app launched again when its simulator came back on).
         const ACTOR_NAMES = { agent: "Agent", test: "Test", viewer: "User", simtool: "SimTool" };
@@ -5949,20 +5982,27 @@ enum WebViewerAssets {
           return { from, to, moved };
         }
 
-        // The CLI command that does what an entry did, for touches with a known path.
-        function activityCommand(entry) {
+        // The tool call that does what an entry did, for touches with a known path.
+        function activityToolCall(entry) {
           const gesture = entry && entry.gesture;
           if (!gesture) return "";
           const round = (value) => Math.round(value);
-          const at = "--x " + round(gesture.from.x) + " --y " + round(gesture.from.y);
-          const path = "--start-x " + round(gesture.from.x) + " --start-y " + round(gesture.from.y) + " --end-x " + round(gesture.to.x) + " --end-y " + round(gesture.to.y);
+          const at = { x: round(gesture.from.x), y: round(gesture.from.y) };
+          const path = { startX: round(gesture.from.x), startY: round(gesture.from.y), endX: round(gesture.to.x), endY: round(gesture.to.y) };
           switch (entry.kind) {
-            case "tap": return "simtool input tap " + at;
-            case "long-press": return "simtool input long-press " + at + " --duration " + Math.round(gesture.press * 100) / 100;
-            case "drag": return "simtool input drag " + path;
-            case "swipe": case "scroll": case "fling": return "simtool input swipe " + path + (entry.kind === "fling" ? " --hold 0" : "");
+            case "tap": return "input_tap " + JSON.stringify(at);
+            case "long-press": return "input_long_press " + JSON.stringify({ ...at, duration: Math.round(gesture.press * 100) / 100 });
+            case "drag": return "input_drag " + JSON.stringify(path);
+            case "swipe": case "scroll": case "fling": return "input_swipe " + JSON.stringify(entry.kind === "fling" ? { ...path, hold: 0 } : path);
             default: return "";
           }
+        }
+
+        // How an activity entry's `via` reads: what reported it. "cli" is what a
+        // simtool from before the command line went away still says.
+        const VIA_NAMES = { mcp: "MCP", cli: "the command line", api: "the HTTP API" };
+        function activityVia(entry) {
+          return entry && entry.via ? VIA_NAMES[entry.via] || entry.via : "";
         }
 
         // ---- Session review: the part of a run one step covers ----
@@ -6620,9 +6660,6 @@ enum WebViewerAssets {
           const device = (r) => [r.device && (r.device.name || r.device.model), r.device && r.device.osVersion].filter(Boolean).join(" ");
           if (device(a) !== device(b)) notes.push("Different devices: A is " + (device(a) || "unknown") + ", B is " + (device(b) || "unknown") + ".");
           if ((a.app || null) !== (b.app || null)) notes.push("Different apps: A is " + (a.app || "none") + ", B is " + (b.app || "none") + ".");
-          if (!!a.picturePaused !== !!b.picturePaused) {
-            notes.push("The picture was paused for " + (a.picturePaused ? "A" : "B") + " but not for " + (a.picturePaused ? "B" : "A") + ": encoding the screen costs the device about three quarters of a core.");
-          }
           const wired = (r) => !!(r.device && r.device.transport === "wired");
           if (wired(a) || wired(b)) {
             const which = wired(a) && wired(b) ? "Both were" : (wired(a) ? "A was" : "B was");
@@ -6721,6 +6758,16 @@ enum WebViewerAssets {
           const env = Object.keys((entry && entry.environment) || {}).length;
           if (env) label += " · " + env + " env";
           return label;
+        }
+
+        // A launch spelled out in full, as the agent's are shown: the arguments in one
+        // line — after the profile's name, when it started from one — and each
+        // environment entry, KEY=value, in a line of its own, by key.
+        function launchEntryLines(entry) {
+          const args = formatLaunchArguments((entry && entry.arguments) || []);
+          const head = entry && entry.profile ? "profile " + entry.profile + (args ? " + " + args : "") : (args || "No arguments");
+          const environment = (entry && entry.environment) || {};
+          return { arguments: head, environment: Object.keys(environment).sort().map((key) => key + "=" + environment[key]) };
         }
 
         // The filter of the app list: every word must be in the name or the bundle id.
@@ -7503,7 +7550,7 @@ enum WebViewerAssets {
           toolbar: [networkFilter.field, networkProtocol, networkProblems, networkMocked, networkConditionChip, el("span", { class: "ptool-spacer" }), networkFilter.help, networkPause, networkClear]
         });
 
-        // The app's logger and the CLI from different releases: said above the list,
+        // The app's logger and SimTool from different releases: said above the list,
         // where whoever wonders why a mock never fired or a call looks odd looks first.
         const networkLoggerNote = el("div", { class: "callout warn", role: "status", hidden: true });
         networkView.panel.insertBefore(networkLoggerNote, networkView.guide);
@@ -7511,7 +7558,7 @@ enum WebViewerAssets {
         function renderNetworkLogger() {
           const warning = network.logger && network.logger.warning;
           networkLoggerNote.hidden = !warning;
-          networkLoggerNote.innerHTML = warning ? icon("warn") + "<div><b>The app's logger and the CLI are different releases</b><br>" + escapeHTML(warning) + "</div>" : "";
+          networkLoggerNote.innerHTML = warning ? icon("warn") + "<div><b>The app's logger and SimTool are different releases</b><br>" + escapeHTML(warning) + "</div>" : "";
         }
 
         // SimTool's proxy: a host it gave up decrypting, an app that does not go
@@ -7632,7 +7679,7 @@ enum WebViewerAssets {
           if (proxyIntercepts()) {
             return el("div", { class: "empty", html: "<b>No requests yet</b>SimTool's proxy shows each call to " + network.proxy.intercept.map((host) => "<code>" + escapeHTML(host) + "</code>").join(", ") + " here as it ends, each stream as it goes, and every other connection by its host. Apps SimTool launches go through it once they call <code>SimToolProxy.routeConnections()</code>." });
           }
-          return el("div", { class: "empty", html: "<b>No requests yet</b>The app's network logger reports each call here as it finishes, and each stream as it goes. Apps launched by <code>simtool run</code>, by a <code>simtool serve --app</code> server or by <code>simtool app launch</code> with its <code>--env</code> have it armed; apps that link <code>SimToolNetworkLogger</code> keep reporting after a relaunch." });
+          return el("div", { class: "empty", html: "<b>No requests yet</b>The app's network logger reports each call here as it finishes, and each stream as it goes. Apps launched by the <code>app_launch</code> tool, by a <code>simtool serve --app</code> server or by the viewer's Launch have it armed; apps that link <code>SimToolNetworkLogger</code> keep reporting after a relaunch." });
         }
 
         // The events the list is about: the live ones not cleared, or the reviewed run's in its window.
@@ -8676,12 +8723,10 @@ enum WebViewerAssets {
         // it. Polling this tab reads nothing by itself: it shows what was read.
 
         const PERF_WINDOWS = [[300, "5 min"], [900, "15 min"], [1800, "30 min"]];
-        // What the viewer itself costs the device: its Instruments hub answering this tab, and the screen
-        // encoded for the viewer's picture (avconferenced also runs FaceTime's video, when a call is on).
+        // What the viewer itself costs the device: its Instruments hub answering this tab.
         const PERF_OWN_COST = {
           DTServiceHub: ["measurement", "The device's Instruments hub, working for this tab"],
-          sysmond: ["measurement", "The device's system monitor, sampling for this tab"],
-          avconferenced: ["video", "Encodes the device's screen for the viewer's picture"]
+          sysmond: ["measurement", "The device's system monitor, sampling for this tab"]
         };
         const PERF_PAD = { left: 40, right: 8, top: 6 };
         const PERF_PLOT_HEIGHT = 96;
@@ -8696,8 +8741,6 @@ enum WebViewerAssets {
           frozenEnd: null,                         // the window's end while a pointer is on the charts
           epoch: 0,                                // a clear starts a new one; an answer of the old is dropped
           colors: null,
-          picturePaused: false,                    // the device's picture is paused, as the server says
-          pictureBusy: false,                      // a pause or a resume is on its way
           recording: null                          // { id, name, startedAt } while the server records
         };
 
@@ -8711,9 +8754,6 @@ enum WebViewerAssets {
         });
         const perfExport = el("button", { class: "btn btn-sm", type: "button", "data-tip": "Save every sample as a CSV file", html: icon("download") + "Export CSV" });
         const perfClear = el("button", { class: "tb-btn", type: "button", "aria-label": "Clear the samples and marks", "data-tip": "Clear the samples and marks", html: icon("trash") });
-        const PERF_PICTURE_TIP = "Pause the picture: the device stops capturing and encoding its screen — which takes its camera and microphone from apps and costs it about three quarters of a core. Every viewer keeps the last frame; touches still reach the device.";
-        // Under the device, right of the keyboard: a physical device's only (viewer.css hides it for a simulator).
-        const perfPicture = $("pictureButton");
         const PERF_START_TIP = "Start reading the device, once a second, until you pause it — this tab open or not. Reading costs the device a few percent of a core.";
         const perfSampling = el("button", { class: "btn btn-sm", type: "button", "data-tip": PERF_START_TIP, html: icon("play") + "Start" });
 
@@ -8749,7 +8789,7 @@ enum WebViewerAssets {
         }
         const perfSummaryBox = el("div", { class: "perf-summary-box" });
         const perfProcessesBox = el("div", { class: "perf-procs-box" });
-        const perfNote = el("p", { class: "perf-note", hidden: true, text: "Click a chart to mark that moment; click a mark to delete it. Watching costs the device too: DTServiceHub and sysmond are its Instruments hub working for this tab, and avconferenced encodes the screen the viewer shows. Compare runs made the same way." });
+        const perfNote = el("p", { class: "perf-note", hidden: true, text: "Click a chart to mark that moment; click a mark to delete it. Watching costs the device too: DTServiceHub and sysmond are its Instruments hub working for this tab. Compare runs made the same way." });
 
         // The controls of the live view sit in one wrapper, so the Recordings view hides them together.
         // Two rows: what is going on, the view and Record above; what the live view does below — the window,
@@ -8789,46 +8829,6 @@ enum WebViewerAssets {
           } catch (error) { fail("Could not clear the samples", error); }
         });
 
-        // ---- The device's picture, paused while measuring ----
-
-        // The server's word on it — the `device` topic, a Performance answer — for every viewer, not only
-        // the one that paused it: the screen keeps its last frame, dimmed, and says why.
-        function applyPicturePaused(paused) {
-          perf.picturePaused = paused === true;
-          if (perf.picturePaused) app.dataset.picturePaused = "true"; else delete app.dataset.picturePaused;
-          $("pictureNote").hidden = !perf.picturePaused;
-          renderPerfPicture();
-        }
-
-        function renderPerfPicture() {
-          const physical = !perf.data || perf.data.supported !== false;
-          perfPicture.hidden = !physical || !deviceInfo.physical;
-          perfPicture.disabled = perf.pictureBusy;
-          perfPicture.setAttribute("aria-pressed", perf.picturePaused ? "true" : "false");
-          perfPicture.innerHTML = icon(perf.picturePaused ? "play" : "pause");
-          perfPicture.setAttribute("aria-label", perf.picturePaused ? "Resume the picture" : "Pause the picture");
-          perfPicture.dataset.tip = perf.picturePaused ? "Resume the picture" : PERF_PICTURE_TIP;
-        }
-
-        async function setPicturePaused(paused) {
-          if (perf.pictureBusy) return;
-          perf.pictureBusy = true;
-          renderPerfPicture();
-          try {
-            const answer = await apiJSON("api/v1/performance/picture", { method: "POST", body: JSON.stringify({ paused }), headers: { "X-SimTool-Source": "viewer" } });
-            applyPicturePaused(answer.paused);
-            toast(answer.paused ? "Picture paused: the device does not encode its screen" : "Picture on again", { icon: answer.paused ? "pause" : "play" });
-            poller.poke("performance");
-          } catch (error) {
-            fail(paused ? "Could not pause the picture" : "Could not turn the picture on", error);
-          } finally {
-            perf.pictureBusy = false;
-            renderPerfPicture();
-          }
-        }
-
-        perfPicture.addEventListener("click", () => setPicturePaused(!perf.picturePaused));
-
         // ---- Sampling: nothing reads the device until a person starts it ----
 
         function renderPerfSampling() {
@@ -8856,7 +8856,6 @@ enum WebViewerAssets {
             renderPerformance();
           }
         });
-        $("pictureResume").addEventListener("click", () => setPicturePaused(false));
 
         // ---- Polling ----
 
@@ -8880,7 +8879,6 @@ enum WebViewerAssets {
           const { samples, marks, ...meta } = data;
           perf.data = meta;
           perf.recording = data.recording && data.recording.id ? data.recording : null;
-          if (typeof data.picturePaused === "boolean" && data.picturePaused !== perf.picturePaused) applyPicturePaused(data.picturePaused);
           if (data.supported === false) {
             perf.held = { samples: [], marks: [], seq: 0 };
           } else {
@@ -9211,10 +9209,6 @@ enum WebViewerAssets {
             perfBanners.append(el("div", { class: "callout warn", html: icon("warn") + "<div>Connected by cable: the device charges, and charging heats it — measure heat over Wi‑Fi.</div>" }));
           }
           renderPerfSampling();
-          if (supported && perf.picturePaused) {
-            perfBanners.append(el("div", { class: "callout course", html: icon("pause") + "<div>Picture paused: the device does not capture or encode its screen, so the charts show it without the viewer's video. Every viewer keeps the last frame; touches still reach the device.</div>" }));
-          }
-          renderPerfPicture();
           renderPerfRecordControls();
           if (supported && data && data.state === "unavailable" && data.message && !hasSamples) perfStatus.classList.add("err"); else perfStatus.classList.remove("err");
 
@@ -9477,7 +9471,7 @@ enum WebViewerAssets {
           killOrphans.disabled = !canStop || !orphans || procs.pending.has("orphans");
           $("procsOrphanCount").textContent = orphans ? formatCount(orphans) : "";
           $("procsFoot").innerHTML = canStop
-            ? "Every SimTool process running as you on this Mac, from any simtool binary — refreshed every 2 s. CPU as in Activity Monitor: 100% is one core. In a terminal: <code>simtool ps</code>, <code>simtool kill &lt;pid&gt;</code>."
+            ? "Every SimTool process running as you on this Mac, from any simtool binary — refreshed every 2 s. CPU as in Activity Monitor: 100% is one core. A coding agent lists and stops them with the <code>ps</code> and <code>kill</code> tools."
             : "Every SimTool process running on the server's Mac — refreshed every 2 s. CPU as in Activity Monitor: 100% is one core. Over the network the list is read-only: processes are stopped on the Mac itself.";
           renderMachine(data && data.machine);
           if (!data) {
@@ -9886,7 +9880,6 @@ enum WebViewerAssets {
         function perfRecordingBadges(recording) {
           const badges = [];
           if (recording.device && recording.device.transport === "wired") badges.push(["cable", "Recorded over cable: the device was charging"]);
-          if (recording.picturePaused) badges.push(["picture off", "The device's picture was paused while recording"]);
           return badges.map(([text, title]) => '<span class="perf-rec-badge" title="' + escapeHTML(title) + '">' + text + "</span>").join("");
         }
 
@@ -10817,7 +10810,7 @@ enum WebViewerAssets {
         ];
 
         async function loadDeviceSettings() {
-          // A physical device has the stream and its orientation here; the rest is a simulator's.
+          // A physical device has its orientation here; the rest is a simulator's.
           if (deviceInfo.physical) {
             deviceSettings.loaded = true;
             deviceSettings.error = "";
@@ -11086,7 +11079,7 @@ enum WebViewerAssets {
         deviceRefresh.addEventListener("click", () => loadDeviceSettings());
         const deviceProblem = el("div", { class: "callout warn", hidden: true });
         const devicePhysical = el("div", { class: "callout", hidden: true });
-        devicePhysical.innerHTML = "<span>A physical device, driven through AXe: the stream, touches, typing, keys, the Home, Lock and Siri buttons, turning it, the accessibility tree and screenshots. Settings, the camera, network conditions, apps, logs, recordings and test runs are a simulator's.</span>";
+        devicePhysical.innerHTML = "<span>A physical device, driven through AXe: typing, keys, the Home, Lock and Siri buttons, turning it, the accessibility tree and a screenshot when asked. Its screen is not shown here. Settings, the camera, network conditions, apps, logs, recordings and test runs are a simulator's.</span>";
 
         const appearanceSeg = segmented("Appearance", [["light", "Light"], ["dark", "Dark"]], () => deviceSettings.data && deviceSettings.data.appearance, setAppearance);
         const textSizeSelect = select(TEXT_SIZES, "Text size");
@@ -11754,7 +11747,7 @@ enum WebViewerAssets {
           screenState.connection = state;
           app.dataset.conn = state;
           renderConnectionLabel();
-          $("placeholder").hidden = state !== "connecting" || screenState.width > 0;
+          $("placeholder").hidden = !screenState.noPicture && (state !== "connecting" || screenState.width > 0);
           if (detail) $("placeholder").textContent = detail;
           if (changed) for (const listener of connectionListeners) listener(state);
         }
@@ -11974,8 +11967,8 @@ enum WebViewerAssets {
         const STREAM_SILENCE_MS = 5000;
         setInterval(() => {
           if (screenState.connection !== "live" || screenState.view3d || document.hidden) return;
-          // A physical device's picture paused while it is measured is quiet on purpose.
-          if (app.dataset.picturePaused === "true") return;
+          // A physical device gives no picture: there is nothing to go silent.
+          if (screenState.noPicture) return;
           if (performance.now() - (screenState.dataAt || 0) < STREAM_SILENCE_MS) return;
           setMessage("The video stream went silent — reconnecting", "err");
           restartStream();
@@ -12025,6 +12018,8 @@ enum WebViewerAssets {
               try { refusal = await response.json(); } catch (_) {}
               if (generation !== streamGeneration) return;   // a newer stream knows better
               if (refusal && refusal.power) { applyPower(refusal.power); return; }
+              // A physical device: its screen is not streamed, and asking again changes nothing.
+              if (refusal && refusal.picture === false) { showNoPicture(); return; }
             }
             if (!response.ok || !response.body) throw new Error("the server answered " + response.status);
             const demuxer = new Demuxer();
@@ -12087,6 +12082,17 @@ enum WebViewerAssets {
             if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch (_) {} }
             if (generation === streamGeneration) scheduleReconnect(error);
           }
+        }
+
+        // A physical device's screen is in a person's hand: the server is there, the
+        // picture is not, and the page says so where the screen would be.
+        function showNoPicture() {
+          screenState.noPicture = true;
+          screenState.attempt = 0;
+          screenState.stopped = null;
+          setConnection("live");
+          $("placeholder").textContent = "A physical device’s screen is not shown — look at the device. Buttons, keys, the accessibility tree and the tabs work as usual.";
+          $("placeholder").hidden = false;
         }
 
         function scheduleReconnect(error) {
@@ -12365,13 +12371,13 @@ enum WebViewerAssets {
           rowClass: () => "test-grid",
           render: renderDefinitionRow,
           empty: () => el("div", { class: "empty", html: tests.definitions.length ? "<b>No test matches</b>Clear the filter to see all " + formatCount(tests.definitions.length) + "." :
-            "<b>No tests yet</b>Add a YAML test to <code>.simtool/tests/</code> in the project this server runs for — <code>simtool test run --help</code> shows the format. Tests appear here with a Run button." }),
+            "<b>No tests yet</b>Add a YAML test to <code>.simtool/tests/</code> in the project this server runs for — the <code>test_run</code> tool's description and the project's skill show the format. Tests appear here with a Run button." }),
           onSelect: (file) => { tests.selectedFile = file; store("tests.selected", file); renderTestsDetail(); },
           // Enter opens the test's actions; running it takes ⌘↩ or the Run button, so browsing never starts a run.
           onActivate: () => { const action = testsView.detail.querySelector('[data-act="run"], [data-act="stop"]'); if (action) action.focus(); },
           onMenu: (file, test, x, y, row) => openMenu(x, y, [
             { icon: "play", label: "Run", kbd: "⌘↩", disabled: !!test.parseError || runActive(), run: () => runTest(file) },
-            { icon: "copy", label: "Copy the run command", run: () => copyText("simtool test run .simtool/tests/" + file, "Command copied") }
+            { icon: "copy", label: "Copy as tool call", run: () => copyText("test_run " + JSON.stringify({ test: file }), "Tool call copied") }
           ], row)
         });
         testsHeader.attach(testsView.list);
@@ -12486,7 +12492,7 @@ enum WebViewerAssets {
           },
           header: runsHeader.element,
           empty: () => el("div", { class: "empty", html: tests.sessions.length ? "<b>No run matches</b>Clear the filter to see all " + formatCount(tests.sessions.length) + "." :
-            "<b>No runs yet</b>Every <code>simtool test run</code> — from here or from a terminal — records its steps, video and evidence as a session you can replay here." }),
+            "<b>No runs yet</b>Every <code>test_run</code> — from here or from a coding agent — records its steps, video and evidence as a session you can replay here." }),
           onSelect: (id) => { tests.selectedSession = id; renderTestsDetail(); },
           onActivate: (id) => { const session = tests.sessions.find((candidate) => candidate.id === id); if (session) enterReplay(session); },
           onMenu: (id, session, x, y, row) => openMenu(x, y, sessionMenu(session), row)
@@ -13299,12 +13305,10 @@ enum WebViewerAssets {
         .app.keys-on.keys-paused .screen { box-shadow: 0 0 0 1px var(--device-line), 0 0 0 5px var(--g0), 0 0 0 6px var(--line-thin); outline: 2px dashed var(--course); outline-offset: 5px; }
         .placeholder { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--sp-4); text-align: center; color: var(--screen-ink); pointer-events: none; }
         /* A physical device (AXe): no recordings, shake, fold, 3D or Start — those are a simulator's — and
-           of the Device tab only the stream and the orientation. */
-        /* The picture's pause is a physical device's: a simulator's picture costs the device nothing. */
-        .app:not([data-physical]) #pictureButton { display: none !important; }
+           of the Device tab only the orientation. Its screen is not shown. */
         .app[data-physical] #recordButton, .app[data-physical] #shakeButton, .app[data-physical] #foldGroup,
         .app[data-physical] #view3dButton, .app[data-physical] #startDevice { display: none !important; }
-        .app[data-physical] #panel-device details.dev-sec:not([data-sec="stream"]):not([data-sec="orientation"]) { display: none; }
+        .app[data-physical] #panel-device details.dev-sec:not([data-sec="orientation"]) { display: none; }
         /* The 3D preview is the whole device on the stage's colour: no bezel line, no
            rulers, no marks drawn in screen points — they would not land on it. */
         .app[data-view="3d"] .device-area { padding: 0; }
@@ -13393,11 +13397,6 @@ enum WebViewerAssets {
         .replay-video { position: absolute; inset: 0; z-index: 4; display: none; width: 100%; height: 100%; border-radius: inherit; object-fit: contain; background: var(--screen-black); }
         .app[data-mode="replay"] .replay-video { display: block; }
         .replay-note { position: absolute; left: 0; right: 0; bottom: 12px; z-index: 6; text-align: center; color: var(--screen-ink); }
-        /* A physical device's picture paused while it is measured: its last frame, dimmed, and why. */
-        .picture-note { position: absolute; left: 50%; bottom: 16px; z-index: 6; transform: translateX(-50%); display: flex; align-items: center; gap: var(--sp-2); max-width: calc(100% - 24px); padding: 6px 6px 6px 12px; border: 1px solid var(--line-thin); border-radius: var(--r-2); background: var(--g1); color: var(--ink1); font-size: var(--fs-12); white-space: nowrap; }
-        .picture-note[hidden] { display: none; }
-        .picture-note span { overflow: hidden; text-overflow: ellipsis; }
-        .app[data-picture-paused="true"] #screenCanvas { filter: saturate(0.4) brightness(0.6); }
         .transport { display: none; align-items: center; gap: var(--sp-2); height: 40px; padding: 0 var(--sp-3); border-top: 1px solid var(--line-thin); background: var(--g1); flex: none; }
         .app[data-mode="replay"] .transport { display: flex; }
         .t-time { font-size: var(--fs-11); color: var(--ink2); white-space: nowrap; }
@@ -13980,6 +13979,15 @@ enum WebViewerAssets {
         .launch-sub .l-item .l-args { flex: 1; min-width: 0; color: var(--ink3); font: var(--fs-11) var(--font-mono); text-align: right; }
         .launch-sub .l-item .l-time { margin-left: auto; }
         .launch-sub .l-item .l-args + .l-time { margin-left: 0; }
+        /* The agent's launches, spelled out: the arguments, wrapped, and an environment entry a line. */
+        .launch-sub .l-agent { height: auto; align-items: flex-start; padding: 5px 8px; white-space: normal; }
+        .launch-sub .l-agent > .ic, .launch-sub .l-agent > span:first-child { margin-top: 1px; }
+        .launch-sub .l-agent .l-time { margin-left: 0; }
+        .l-lines { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; font: var(--fs-11)/1.4 var(--font-mono); }
+        .menu button .l-lines span { overflow: hidden; text-overflow: ellipsis; }
+        .l-lines .l-cmd, .l-lines .l-env { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+        .l-lines .l-cmd { color: var(--ink1); }
+        .l-lines .l-env { color: var(--ink3); -webkit-line-clamp: 3; }
         .l-form { display: grid; gap: 4px; padding: 4px 8px 6px; }
         .l-form label { color: var(--ink3); font-size: var(--fs-11); font-weight: 500; }
         .l-form .input { width: 100%; font-family: var(--font-mono); }
@@ -14326,7 +14334,6 @@ enum WebViewerAssets {
                       <div class="note-layer" id="noteLayer" aria-hidden="true"></div>
                       <video class="replay-video" id="replayVideo" playsinline></video>
                       <div class="replay-note" id="replayNote" hidden>The recording is unavailable — the timeline still works.</div>
-                      <div class="picture-note" id="pictureNote" role="status" hidden><span>Picture paused while measuring — the last frame</span><button class="btn btn-sm" type="button" id="pictureResume">Resume</button></div>
                       <div class="placeholder" id="placeholder">Connecting to the simulator…</div>
                       <div class="offline-veil" id="offlineVeil">
                         <div class="veil-card" role="alert">
@@ -14351,7 +14358,7 @@ enum WebViewerAssets {
                   </div>
                 </div>
 
-                <div class="device-bar" id="deviceBar" role="toolbar" aria-label="Orientation, keyboard and picture">
+                <div class="device-bar" id="deviceBar" role="toolbar" aria-label="Orientation and keyboard">
                   <button class="tb-btn" type="button" id="rotateButton" aria-label="Rotate left" aria-description="⌘→ rotates right" data-tip="Rotate left · ⌘→ right" data-key="⌘←" aria-keyshortcuts="Meta+ArrowLeft Meta+ArrowRight"><svg class="ic" aria-hidden="true"><use href="#i-rotate"/></svg></button>
                   <span class="fold-group" id="foldGroup" hidden>
                     <span class="seg" role="group" aria-label="Pose">
@@ -14362,7 +14369,6 @@ enum WebViewerAssets {
                     <button class="pill" type="button" id="view3dButton" aria-pressed="false" data-tip="Show the device in 3D"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-cube"/></svg>3D</button>
                   </span>
                   <button class="tb-btn tb-menu" type="button" id="keyboardButton" aria-haspopup="menu" aria-expanded="false" aria-label="Keyboard" data-tip="Keyboard — the software keyboard and the Mac keyboard"><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg><svg class="ic caret" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
-                  <button class="tb-btn" type="button" id="pictureButton" aria-pressed="false" aria-label="Pause the picture" data-tip="Pause the picture"><svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg></button>
                 </div>
 
                 <div class="readout mono" id="readout" aria-hidden="true">

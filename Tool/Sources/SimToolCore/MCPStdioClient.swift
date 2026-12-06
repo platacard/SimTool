@@ -191,28 +191,49 @@ public final class MCPStdioClient: MCPToolCalling, @unchecked Sendable {
             "method": .string(method),
             "params": params,
         ])
-        return try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            if let closedReason {
+        // A cancelled caller stops waiting at once; whoever launched the server
+        // closes it, which ends what it was running for the request.
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if let closedReason {
+                    lock.unlock()
+                    continuation.resume(throwing: Failure(closedReason))
+                    return
+                }
+                pending[id] = continuation
                 lock.unlock()
-                continuation.resume(throwing: Failure(closedReason))
-                return
-            }
-            pending[id] = continuation
-            lock.unlock()
-            do {
-                try send(message)
-            } catch {
-                resume(id, with: .failure(error))
-                return
-            }
-            if let timeoutSeconds {
-                Task.detached { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
-                    self?.resume(id, with: .failure(Failure("\(method) timed out after \(Int(timeoutSeconds)) seconds")))
+                // Cancelled before it was waiting: the handler found nothing to end.
+                if Task.isCancelled {
+                    cancelRequest(id)
+                    return
+                }
+                do {
+                    try send(message)
+                } catch {
+                    resume(id, with: .failure(error))
+                    return
+                }
+                if let timeoutSeconds {
+                    Task.detached { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
+                        self?.resume(id, with: .failure(Failure("\(method) timed out after \(Int(timeoutSeconds)) seconds")))
+                    }
                 }
             }
+        } onCancel: { [weak self] in
+            self?.cancelRequest(id)
         }
+    }
+
+    /// Ends request `id` for a caller that was cancelled, and the server with
+    /// it: the request was the one thing it was doing.
+    private func cancelRequest(_ id: Int) {
+        resume(id, with: .failure(CancellationError()))
+        lock.lock()
+        let process = self.process
+        lock.unlock()
+        if let process, process.isRunning { process.terminate() }
     }
 
     /// Stops the server: closes its stdin, then terminates it if it is still

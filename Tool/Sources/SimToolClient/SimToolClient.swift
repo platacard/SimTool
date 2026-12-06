@@ -81,6 +81,19 @@ public struct SimToolClient: Sendable {
         try await sendJSON(CommandResultPayload.self, path: "device", payload: control, method: "POST")
     }
 
+    /// What the served simulator has turned off (`GET /device/slim`).
+    public func slim() async throws -> SimulatorSlimPayload {
+        try await getJSON(SimulatorSlimPayload.self, path: "device/slim")
+    }
+
+    /// Turns the served simulator's background services off or back on
+    /// (`POST /device/slim`). A running simulator is not rebooted: the list
+    /// holds from its next boot.
+    @discardableResult
+    public func setSlim(_ request: SimulatorSlimRequest) async throws -> SimulatorSlimPayload {
+        try await sendJSON(SimulatorSlimPayload.self, path: "device/slim", payload: request, method: "POST")
+    }
+
     /// The simulator's camera: its source and the apps that have it.
     public func camera() async throws -> SimulatorCameraState {
         try await getJSON(SimulatorCameraState.self, path: "camera")

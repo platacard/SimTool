@@ -77,9 +77,9 @@ app; the logger stays for what the proxy cannot see.
 
 ## How SimTool arms it
 
-`simtool run` and `simtool serve --app <bundle-id>` arm the logger for the app
-they launch, pointed at their server ([Project config, `run` and
-`open`](project-config.md)).
+`app_launch` (with the project's server running), the viewer's Launch and
+`simtool serve --app <bundle-id>` arm the logger for the app
+they launch, pointed at their server ([Project config](project-config.md)).
 
 `SimToolNetworkLogger.makeFromEnvironment()` reads `SIMTOOL_NETWORK_LOGGER` and
 `SIMTOOL_SERVER_URL` for you, returning `nil` (no capture) unless the logger is
@@ -133,21 +133,21 @@ SimToolProxy.routeConnections(
 reached directly. The route is the process's: it holds for every connection
 opened after the call.
 
-## One release for the CLI and the app
+## One release for SimTool and the app
 
-An app that links `SimToolNetworkLogger` or `SimToolStateLogger` talks to the
-CLI's server, so pin the package to the release the CLI is — with a mise pin,
+An app that links `SimToolNetworkLogger` or `SimToolStateLogger` talks to SimTool's
+server, so pin the package to the release SimTool is — with a mise pin,
 the same number in both places:
 
 ```swift
-.package(url: "https://github.com/platacard/SimTool.git", exact: "1.2.1"),
+.package(url: "https://github.com/platacard/SimTool.git", exact: "1.3.0"),
 ```
 
 The network logger reports its release to the server with every event batch
-and mock poll. When its major or minor differs from the CLI's, `simtool doctor`
+and mock poll. When its major or minor differs from SimTool's, the `doctor` tool
 (the `network logger` row, while a server for the project runs) and the
-viewer's **Network** tab say so — "The app links SimToolNetworkLogger 1.0, the
-CLI is 1.1" — and `GET /api/v1/mocks/ack` carries the report as `logger`.
+viewer's **Network** tab say so — "The app links SimToolNetworkLogger 1.0, SimTool
+is 1.1" — and `GET /api/v1/mocks/ack` carries the report as `logger`.
 Loggers before 1.0 report nothing and read as older.
 
 ## In the viewer

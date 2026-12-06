@@ -58,7 +58,7 @@ public final class MockRulePoller: @unchecked Sendable {
 
     /// One poll: what the app already holds, and which logger release asks. The
     /// version rides along so the server can tell an app whose logger is another
-    /// release than the CLI serving it (`simtool doctor`, the viewer).
+    /// release than the simtool serving it (the `doctor` tool, the viewer).
     static func pollURL(_ mocksURL: URL, since: Int) -> URL? {
         var components = URLComponents(url: mocksURL, resolvingAgainstBaseURL: false)
         var items = [URLQueryItem(name: "loggerVersion", value: SimToolNetworkLogger.version)]

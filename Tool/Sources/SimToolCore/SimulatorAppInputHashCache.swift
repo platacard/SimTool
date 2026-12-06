@@ -71,8 +71,8 @@ struct SimulatorAppInputHashCache {
         var cache = SimulatorAppInputHashCache()
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return cache }
         var lines = text.split(separator: "\n", omittingEmptySubsequences: true).makeIterator()
-        guard let header = lines.next(), header.hasPrefix("# simtool input hashes "),
-              let seconds = TimeInterval(header.dropFirst("# simtool input hashes ".count))
+        guard let header = lines.next(), header.hasPrefix("# SimTool input hashes "),
+              let seconds = TimeInterval(header.dropFirst("# SimTool input hashes ".count))
         else { return cache }
         cache.writtenAt = Date(timeIntervalSince1970: seconds)
         while let line = lines.next() {
@@ -91,7 +91,7 @@ struct SimulatorAppInputHashCache {
     /// Writes the cache; failing to only costs the next fingerprint its reads.
     func write(to url: URL) {
         guard let writtenAt else { return }
-        var text = "# simtool input hashes \(writtenAt.timeIntervalSince1970)\n"
+        var text = "# SimTool input hashes \(writtenAt.timeIntervalSince1970)\n"
         for (path, entry) in entries.sorted(by: { $0.key < $1.key }) where !path.contains("\n") {
             let status = entry.status
             text += "\(entry.hash)\t\(status.size)\t\(status.modified)\t\(status.changed)\t\(status.inode)\t\(path)\n"

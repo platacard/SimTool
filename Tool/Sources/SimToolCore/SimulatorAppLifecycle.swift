@@ -356,7 +356,7 @@ public struct SimulatorAppBuildCacheMetadata: Codable, Equatable, Sendable {
     /// bundle to still be exactly this; nil (metadata from before SimTool
     /// stamped products) never hits — unless `awaitingStamp`.
     public var product: SimulatorAppProductStamp?
-    /// Recorded by `simtool checksum` from inside an Xcode build, before the
+    /// Recorded from inside an Xcode build (a post-build phase), before the
     /// build signs the bundle and so rewrites it: the stamp is taken on first
     /// use instead, provided nothing in the bundle changed long after the
     /// record (`SimulatorAppBuildCache.stampWindow`).
@@ -596,7 +596,7 @@ public struct SimulatorAppBuildCache {
         return sealed
     }
 
-    /// How long after `simtool checksum` recorded a build its bundle may still
+    /// How long after a build was recorded its bundle may still
     /// change — the rest of that build: later phases, signing.
     public static let stampWindow: TimeInterval = 600
 
@@ -824,6 +824,7 @@ public enum SimulatorAppBuildFingerprinter {
         let process = Process()
         process.executableURL = gitURL
         process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
         let stdoutPipe = Pipe()
         process.standardOutput = stdoutPipe
         process.standardError = FileHandle.nullDevice
@@ -1204,11 +1205,11 @@ public enum SimulatorAppLifecycleClient {
     /// Records checksum-cache metadata for an app built outside SimTool — for
     /// example, from an Xcode post-build phase. Computes the same source
     /// fingerprint `build` does and writes it alongside the externally built
-    /// `.app` path and its bundle identifier, so a later `simtool run` (or
-    /// `app build`) sees a cache hit and reuses the bundle instead of
+    /// `.app` path and its bundle identifier, so a later `app_launch` (or
+    /// `app_build`) sees a cache hit and reuses the bundle instead of
     /// re-running xcodebuild. `appBundleURL` must point at an existing `.app`
     /// directory. The fingerprint must use the same `cache` (hence the same
-    /// excluded DerivedData root) as `run`, or the checksum will not match.
+    /// excluded DerivedData root) as `app_launch`, or the checksum will not match.
     @discardableResult
     public static func recordExternalBuild(
         selection: SimulatorAppBuildSelection,

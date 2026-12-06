@@ -1,7 +1,7 @@
 # SimTool
 
 Stream, drive and inspect iOS Simulators — and a connected iPhone or iPad —
-from a browser, a terminal or an AI agent.
+from a browser or an AI agent.
 
 ![The SimTool viewer: the simulator on the left; on the right the app's network traffic, with a WebSocket session's messages and the picked message's payload](docs/images/simtool-viewer.png)
 
@@ -12,19 +12,22 @@ SimTool runs a local server beside a simulator and gives you:
   **State**, **Accessibility**, **Device**, **Tests** and **Activity**. With
   `serve --network` an iPhone, an iPad or another Mac on the same Wi-Fi opens
   it too, over HTTPS ([usage](docs/usage.md#the-viewer-on-other-devices)).
-- **A CLI for agents and scripts** — every action with `--json`: taps and
-  gestures, the accessibility tree, logs, network, device settings, app build
-  and launch — and a bad network (3G, Edge, 100% loss, …) for the app on one
-  simulator, without touching the Mac's.
+- **An MCP server for coding agents** — `simtool mcp` gives Claude Code, Codex
+  and other agents the simulator as tools: build and launch the app, taps and
+  gestures, the accessibility tree, a screenshot, logs, network, mocks, device
+  settings, a YAML test with a verdict — and a bad network (3G, Edge, 100%
+  loss, …) for the app on one simulator, without touching the Mac's
+  ([for agents](docs/mcp.md)).
 - **YAML tests** — steps that wait for the accessibility tree instead of
   sleeping, each run recorded with its video, network, logs and state per step.
 - **Libraries for your app** — `SimToolNetworkLogger` reports calls and streams
   of any protocol (HTTP, gRPC, WebSocket, …), and `SimToolStateLogger` streams
   `@Observable` model state. Both are for debug builds.
-- **An HTTP API** — what the viewer and the CLI use, open to your own tools.
+- **An HTTP API** — what the viewer and the MCP server's tools use, open to
+  your own tools and to a simulator on another Mac.
 - **A physical iPhone or iPad** — paired in Xcode, by cable or over the
-  network: the same viewer and `--device`, with touches, typing, buttons and
-  the accessibility tree through [AXe](https://github.com/cameroncooke/AXe) 2
+  network: the same viewer and `device`, with touches, typing, buttons and
+  the accessibility tree — its screen stays on the device — through [AXe](https://github.com/cameroncooke/AXe) 2
   ([physical devices](docs/physical-devices.md)).
 
 ## Install
@@ -37,45 +40,51 @@ the accessibility tree, typing and physical devices.
 brew tap platacard/simtool
 brew trust platacard/simtool
 brew install simtool
-simtool doctor
+simtool --version
 ```
 
 Or pin the version per project with [mise](https://mise.jdx.dev):
-`mise use github:platacard/SimTool@1.2.1`. Manual downloads, checksums and
+`mise use github:platacard/SimTool@1.3.0`. Manual downloads, checksums and
 prerequisites: [docs/install.md](docs/install.md).
 
 ## Quick start
 
-In an app's repository:
+Add SimTool to your coding agent, in the project's `.mcp.json` (Claude Code) —
+[Codex and the options](docs/mcp.md):
 
-```sh
-simtool init        # .simtool/config.yml: simulator, app and build; offers the agent skills
-simtool run --web   # build, install and launch the app, then open the viewer
+```json
+{
+  "mcpServers": {
+    "simtool": {
+      "command": "simtool",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
-Any simulator, without a project:
+Then ask the agent: *"set up simtool for this project"* — it writes
+`.simtool/config.yml` (simulator, app and build) with `project_init`, can
+install the [`simtool-test` skill](skills/simtool-test/SKILL.md) for writing
+tests, and launches the app with `app_launch`. From there: *"tap Continue and tell me what the screen shows"*,
+*"mock `GetProfile` to fail and see what the app does"*, *"write a test for
+this bug and run it"*.
+
+To watch, or to drive it yourself, start the viewer — for the project's
+simulator, or any other:
 
 ```sh
-simtool devices --json
+simtool serve --web                                # the config's simulator
 simtool serve --device "iPhone 17 Pro" --web
-simtool serve --device "My iPhone" --web   # a paired iPhone, through AXe 2
-```
-
-Then drive it from a terminal, a script or an agent:
-
-```sh
-simtool input tap --label Continue --json
-simtool ax tree --flat --labeled
-simtool logs tail --app com.example.MyApp --lines 20 --json
-simtool test run .simtool/tests/login.yml
+simtool serve --device "My iPhone" --web           # a paired iPhone, through AXe 2
 ```
 
 ## In your app
 
-Link the libraries in debug builds (iOS 17 or later), pinned to the release of your CLI:
+Link the libraries in debug builds (iOS 17 or later), pinned to the release of SimTool:
 
 ```swift
-.package(url: "https://github.com/platacard/SimTool.git", exact: "1.2.1"),
+.package(url: "https://github.com/platacard/SimTool.git", exact: "1.3.0"),
 ```
 
 ```swift
@@ -87,7 +96,8 @@ let chat = logger?.startStream(.websocket, url: socketURL)
 chat?.received(.text(json), channel: "chat:1")      // and any other protocol, call or stream
 ```
 
-`simtool run` arms the loggers for the app it launches. See
+SimTool arms the loggers for the app it launches — `app_launch`, the viewer's
+Launch, `simtool serve --app`. See
 [the network logger SDK](docs/network-logger.md) and
 [the model state inspector](docs/state-inspector.md).
 
@@ -95,8 +105,10 @@ chat?.received(.text(json), channel: "chat:1")      // and any other protocol, c
 
 - [The viewer and the server](docs/usage.md) — the viewer, its tabs, the
   processes and simulators SimTool holds
-- [Automation from the CLI](docs/automation.md) — input, accessibility, logs,
-  network, settings, a slim simulator
+- [SimTool for coding agents](docs/mcp.md) — `simtool mcp` in Claude Code and
+  Codex, the tools, jobs, scripting
+- [What the tools do](docs/tools.md) — gestures, device settings, camera,
+  network conditions, a slim simulator
 - [A physical iPhone or iPad](docs/physical-devices.md) — what AXe 2 drives on a
   real device, what stays a simulator's
 - [Tests and sessions](docs/tests.md) — YAML tests, verdicts, evidence, sharing
@@ -106,7 +118,8 @@ chat?.received(.text(json), channel: "chat:1")      // and any other protocol, c
 - [SimTool's proxy](docs/proxy.md) — the app's traffic decrypted and logged
   without code in its network layer
 - [Model state inspector](docs/state-inspector.md)
-- [Project config, `run` and `open`](docs/project-config.md)
+- [Project config](docs/project-config.md) — `.simtool/config.yml`, launch
+  profiles, deeplinks, the build cache
 - [SimTool on a shared Mac](docs/remote.md) — a CI Mac's simulator for people
   elsewhere: launchd, what it costs the machine, SSH or VPN, the stream's
   settings over a slow link
@@ -115,10 +128,10 @@ chat?.received(.text(json), channel: "chat:1")      // and any other protocol, c
 
 ## Build from source
 
-Two SwiftPM packages: the root vends the app libraries, `Tool/` builds the CLI.
+Two SwiftPM packages: the root vends the app libraries, `Tool/` builds the `simtool` binary.
 
 ```sh
 swift build --package-path Tool
-swift run --package-path Tool simtool doctor
+swift run --package-path Tool simtool mcp --list-tools   # the tools an agent gets
 swift test && swift test --package-path Tool
 ```

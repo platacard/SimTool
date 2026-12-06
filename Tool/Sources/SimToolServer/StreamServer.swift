@@ -35,9 +35,7 @@ public struct StreamServerConfig: Sendable {
     /// The apps launched through the server on this device, and how: the project's
     /// `.simtool/launch-history/<device>.json`.
     public var launchHistoryFile: URL {
-        let safe = String(device.udid.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" })
-        return testSessionsRoot.deletingLastPathComponent()
-            .appendingPathComponent("launch-history", isDirectory: true).appendingPathComponent(safe + ".json")
+        SimToolDirectory.launchHistoryFile(in: testSessionsRoot.deletingLastPathComponent(), deviceUDID: device.udid)
     }
     /// Launch profiles from the project config, so a web-triggered run can
     /// resolve a test's `launch.profile` exactly like the CLI does.
@@ -164,7 +162,6 @@ public final class StreamServer: @unchecked Sendable {
     private let clientManager = ClientManager()
     private let frameCapture = FrameCapture()
     /// A physical device's picture, through AXe — `frameCapture` for a simulator.
-    private let deviceVideo = DeviceVideoCapture()
     /// A physical device's screen: its size in points and how it is turned.
     private var physicalDisplay: PhysicalDisplayMonitor?
     /// The viewer's finger on a physical device as it moves, through AXe.
@@ -238,6 +235,8 @@ public final class StreamServer: @unchecked Sendable {
     /// Every SimTool process on the Mac, and stopping one: the viewer's
     /// process list.
     private let processes: SimToolProcessControl
+    /// Slimming the served simulator: the `/api/v1/device/slim` route.
+    private let slimming: SimulatorSlimmingControl
     /// What the processes, the simulators and the Mac cost: the figures the
     /// process list carries.
     private let resources: ResourceMonitor
@@ -293,10 +292,13 @@ public final class StreamServer: @unchecked Sendable {
 
     /// - Parameters:
     ///   - processes: how the process list finds and stops SimTool's
-    ///     processes; a CLI passes one that stops a session as `simtool kill` does.
+    ///     processes; a caller can pass one that stops a session as the `kill` tool does.
     ///   - resources: how the process list measures the Mac's memory and CPU.
-    public init(config: StreamServerConfig, processes: SimToolProcessControl = SimToolProcessControl(), resources: ResourceMonitor = ResourceMonitor()) {
+    ///   - slimming: how `/api/v1/device/slim` reads and changes what the
+    ///     served simulator runs; a test passes one that touches no simulator.
+    public init(config: StreamServerConfig, processes: SimToolProcessControl = SimToolProcessControl(), resources: ResourceMonitor = ResourceMonitor(), slimming: SimulatorSlimmingControl = .live) {
         self.config = config
+        self.slimming = slimming
         self.proxyToken = config.proxy?.intercepts == true || (config.device.isPhysical && config.network != nil) ? DoorTunnelPolicy.token() : nil
         self.resources = resources
         let stream = config.streamSettings
@@ -441,7 +443,8 @@ public final class StreamServer: @unchecked Sendable {
     }
 
     /// Starts the picture and what follows the screens: a simulator's
-    /// framebuffer, or a physical device's stream through AXe.
+    /// framebuffer. A physical device gives no picture — its screen is in a
+    /// person's hand — only what follows its screen: its size and turn.
     private func startCapture() throws {
         guard config.device.isPhysical else {
             try frameCapture.start(deviceUDID: config.device.udid, onFrame: frameHandler)
@@ -455,20 +458,13 @@ public final class StreamServer: @unchecked Sendable {
             physicalDisplay = monitor
             physicalTouch = touch
         }
-        // Started now, so the first touch does not wait for AXe.
-        Task { _ = await touch.ensureRunning() }
-        DebugLog.info("device", "streaming \(config.device.name), a physical device, through AXe")
-        deviceVideo.start(deviceUDID: udid, preferNative: PhysicalDevices.isHardwareUDID(udid), onFrame: frameHandler)
+        DebugLog.info("device", "driving \(config.device.name), a physical device, through AXe: its screen is not shown")
         monitor.start()
     }
 
     /// A physical device turned, or its screen was read for the first time:
-    /// its native picture is turned upright, and touches map onto the new size.
+    /// touches map onto the new size.
     private func physicalDisplayChanged(_ display: PhysicalDisplay) {
-        if PhysicalDevices.isHardwareUDID(config.device.udid) {
-            deviceVideo.setPanel(width: display.nativeWidth, height: display.nativeHeight)
-            deviceVideo.setRotation(display.frameRotation)
-        }
         let points = display.points
         DebugLog.write("device", "screen \(Int(points.width.rounded()))×\(Int(points.height.rounded())) pt, the interface turned \(display.interfaceRotation)°")
     }
@@ -537,7 +533,7 @@ public final class StreamServer: @unchecked Sendable {
         let monitor = DisplayStateMonitor(deviceUDID: config.device.udid, layout: layout) { [weak self] state in
             self?.displayStateChanged(state)
         }
-        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        let executable = SelfExecutable.url
         stateLock.withLock { duo3D = Duo3DStream(deviceUDID: config.device.udid, executable: executable) }
         let fold = FoldMonitor(deviceUDID: config.device.udid) { [weak self] state, panelSwitched in
             self?.foldChanged(state, panelSwitched: panelSwitched)
@@ -644,36 +640,8 @@ public final class StreamServer: @unchecked Sendable {
         }
     }
 
-    /// The `device` topic: the screens, and whether a physical device's picture is paused.
-    private var deviceTopic: DeviceTopicPayload {
-        var topic = displays.topic
-        if config.device.isPhysical { topic.picturePaused = deviceVideo.isPaused }
-        return topic
-    }
-
-    /// Pauses a physical device's picture, or turns it on again: paused, the device does not capture and
-    /// encode its screen — a good part of a core — so what the Performance tab charts is the app's, not
-    /// the viewer's. Every viewer keeps the last frame and says so; the charts get a mark.
-    private func handlePerformancePicture(_ request: HttpRequest) -> HttpResponse {
-        guard config.device.isPhysical, let monitor = performanceMonitor() else {
-            return errorResponse(SimToolError(performanceUnsupported), statusCode: 409, reason: "Conflict")
-        }
-        let asked: DevicePerformancePictureRequest
-        do {
-            asked = try decodeJSON(DevicePerformancePictureRequest.self, from: request)
-        } catch {
-            return errorResponse(error, statusCode: 400, reason: "Bad Request")
-        }
-        if deviceVideo.setPaused(asked.paused) {
-            let (actor, via) = activityActor(of: request)
-            let entry = activity.begin(actor: actor, via: via, kind: "picture",
-                                       title: asked.paused ? "Picture off for measuring" : "Picture on")
-            activity.finish(id: entry.id)
-            monitor.addMark(asked.paused ? "Picture off" : "Picture on")
-            inspectorEvents.publish(.device, deviceTopic)
-        }
-        return jsonResponse(["paused": deviceVideo.isPaused])
-    }
+    /// The `device` topic: the screens.
+    private var deviceTopic: DeviceTopicPayload { displays.topic }
 
     /// Starts recording the device's performance: AXe reads on until Stop, watched or not.
     private func handleRecordingStart(_ request: HttpRequest) -> HttpResponse {
@@ -692,7 +660,7 @@ public final class StreamServer: @unchecked Sendable {
         let context = DevicePerformanceMonitor.RecordingContext(
             device: .init(name: device.name, model: device.model, osVersion: device.runtime.isEmpty ? nil : device.runtime,
                           transport: device.transport),
-            app: deviceApp.running ?? servedApp.current, picturePaused: deviceVideo.isPaused)
+            app: deviceApp.running ?? servedApp.current)
         do {
             let active = try monitor.startRecording(name: name, context: context)
             let (actor, via) = activityActor(of: request)
@@ -793,7 +761,6 @@ public final class StreamServer: @unchecked Sendable {
         performance?.stop()
         physical?.stop()
         touch?.stop()
-        deviceVideo.stop()
         display?.stop()
         fold?.stop()
         orientation?.stop()
@@ -1330,9 +1297,7 @@ public final class StreamServer: @unchecked Sendable {
                         deviceName: self.config.device.name, message: self.performanceUnsupported))
                 }
                 let app = self.deviceApp.running ?? self.servedApp.current
-                var snapshot = monitor.snapshot(after: request.queryInt("after"), app: app)
-                snapshot.picturePaused = self.deviceVideo.isPaused
-                return try self.jsonEncodedResponse(snapshot)
+                return try self.jsonEncodedResponse(monitor.snapshot(after: request.queryInt("after"), app: app))
             } catch {
                 return self.errorResponse(error)
             }
@@ -1351,7 +1316,6 @@ public final class StreamServer: @unchecked Sendable {
                 return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
             }
         }
-        server.POST["/api/v1/performance/picture"] = { request in self.handlePerformancePicture(request) }
         // Start reading the device, or pause it: nothing reads it until a person starts sampling (or records).
         server.POST["/api/v1/performance/sampling"] = { request in
             guard let monitor = self.performanceMonitor() else {
@@ -1436,6 +1400,18 @@ public final class StreamServer: @unchecked Sendable {
             }
         }
         server.POST["/api/v1/device"] = { request in self.handleDeviceControl(request) }
+        // The background services the simulator runs, turned off: what is off
+        // now, and the list to hold from the simulator's next boot. Open to the
+        // network like the device's other routes — it writes one file for this
+        // simulator, and a running simulator is never rebooted from here.
+        server.GET["/api/v1/device/slim"] = { _ in self.handleSlim(SimulatorSlimRequest(status: true)) }
+        server.POST["/api/v1/device/slim"] = { request in
+            do {
+                return self.handleSlim(try self.decodeJSON(SimulatorSlimRequest.self, from: request))
+            } catch {
+                return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
+            }
+        }
         // Starts the simulator SimTool shut down, and answers once it is on —
         // a person's Start on the viewer is use, as a touch is.
         server.POST["/api/v1/device/wake"] = { _ in
@@ -1494,7 +1470,7 @@ public final class StreamServer: @unchecked Sendable {
                                      profiles: profiles)
             }
         }
-        // A launch made outside the server — `simtool app launch`, a test run —
+        // A launch made outside the server — the `app_launch` tool, a test run —
         // so the app comes back as it was launched when the simulator does.
         server.POST["/api/v1/app/launched"] = { request in
             do {
@@ -1725,8 +1701,8 @@ public final class StreamServer: @unchecked Sendable {
             return self.jsonResponse(["ok": true, "reset": reset])
         }
 
-        // What a launch made outside the server (a test run, `simtool app
-        // launch`) gets in proxy mode; the simulator trusts the proxy first.
+        // What a launch made outside the server (a test run, `app_launch`)
+        // gets in proxy mode; the simulator trusts the proxy first.
         server.POST["/api/v1/proxy/launch"] = { request in
             let app = ((try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any])?["bundleId"] as? String) ?? ""
             return self.asyncJSONResponse {
@@ -2184,6 +2160,10 @@ public final class StreamServer: @unchecked Sendable {
 
         server["/stream.avcc"] = { request in
             if request.queryValue("view") == "3d" { return self.stream3DResponse(request) }
+            // A physical device's screen is not streamed: it is in a person's hand.
+            if self.config.device.isPhysical {
+                return self.jsonResponse(["error": PhysicalDeviceRoutes.noPicture(device: self.config.device.name), "picture": false], statusCode: 409, reason: "Conflict")
+            }
             // A viewer that names its stream says what it received on its
             // input channel, and gets a stream of its own: at the server's
             // settings or those it asks for, its frames paced to its link.
@@ -2212,7 +2192,9 @@ public final class StreamServer: @unchecked Sendable {
                 // idle refresh a moment later.
                 if let paced { self.pacedLock.withLock { self.pacedStreams[paced.id] = paced } }
                 self.clientManager.sendInitialAvcc(to: client)
-                semaphore.wait()
+                // A screen with no picture writes nothing: the connection is
+                // asked every two seconds, so a viewer that left is let go.
+                while semaphore.wait(timeout: .now() + 2) == .timedOut { client.probeIfQuiet() }
                 if let paced {
                     self.pacedLock.withLock { if self.pacedStreams[paced.id] === paced { self.pacedStreams[paced.id] = nil } }
                     paced.stop()
@@ -2905,7 +2887,8 @@ public final class StreamServer: @unchecked Sendable {
                 }
             }
             launchHistory.record(AppLaunchHistoryEntry(bundleId: body.bundleId, profile: body.profile.flatMap { $0.isEmpty ? nil : $0 },
-                                                       arguments: body.arguments ?? [], environment: body.environment ?? [:]))
+                                                       arguments: body.arguments ?? [], environment: body.environment ?? [:],
+                                                       by: activityActor(of: request).0))
             var answer: [String: Any] = ["bundleId": body.bundleId]
             if let pid { answer["pid"] = pid }
             return jsonResponse(answer)
@@ -2934,6 +2917,29 @@ public final class StreamServer: @unchecked Sendable {
             if DeviceActivityWording.reportsResult(of: control) { activity.update(id: entry.id) { $0.detail = [words.detail, result].compactMap { $0 }.joined(separator: " · ") } }
             activity.finish(id: entry.id)
             return try jsonEncodedResponse(CommandResultPayload(ok: true, stdout: result, stderr: ""))
+        } catch {
+            activity.finish(id: entry.id, error: error.localizedDescription)
+            return errorResponse(error, statusCode: 400, reason: "Bad Request")
+        }
+    }
+
+    /// Reads or changes what the served simulator runs. A change is one
+    /// activity; it never reboots the simulator.
+    private func handleSlim(_ asked: SimulatorSlimRequest) -> HttpResponse {
+        if config.device.isPhysical {
+            return errorResponse(SimToolError("\(config.device.name) is a physical device: SimTool slims simulators."), statusCode: 400, reason: "Bad Request")
+        }
+        let device = config.device, slimming = slimming
+        guard !asked.status else {
+            do { return try jsonEncodedResponse(try waitForAsync { try await slimming.run(asked, device) }) }
+            catch { return errorResponse(error, statusCode: 400, reason: "Bad Request") }
+        }
+        let entry = activity.begin(actor: .agent, via: "api", kind: "slim", title: "Slim " + device.name)
+        do {
+            let payload = try waitForAsync { try await slimming.run(asked, device) }
+            activity.update(id: entry.id) { $0.detail = "\(payload.servicesOff) services off" + (payload.fromNextBoot == true ? ", from the next boot" : "") }
+            activity.finish(id: entry.id)
+            return try jsonEncodedResponse(payload)
         } catch {
             activity.finish(id: entry.id, error: error.localizedDescription)
             return errorResponse(error, statusCode: 400, reason: "Bad Request")
