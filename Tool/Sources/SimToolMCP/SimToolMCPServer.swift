@@ -45,8 +45,15 @@ public final class SimToolMCPServer: MCPToolProvider, @unchecked Sendable {
         need this project's server: server_start, then app_launch — a launch arms the app's \
         loggers to report to the running server. network_events lists calls briefly; `method` \
         with `brief: false` reads one whole. A call running longer than \(Int(waitBudget)) s answers \
-        with a job id: call job_wait for its answer. A tool's parameters are in its schema; \
-        its errors name the parameter to pass. doctor says what tooling is missing.
+        with a job id: call job_wait for its answer — a cold build may take minutes; do not stop it. \
+        A failed build names its full log: read that rather than running xcodebuild yourself. \
+        Launch arguments are the app's own (account, environment, the screen to open): when \
+        the user wants a scenario and has not given those values, ask rather than guess; a plain \
+        build and launch needs no question. A physical device (devices lists it) is driven only \
+        after a person allows it in an alert on this Mac's screen — tell them before the first call. \
+        A tool's parameters are in its schema; its errors name the parameter to pass. doctor says \
+        what tooling is missing. Writing a YAML test that proves a bug or a feature is the \
+        simtool-test skill's (project_init with `skill` installs it).
         """
     }
 

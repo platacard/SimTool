@@ -57,7 +57,8 @@ config: `args = ["mcp", "--config", "/path/to/project/.simtool/config.yml"]`.
 
 In a project without a `.simtool/config.yml`, ask the agent to "set up simtool
 for this project": it calls `project_init` (add `skill: local` to install the
-[agent skills](../skills/simtool/SKILL.md) too), fills in the config's `# TODO`
+[`simtool-test` skill](../skills/simtool-test/SKILL.md) too — writing a test
+that proves a bug or a feature), fills in the config's `# TODO`
 fields — the app's bundle id above all — and launches the app with
 `app_launch`. `project_status` is the first call of every session: it says what
 the project has and which simulator it will use. `doctor` checks the tooling.
@@ -86,7 +87,7 @@ move and what the device settings change: [what the tools do](tools.md).
 | | |
 | --- | --- |
 | `project_status` | The project at a glance: config (simulator, app, launch profiles, deeplinks, server port), YAML tests, the project's running server, the simulator's state, this session's jobs. The first call to make. |
-| `project_init` | Write a starter `.simtool/config.yml`, detecting the workspace and scheme; `skill` (`local`, `global`) installs the agent skills, `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
+| `project_init` | Write a starter `.simtool/config.yml`, detecting the workspace and scheme; `skill` (`local`, `global`) installs the `simtool-test` skill, `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
 | `doctor` | Tooling checks: simctl, AXe, the developer frameworks, foldable simulators, paired devices, the app's network logger. `device` adds AXe's readiness check of a physical device. |
 | `devices`, `sessions` | Simulators and physical devices; running SimTool servers. |
 | `app_build` | Build the project's app with the checksum cache ([building apps](app-build.md)). A job when it runs long. |

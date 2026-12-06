@@ -41,7 +41,7 @@ enum DiagnosticsTools {
         name: "kill",
         title: "Stop SimTool processes",
         summary: "Stop a SimTool session by id, a SimTool process by PID, or the latest session.",
-        details: "A PID is any process ps lists, from any SimTool binary, and it stops with what runs for it: a server through its session — SIGTERM, so it shuts its simulator down — and SIGKILL if it will not go; a helper or tool session on SIGTERM, then SIGKILL. A PID that is not SimTool's is refused, and so is this session's own. `orphans` stops every helper whose server or session is gone.",
+        details: "A PID is any process ps lists, from any SimTool binary, and it stops with what runs for it: a server through its session — SIGTERM, so it shuts its simulator down — and SIGKILL if it will not go; a helper or tool session on SIGTERM, then SIGKILL. A PID that is not SimTool's is refused, and so is this session's own. `orphans` stops every helper whose server or session is gone. Other agents' and other checkouts' servers are SimTool's too: stop only what you started.",
         annotations: MCPToolAnnotations(readOnly: false, destructive: true, idempotent: true, openWorld: false),
         exposure: .extended,
         parameters: [

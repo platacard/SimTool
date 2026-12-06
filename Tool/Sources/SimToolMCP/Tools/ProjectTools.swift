@@ -20,20 +20,20 @@ enum ProjectTools {
     static let projectInit = MCPToolDefinition(
         name: "project_init",
         title: "Set SimTool up in this project",
-        summary: "Scaffold a starter .simtool/config.yml in the project's directory, detecting the workspace and scheme where possible, and optionally install the SimTool agent skills. It never asks: what a person would be asked is a parameter.",
-        details: "The config's `# TODO` fields — the app's bundle id above all — are for the project to fill in; the answer's notes say which. An existing config is not overwritten without `force`; with `skill` set it is left alone and only the skills are installed. `skill: global` writes under the home directory, outside the project, so it is only ever what the call asked for.",
+        summary: "Scaffold a starter .simtool/config.yml in the project's directory, detecting the workspace and scheme where possible, and optionally install SimTool's agent skill, `simtool-test` (writing a YAML test that proves a bug or a feature, and the red-to-green loop with it). It never asks: what a person would be asked is a parameter.",
+        details: "The config's `# TODO` fields — the app's bundle id above all — are for the project to fill in; the answer's notes say which. An existing config is not overwritten without `force`; with `skill` set it is left alone and only the skill is installed. `skill: global` writes under the home directory, outside the project, so it is only ever what the call asked for.",
         annotations: MCPToolAnnotations(readOnly: false, destructive: true, idempotent: false, openWorld: false),
         parameters: [
             .flag("force", "Overwrite an existing .simtool/config.yml (and a modified installed skill)."),
             .choice(
                 "skill",
-                "Install the agent skills: `local` (this project), `global` (all projects, under the home directory), or `none`.",
+                "Install the agent skill: `local` (this project), `global` (all projects, under the home directory), or `none`.",
                 ["local", "global", "none"],
                 default: "none"
             ),
             .choice(
                 "skillAgent",
-                "Whose skills layout to write: `claude` (.claude/skills), `codex` (.codex/skills), or `both`. Only used when skills are installed.",
+                "Whose skills layout to write: `claude` (.claude/skills), `codex` (.codex/skills), or `both`. Only used when the skill is installed.",
                 SkillAgentChoice.allCases.map(\.rawValue),
                 default: SkillAgentChoice.claude.rawValue
             ),

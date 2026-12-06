@@ -66,8 +66,14 @@ enum TestTools {
             - assertHidden: { label: "Loading" }
             - wait: 2
 
-        Every step polls the accessibility tree until its target appears (or
-        disappears for assertHidden), so tests need no explicit sleeps.
+        A target is `id` (the accessibility identifier, exactly), `label` (the
+        whole label or title; any kind of space matches a space) or `text` (a
+        case-insensitive substring of the identifier, label, title or value);
+        a bare string is a `text` target: `- tap: "Continue"`. Only
+        assertions (waitFor, assertVisible, assertHidden) may carry
+        `criterion:`. Every step polls the accessibility tree until its target
+        appears (or disappears for assertHidden), so tests need no explicit
+        sleeps.
         Directions are the way the finger moves: `scroll: up` drags the
         content up, revealing what is below, and leaves it where the finger
         stopped (half a screen, or `distance:` points); `fling` lifts in

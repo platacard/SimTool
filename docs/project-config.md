@@ -17,13 +17,13 @@ leaves `# TODO` fields (such as `bundleId`) for you to fill in — the answer's
 notes say which. It never asks anything, and refuses to clobber an existing
 config unless you pass `force`.
 
-It also installs the two bundled **agent skills** — `simtool`
-(build, launch, drive, mock, inspect) and `simtool-test` (write a verifying test
-and drive it red to green) — Markdown briefs that teach a coding agent how to
-work with your app through the `simtool` MCP server. What a person would be asked
-is a parameter: `skill` chooses the tree (`local`, `global` or `none`, the
-default) and `skillAgent` the layout (`claude`, `codex` or `both`: `.claude/skills`
-or `.codex/skills`):
+It also installs the bundled **agent skill**, `simtool-test` — a Markdown brief
+that teaches a coding agent to write a verifying YAML test and drive it red to
+green. Which tool does what needs no skill: the tools' descriptions and the
+server's instructions say it, with this project's config filled in. What a
+person would be asked is a parameter: `skill` chooses the tree (`local`,
+`global` or `none`, the default) and `skillAgent` the layout (`claude`, `codex`
+or `both`: `.claude/skills` or `.codex/skills`):
 
 | `skill` | Destination | Applies to |
 |---|---|---|
@@ -33,17 +33,16 @@ or `.codex/skills`):
 
 The default is `none`, so a call that does not ask never writes outside the
 project, and `global` only ever happens when the call says so. Calling it again
-leaves an installed skill alone once you have edited it — `force` replaces it
-with the bundled version, because the `simtool` skill has two placeholder
-sections, *Project options* and *Launch argument catalog*, that you are expected
-to fill in with your workspace/scheme and with the debug launch arguments your
-own app reads. A skill installed by an older SimTool, written for its
-command line, stays as it is until `project_init` replaces it with `force`.
+leaves an installed skill alone once you have edited it; `force` replaces it
+with the bundled version. A `simtool` skill an older SimTool installed —
+written for its command line, or for the MCP tools before their descriptions
+carried what it said — is not removed or updated by `project_init`: delete its
+folder (`.claude/skills/simtool/`, `.codex/skills/simtool/`).
 
 ```
-project_init {"skill": "local"}                                // config + both skills for this project
-project_init {"skill": "global", "skillAgent": "both"}         // …skills for both agents, everywhere
-project_init {"skill": "local", "force": true}                 // refresh config and skills from the bundled versions
+project_init {"skill": "local"}                                // config + the skill for this project
+project_init {"skill": "global", "skillAgent": "both"}         // …the skill for both agents, everywhere
+project_init {"skill": "local", "force": true}                 // refresh config and skill from the bundled versions
 ```
 
 ```yaml

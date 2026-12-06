@@ -42,7 +42,7 @@ public struct ProjectInitResult: Encodable, Sendable {
 public enum ProjectOperations {
     /// Scaffolds a starter `.simtool/config.yml` in the project's directory,
     /// detecting the workspace and scheme where possible, and installs the agent
-    /// skills when asked to.
+    /// skill when asked to.
     public static func initialize(_ request: ProjectInitRequest, context: OperationContext) throws -> ProjectInitResult {
         let directory = context.project.directory
         let simtoolDirectory = directory.appendingPathComponent(SimToolDirectory.directoryName, isDirectory: true)
@@ -52,7 +52,7 @@ public enum ProjectOperations {
         // existing config only stops the call when there is nothing else to do.
         let writesConfig = !alreadyExists || request.force
         if !writesConfig, request.skill == .none {
-            throw SimToolError("\(ProjectConfigLoader.displayPath) already exists. Edit it, pass `force` to overwrite, or pass `skill` (local or global) to just install the agent skills.")
+            throw SimToolError("\(ProjectConfigLoader.displayPath) already exists. Edit it, pass `force` to overwrite, or pass `skill` (local or global) to just install the agent skill.")
         }
 
         let detected = ProjectConfigTemplate.detect(in: directory)
@@ -74,9 +74,6 @@ public enum ProjectOperations {
             if detected.workspace == nil && detected.project == nil {
                 context.note("Set `build.workspace` or `build.project`.")
             }
-        }
-        if installations.contains(where: { $0.skill == AgentSkill.simtool.name && ($0.outcome == .created || $0.outcome == .updated) }) {
-            context.note("Fill in the skill's project options and launch-argument catalog for this app.")
         }
         if installations.contains(where: { $0.outcome == .conflict }) {
             context.note("A skill you edited was kept as it is: pass `force` to replace it.")

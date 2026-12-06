@@ -89,6 +89,7 @@ enum NetworkTools {
         name: "mock_set",
         title: "Add a mock rule",
         summary: "Adds a mock rule: a request the app's network logger sees that matches `method` (and the optional header and body constraints) is answered with `body`, or with a gRPC status `error`, instead of reaching the backend. Give exactly one of `body` and `error`.",
+        details: "Find `method` first: make the app send the call once and read it in network_events. The app picks the rule up on its next poll of the server (every 2 s), with no relaunch. A `body` is the JSON form of the call's response; one the app cannot decode into that response is not applied, and the real backend answers — `error` (a canonical gRPC status name) is the cheaper way to a corner case. A rule set here lives outside any test: for a scenario a YAML test should reproduce, declare it in the test's `mocks:` with `strict: true` instead.",
         annotations: .acts,
         parameters: [
             .string("method", "gRPC full-method or HTTP path to match. Supports * globbing.", required: true),

@@ -39,6 +39,7 @@ enum AppTools {
         name: "app_build",
         title: "Build the app",
         summary: "Build an iOS simulator app with checksum caching: the project's configured app, or the `workspace` / `project` given. A build whose sources did not change is answered from the cache.",
+        details: "A failed build names its full log (`Full log: .simtool/build/<key>.log`): read it rather than rerunning xcodebuild by hand, and put a setting the project needs under `build.settings` in .simtool/config.yml (or `buildSetting`) instead of building around SimTool. A second build of the same project waits for the first. With a generated project (Tuist, XcodeGen, …) a branch switch can leave it stale: a build failing on a missing input file wants the project regenerated first. With `builder: xcode-mcp`, an error saying Xcode waits for approval is for the person at the Mac — ask them to approve SimTool in Xcode, then build again; do not fall back to xcodebuild without saying so.",
         annotations: .acts,
         longRunning: true,
         parameters: [

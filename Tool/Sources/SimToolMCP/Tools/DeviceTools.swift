@@ -102,7 +102,7 @@ enum DeviceTools {
         name: "push",
         title: "Send a push notification",
         summary: "Send a push notification to an app (simctl push).",
-        details: "The payload is a JSON object with an `aps` dictionary, at most 4096 bytes: a path in `file`, JSON in `payload` (an object, or text), or `alert` to build a plain one. Give exactly one. The app is `app`, else the project's bundleId. Example: alert \"Your order shipped\".",
+        details: "The payload is a JSON object with an `aps` dictionary, at most 4096 bytes: a path in `file`, JSON in `payload` (an object, or text), or `alert` to build a plain one. Give exactly one. The app is `app`, else the project's bundleId. Example: alert \"Your order shipped\". The banner shows only when the app holds notification permission (the permissions tool grants it).",
         annotations: MCPToolAnnotations(readOnly: false, destructive: false, idempotent: false, openWorld: false),
         exposure: .extended,
         parameters: [

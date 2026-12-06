@@ -30,18 +30,18 @@ final class AgentSkillTests: XCTestCase {
     func testLocalScopeWritesIntoTheProject() throws {
         let project = try project()
         let installed = try AgentSkillInstaller.install(
-            skills: [.simtool], agents: [.claude], scope: .local,
+            skills: [.simtoolTest], agents: [.claude], scope: .local,
             projectDirectory: project, home: try home()
         )
 
         XCTAssertEqual(installed.count, 1)
         XCTAssertEqual(installed[0].outcome, .created)
-        XCTAssertEqual(installed[0].skill, "simtool")
+        XCTAssertEqual(installed[0].skill, "simtool-test")
         XCTAssertEqual(installed[0].agent, "claude")
         XCTAssertEqual(installed[0].scope, "local")
-        let expected = project.appendingPathComponent(".claude/skills/simtool/SKILL.md")
+        let expected = project.appendingPathComponent(".claude/skills/simtool-test/SKILL.md")
         XCTAssertEqual(installed[0].path, expected.standardizedFileURL.path)
-        XCTAssertEqual(try String(contentsOf: expected, encoding: .utf8), AgentSkill.simtool.markdown)
+        XCTAssertEqual(try String(contentsOf: expected, encoding: .utf8), AgentSkill.simtoolTest.markdown)
     }
 
     // `global` must land in $HOME, not in whatever directory `init` happened to
@@ -50,11 +50,11 @@ final class AgentSkillTests: XCTestCase {
         let project = try project()
         let home = try home()
         let installed = try AgentSkillInstaller.install(
-            skills: [.simtool], agents: [.claude], scope: .global,
+            skills: [.simtoolTest], agents: [.claude], scope: .global,
             projectDirectory: project, home: home
         )
 
-        XCTAssertEqual(installed[0].path, home.appendingPathComponent(".claude/skills/simtool/SKILL.md").standardizedFileURL.path)
+        XCTAssertEqual(installed[0].path, home.appendingPathComponent(".claude/skills/simtool-test/SKILL.md").standardizedFileURL.path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: project.appendingPathComponent(".claude").path))
     }
 
@@ -78,14 +78,14 @@ final class AgentSkillTests: XCTestCase {
     func testCodexGetsTheSameDocumentInItsOwnLayout() throws {
         let project = try project()
         let installed = try AgentSkillInstaller.install(
-            skills: [.simtool], agents: [.codex], scope: .local,
+            skills: [.simtoolTest], agents: [.codex], scope: .local,
             projectDirectory: project, home: try home()
         )
 
-        let expected = project.appendingPathComponent(".codex/skills/simtool/SKILL.md")
+        let expected = project.appendingPathComponent(".codex/skills/simtool-test/SKILL.md")
         XCTAssertEqual(installed[0].agent, "codex")
         XCTAssertEqual(installed[0].path, expected.standardizedFileURL.path)
-        XCTAssertEqual(try String(contentsOf: expected, encoding: .utf8), AgentSkill.simtool.markdown)
+        XCTAssertEqual(try String(contentsOf: expected, encoding: .utf8), AgentSkill.simtoolTest.markdown)
         XCTAssertFalse(FileManager.default.fileExists(atPath: project.appendingPathComponent(".claude").path))
     }
 
@@ -109,8 +109,8 @@ final class AgentSkillTests: XCTestCase {
         // The metadata above can't tell two agents apart from one collapsed
         // write: read both files back to prove each agent got its own copy.
         for agent in ["claude", "codex"] {
-            let destination = project.appendingPathComponent(".\(agent)/skills/simtool/SKILL.md")
-            XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), AgentSkill.simtool.markdown, "\(agent) got the wrong document")
+            let destination = project.appendingPathComponent(".\(agent)/skills/simtool-test/SKILL.md")
+            XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), AgentSkill.simtoolTest.markdown, "\(agent) got the wrong document")
         }
         XCTAssertEqual(Set(installed.map(\.path)).count, installed.count, "every installation must be its own file")
     }
@@ -133,23 +133,21 @@ final class AgentSkillTests: XCTestCase {
         XCTAssertTrue(second.allSatisfy { $0.outcome == .upToDate }, "\(second)")
     }
 
-    // `init` is re-run routinely; a skill the user filled in with their app's
-    // launch-argument catalog must survive that. Per file, so an edited
-    // `simtool` does not block a fresh sibling.
+    // `init` is re-run routinely; a skill the user edited must survive that.
     func testEditedSkillIsKeptUntilForced() throws {
         let project = try project()
         let home = try home()
-        _ = try AgentSkillInstaller.install(skills: [.simtool], agents: [.claude], scope: .local, projectDirectory: project, home: home)
-        let destination = project.appendingPathComponent(".claude/skills/simtool/SKILL.md")
+        _ = try AgentSkillInstaller.install(skills: [.simtoolTest], agents: [.claude], scope: .local, projectDirectory: project, home: home)
+        let destination = project.appendingPathComponent(".claude/skills/simtool-test/SKILL.md")
         try Data("edited by the user\n".utf8).write(to: destination)
 
-        let kept = try AgentSkillInstaller.install(skills: [.simtool], agents: [.claude], scope: .local, projectDirectory: project, home: home)
+        let kept = try AgentSkillInstaller.install(skills: [.simtoolTest], agents: [.claude], scope: .local, projectDirectory: project, home: home)
         XCTAssertEqual(kept[0].outcome, .conflict)
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "edited by the user\n")
 
-        let forced = try AgentSkillInstaller.install(skills: [.simtool], agents: [.claude], scope: .local, projectDirectory: project, home: home, force: true)
+        let forced = try AgentSkillInstaller.install(skills: [.simtoolTest], agents: [.claude], scope: .local, projectDirectory: project, home: home, force: true)
         XCTAssertEqual(forced[0].outcome, .updated)
-        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), AgentSkill.simtool.markdown)
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), AgentSkill.simtoolTest.markdown)
     }
 
     func testEverySkillIsAValidSkillDocument() {

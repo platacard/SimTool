@@ -9,7 +9,7 @@ enum ScreenTools {
     static let screenshot = MCPToolDefinition(
         name: "screenshot",
         title: "Screenshot",
-        summary: "The simulator's screen as a PNG image (a physical device's screen is not shown). The image is scaled down to `maxDimension` pixels on its longer side; taps take screen points, which ax_tree reports frames in.",
+        summary: "The simulator's screen as a PNG image (a physical device's screen is not shown). The image is scaled down to `maxDimension` pixels on its longer side; taps take screen points, which ax_tree reports frames in. Right after a launch the screen is often still the splash: take another, or ax_wait for what should be there.",
         annotations: .reads,
         parameters: [
             .device,

@@ -64,9 +64,9 @@ Add SimTool to your coding agent, in the project's `.mcp.json` (Claude Code) —
 ```
 
 Then ask the agent: *"set up simtool for this project"* — it writes
-`.simtool/config.yml` (simulator, app and build) with `project_init`, installs
-can install the SimTool [agent skills](skills/simtool/SKILL.md), and launches the app with
-`app_launch`. From there: *"tap Continue and tell me what the screen shows"*,
+`.simtool/config.yml` (simulator, app and build) with `project_init`, can
+install the [`simtool-test` skill](skills/simtool-test/SKILL.md) for writing
+tests, and launches the app with `app_launch`. From there: *"tap Continue and tell me what the screen shows"*,
 *"mock `GetProfile` to fail and see what the app does"*, *"write a test for
 this bug and run it"*.
 
