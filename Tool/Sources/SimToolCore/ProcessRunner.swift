@@ -62,6 +62,15 @@ public enum ProcessRunner {
     /// timeout interrupt it and wait until it is gone. A build left running on
     /// its own would go on writing its DerivedData after SimTool's lock on it
     /// is released.
+    ///
+    /// Cancelling the calling task stops the child as Ctrl-C would — SIGINT to
+    /// its process group, SIGKILL for what is left after `cancellationGrace` —
+    /// and the run throws `CancellationError` once it and its pipes are gone.
+    /// Without this a cancelled `Task` — an MCP job that was stopped — would
+    /// leave xcodebuild or simctl running with nobody waiting for it.
+    ///
+    /// A child reads no standard input unless given `stdin`: it gets
+    /// `/dev/null`, not this process's, which may be a protocol's channel.
     public static func run(
         executable: URL,
         arguments: [String],
@@ -71,8 +80,10 @@ public enum ProcessRunner {
         timeoutSeconds: TimeInterval? = nil,
         log: ProcessOutputLog? = nil,
         stopsWithSimTool: Bool = false,
+        cancellationGrace: TimeInterval = 10,
         onStdoutLine: (@Sendable (String) -> Void)? = nil
     ) async throws -> ProcessOutput {
+        try Task.checkCancellation()
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -121,56 +132,69 @@ public enum ProcessRunner {
             process.standardInput = input
             try input.fileHandleForWriting.write(contentsOf: stdin)
             try? input.fileHandleForWriting.close()
+        } else {
+            process.standardInput = FileHandle.nullDevice
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let completion = ProcessCompletion()
-            process.terminationHandler = { proc in
-                pipeEOF.wait()
-                logWriter?.close()
-                guard !stopsWithSimTool || !RunningChildren.shared.remove(proc) else {
-                    // Stopped because SimTool is going away: it exits with the
-                    // signal's status, so nothing reports this as a failure.
-                    // The run stays suspended until then — kept, not dropped.
-                    RunningChildren.shared.park(continuation)
-                    return
-                }
-                completion.resumeOnce {
-                    continuation.resume(returning: ProcessOutput(
-                        status: proc.terminationStatus,
-                        stdout: stdoutBuffer.data(),
-                        stderr: stderrBuffer.data()
-                    ))
-                }
-            }
-
-            do {
-                try process.run()
-                if stopsWithSimTool { RunningChildren.shared.add(process) }
-                if let timeoutSeconds {
-                    Task.detached {
-                        try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
-                        completion.resumeOnce {
-                            // A child that must not outlive SimTool is gone
-                            // before the timeout is reported.
-                            if stopsWithSimTool {
-                                stop([process])
-                            } else if process.isRunning {
-                                process.terminate()
-                            }
-                            continuation.resume(throwing: ProcessTimeoutError(
-                                seconds: timeoutSeconds,
-                                command: "\(executable.path) \(arguments.joined(separator: " "))"
-                            ))
+        let cancellation = ProcessCancellation(grace: cancellationGrace)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let completion = ProcessCompletion()
+                process.terminationHandler = { proc in
+                    pipeEOF.wait()
+                    logWriter?.close()
+                    let stoppedWithSimTool = stopsWithSimTool && RunningChildren.shared.remove(proc)
+                    if stoppedWithSimTool, !cancellation.isCancelled {
+                        // Stopped because SimTool is going away: it exits with the
+                        // signal's status, so nothing reports this as a failure.
+                        // The run stays suspended until then — kept, not dropped.
+                        RunningChildren.shared.park(continuation)
+                        return
+                    }
+                    completion.resumeOnce {
+                        if cancellation.isCancelled {
+                            continuation.resume(throwing: CancellationError())
+                            return
                         }
+                        continuation.resume(returning: ProcessOutput(
+                            status: proc.terminationStatus,
+                            stdout: stdoutBuffer.data(),
+                            stderr: stderrBuffer.data()
+                        ))
                     }
                 }
-            } catch {
-                // The two pipeEOF.enter()s are deliberately abandoned here: the child
-                // never started, no EOF will arrive, and nothing waits on the group.
-                logWriter?.close()
-                completion.resumeOnce { continuation.resume(throwing: error) }
+
+                do {
+                    try process.run()
+                    if stopsWithSimTool { RunningChildren.shared.add(process) }
+                    cancellation.started(process)
+                    if let timeoutSeconds {
+                        Task.detached {
+                            try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
+                            completion.resumeOnce {
+                                // A child that must not outlive SimTool is gone
+                                // before the timeout is reported.
+                                if stopsWithSimTool {
+                                    stop([process])
+                                } else if process.isRunning {
+                                    process.terminate()
+                                }
+                                continuation.resume(throwing: ProcessTimeoutError(
+                                    seconds: timeoutSeconds,
+                                    command: "\(executable.path) \(arguments.joined(separator: " "))"
+                                ))
+                            }
+                        }
+                    }
+                } catch {
+                    // The two pipeEOF.enter()s are deliberately abandoned here: the child
+                    // never started, no EOF will arrive, and nothing waits on the group.
+                    logWriter?.close()
+                    completion.resumeOnce { continuation.resume(throwing: error) }
+                }
             }
+        } onCancel: {
+            cancellation.cancel()
         }
     }
 
@@ -244,6 +268,7 @@ public enum ProcessRunner {
         process.executableURL = executable
         process.arguments = arguments
         if let environment { process.environment = environment }
+        process.standardInput = FileHandle.nullDevice
 
         let stdout = Pipe()
         let stderr = Pipe()
@@ -260,34 +285,83 @@ public enum ProcessRunner {
             if !data.isEmpty { stderrBuffer.append(data) }
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let completion = ProcessCompletion()
-            process.terminationHandler = { proc in
-                stdout.fileHandleForReading.readabilityHandler = nil
-                stderr.fileHandleForReading.readabilityHandler = nil
-                stdoutBuffer.append(stdout.fileHandleForReading.readDataToEndOfFile())
-                stderrBuffer.append(stderr.fileHandleForReading.readDataToEndOfFile())
-                completion.resumeOnce {
-                    continuation.resume(returning: ProcessOutput(
-                        status: proc.terminationStatus,
-                        stdout: stdoutBuffer.data(),
-                        stderr: stderrBuffer.data()
-                    ))
+        // A cancelled caller no longer waits out the duration: the process is
+        // stopped now and what it wrote so far is the answer.
+        let cancellation = ProcessCancellation(grace: 2)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let completion = ProcessCompletion()
+                process.terminationHandler = { proc in
+                    stdout.fileHandleForReading.readabilityHandler = nil
+                    stderr.fileHandleForReading.readabilityHandler = nil
+                    stdoutBuffer.append(stdout.fileHandleForReading.readDataToEndOfFile())
+                    stderrBuffer.append(stderr.fileHandleForReading.readDataToEndOfFile())
+                    completion.resumeOnce {
+                        continuation.resume(returning: ProcessOutput(
+                            status: proc.terminationStatus,
+                            stdout: stdoutBuffer.data(),
+                            stderr: stderrBuffer.data()
+                        ))
+                    }
+                }
+                do {
+                    try process.run()
+                    cancellation.started(process)
+                    Task.detached {
+                        try? await Task.sleep(for: .milliseconds(Int(durationSeconds * 1000)))
+                        if process.isRunning { process.terminate() }
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if process.isRunning { process.interrupt() }
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
+                    }
+                } catch {
+                    completion.resumeOnce { continuation.resume(throwing: error) }
                 }
             }
-            do {
-                try process.run()
-                Task.detached {
-                    try? await Task.sleep(for: .milliseconds(Int(durationSeconds * 1000)))
-                    if process.isRunning { process.terminate() }
-                    try? await Task.sleep(for: .milliseconds(500))
-                    if process.isRunning { process.interrupt() }
-                    try? await Task.sleep(for: .milliseconds(500))
-                    if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
-                }
-            } catch {
-                completion.resumeOnce { continuation.resume(throwing: error) }
-            }
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+}
+
+/// What `ProcessRunner.run` does when its task is cancelled: stops the child
+/// once it runs — or at once when it is not yet started, which the caller
+/// finds out as soon as `started` is told of it.
+private final class ProcessCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private let grace: TimeInterval
+    private var process: Process?
+    private var cancelled = false
+
+    init(grace: TimeInterval) {
+        self.grace = grace
+    }
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+
+    func started(_ process: Process) {
+        let late = lock.withLock { () -> Bool in
+            self.process = process
+            return cancelled
+        }
+        if late { stop(process) }
+    }
+
+    func cancel() {
+        let running = lock.withLock { () -> Process? in
+            cancelled = true
+            return process
+        }
+        if let running { stop(running) }
+    }
+
+    /// `ProcessRunner.stop` blocks its thread until the group is gone: not
+    /// the cooperative pool's, nor the canceller's.
+    private func stop(_ process: Process) {
+        let grace = grace
+        DispatchQueue.global(qos: .utility).async {
+            ProcessRunner.stop([process], grace: grace)
         }
     }
 }

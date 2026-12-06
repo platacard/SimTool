@@ -1,0 +1,82 @@
+import Foundation
+import XCTest
+@testable import SimToolOperations
+import SimToolCore
+import SimToolNetworkLogger
+
+final class NetworkOperationsTests: XCTestCase {
+    private var payload: NetworkLoggerEventsPayload {
+        NetworkLoggerEventsPayload(events: [
+            NetworkLoggerEvent(
+                id: "1", timestamp: "2026-01-01T00:00:01.000Z", appBundleID: "com.example.MyApp", networkProtocol: "grpc",
+                durationMilliseconds: 12.6,
+                request: NetworkLoggerRequest(path: "/example.v1.Profile/GetProfile", bodyPreview: String(repeating: "x", count: 2000)),
+                response: NetworkLoggerResponse(grpcStatusCode: "0")
+            ),
+            NetworkLoggerEvent(
+                id: "2", timestamp: "2026-01-01T00:00:02.000Z", networkProtocol: "grpc", durationMilliseconds: 3,
+                request: NetworkLoggerRequest(path: "/example.v1.Profile/CheckDetails"),
+                response: NetworkLoggerResponse(grpcStatusCode: "14", grpcStatusMessage: "mocked"),
+                mocked: true, mockRuleId: "mock-1"
+            ),
+            NetworkLoggerEvent(
+                id: "3", timestamp: "2026-01-01T00:00:03.000Z", networkProtocol: "http", durationMilliseconds: 40,
+                request: NetworkLoggerRequest(method: "GET", url: "https://api.example.com/profile/details"),
+                response: NetworkLoggerResponse(statusCode: 200)
+            ),
+        ])
+    }
+
+    func testTheMethodFilterKeepsTheLatestMatches() {
+        let details = NetworkOperations.filter(payload, method: "details", limit: 10)
+        XCTAssertEqual(details.events.map(\.id), ["2", "3"])
+        XCTAssertEqual(details.eventCount, 2)
+        XCTAssertEqual(NetworkOperations.filter(payload, method: "PROFILE", limit: 1).events.map(\.id), ["3"], "the latest that match")
+        XCTAssertEqual(NetworkOperations.filter(payload, method: "profile", limit: 0).events, [])
+    }
+
+    func testTheBriefListHasFactsWithoutBodies() throws {
+        let brief = NetworkOperations.brief(payload)
+        XCTAssertEqual(brief.events.map(\.request), [
+            "/example.v1.Profile/GetProfile",
+            "/example.v1.Profile/CheckDetails",
+            "GET https://api.example.com/profile/details",
+        ])
+        XCTAssertEqual(brief.events.map(\.status), ["0", "14 mocked", "200"])
+        XCTAssertEqual(brief.events[0].durationMilliseconds, 13)
+        XCTAssertEqual(brief.events.map(\.mocked), [false, true, false])
+        XCTAssertEqual(brief.events[1].mockRuleId, "mock-1")
+        XCTAssertEqual(brief.events[0].app, "com.example.MyApp")
+        XCTAssertNil(brief.events[1].app)
+        let encoded = String(decoding: try JSON.compactEncoder.encode(NetworkEventsAnswer.brief(brief)), as: UTF8.self)
+        XCTAssertFalse(encoded.contains("xxxx"), "no bodies: \(encoded)")
+        XCTAssertTrue(encoded.contains("\"eventCount\":3"), encoded)
+        XCTAssertTrue(encoded.contains("\"protocol\":\"grpc\""), encoded)
+    }
+
+    func testTheWholeAnswerEncodesAsThePayload() throws {
+        let data = try JSON.compactEncoder.encode(NetworkEventsAnswer.events(payload))
+        XCTAssertEqual(try JSONDecoder().decode(NetworkLoggerEventsPayload.self, from: data).events.count, 3)
+    }
+
+    func testARequestIsBriefAndHoldsTwoHundredByDefault() {
+        let request = NetworkEventsRequest()
+        XCTAssertTrue(request.brief)
+        XCTAssertEqual(request.limit, 200)
+    }
+
+    func testEmptyTextCountsAsNotGiven() {
+        let request = NetworkEventsRequest(app: "", networkProtocol: "", session: "", since: "", method: "", device: "")
+        XCTAssertEqual(request, NetworkEventsRequest())
+    }
+
+    func testWithoutAServerTheContainerNeedsAnApp() async {
+        let context = OperationContext(project: ProjectContext(directory: FileManager.default.temporaryDirectory), caller: "network_events")
+        do {
+            _ = try await NetworkOperations.events(NetworkEventsRequest(), server: nil, context: context)
+            XCTFail("an app is needed")
+        } catch {
+            XCTAssertTrue(((error as? SimToolError)?.message ?? "").contains("`app`"))
+        }
+    }
+}

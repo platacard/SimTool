@@ -42,7 +42,7 @@ final class TestReportWriterTests: XCTestCase {
             into: directory
         )
 
-        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains("export ACCOUNT=…"))
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains(#""var": ["ACCOUNT=…"]"#))
     }
 
     private func session() -> TestSession {

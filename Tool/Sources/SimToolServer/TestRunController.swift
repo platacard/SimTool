@@ -4,7 +4,7 @@ import SimToolCore
 
 /// Lists declarative YAML tests from `<.simtool>/tests` and runs one at a time
 /// against the server's own HTTP API, so web-triggered runs share the exact
-/// execution path of `simtool test run` — staging, evidence, verdict and test
+/// execution path of the `test_run` tool — staging, evidence, verdict and test
 /// session recording included.
 final class TestRunController: @unchecked Sendable {
     private struct ActiveRun {
@@ -62,7 +62,7 @@ final class TestRunController: @unchecked Sendable {
         // cancel it.
         if let run, run.status == "running" { return Self.payload(run) }
         // Otherwise a session recording here belongs to someone else — a
-        // `simtool test run` in a terminal. It is just as much a run in progress.
+        // `test_run` call from a coding agent. It is just as much a run in progress.
         if let activeSession, activeSession.status == .running {
             return TestRunStatusPayload(
                 active: true,

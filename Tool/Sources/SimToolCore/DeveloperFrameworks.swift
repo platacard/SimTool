@@ -20,6 +20,7 @@ public enum DeveloperFrameworks {
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
         process.arguments = ["-p"]
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         try? process.run()
         process.waitUntilExit()

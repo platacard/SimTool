@@ -10,7 +10,7 @@ pin the version per project.
 brew tap platacard/simtool
 brew trust platacard/simtool   # recent Homebrew requires trusting a third-party tap before install
 brew install simtool
-simtool doctor
+simtool --version
 ```
 
 Upgrade or remove:
@@ -25,7 +25,7 @@ brew uninstall simtool
 
 [mise](https://mise.jdx.dev) installs the same release binary straight from
 GitHub Releases, and a project can pin the version in its repository, so every
-developer and every checkout of it runs the same CLI:
+developer and every checkout of it runs the same SimTool:
 
 ```sh
 mise use github:platacard/SimTool@1.2.1
@@ -63,22 +63,45 @@ Runtime prerequisites:
 
 SimTool carries its own [AXe](https://github.com/cameroncooke/AXe) — AXe's
 release with SimTool's patches ([`Vendor/AXe`](../Vendor/AXe/README.md)), in
-`libexec/axe` beside `bin/simtool` — for the accessibility tree (`ax`, targets
-by `id`/`label`), `input type` and `input button`, and for every physical iPhone
+`libexec/axe` beside `bin/simtool` — for the accessibility tree (`ax_tree`, targets
+by `id`/`label`), `input_type` and `input_button`, and for every physical iPhone
 or iPad ([physical devices](physical-devices.md)). Nothing to install for it:
-`simtool doctor` names the AXe it runs, and `simtool axe …` runs it
-(`simtool axe doctor --udid <udid>`). `SIMTOOL_AXE` names another AXe to run
+the `doctor` tool names the AXe it runs (and, with `device`, checks a phone), and `libexec/axe/axe` runs it by hand. `SIMTOOL_AXE` names another AXe to run
 instead. AXe is free software under the GNU GPL v3, a program of its own beside
 SimTool; its licence is in `libexec/axe/LICENSE`.
 
 A build from source (below) has no AXe of its own: it takes `axe` from PATH
 (AXe 2 or later: `brew tap cameroncooke/axe && brew install axe`; a simulator
-still works with 1.8, which `simtool doctor` reports as outdated), or the one
+still works with 1.8, which the `doctor` tool reports as outdated), or the one
 `Scripts/build-axe.sh` builds, through `SIMTOOL_AXE`.
 
 Source fallback for development:
 
 ```sh
 swift build --package-path Tool
-swift run --package-path Tool simtool doctor
+swift run --package-path Tool simtool --version
+swift run --package-path Tool simtool mcp --list-tools
 ```
+
+## Connect your coding agent
+
+SimTool's command line is `simtool mcp` and `simtool serve`: `mcp` is for a
+coding agent, `serve` for the browser viewer. `simtool --version` checks the
+install; then add the server to the agent — in Claude Code a `.mcp.json` at the
+project's root:
+
+```json
+{
+  "mcpServers": {
+    "simtool": {
+      "command": "simtool",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Codex and the options are in [SimTool for coding agents](mcp.md). The agent's
+first calls are `doctor`, which checks the tooling — simctl, AXe, the developer
+frameworks, paired devices — and `project_init`, which writes the project's
+`.simtool/config.yml`.

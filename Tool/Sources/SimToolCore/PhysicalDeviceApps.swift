@@ -65,7 +65,7 @@ public enum PhysicalDeviceApps {
         if said.localizedCaseInsensitiveContains("locked") {
             message += " Unlock the device and try again."
         } else if said.localizedCaseInsensitiveContains("not installed") || said.localizedCaseInsensitiveContains("no application") {
-            message += " Install a build signed for the device first: simtool app install <path>.app --device <device>."
+            message += " Install a build signed for the device first: the `app_install` tool with the `.app` and `device`."
         }
         return message
     }

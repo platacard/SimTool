@@ -288,7 +288,7 @@ public struct TestPermission: Equatable, Sendable {
 }
 
 /// A mock rule declared by the test itself, so the backend answer a scenario
-/// needs travels with it instead of living in whoever ran `simtool mock set`
+/// needs travels with it instead of living in whoever called `mock_set`
 /// last.
 public struct TestMock: Equatable, Sendable {
     public var draft: MockRuleDraft
@@ -332,10 +332,10 @@ public struct TestTarget: Equatable, Sendable, CustomStringConvertible {
         case .id:
             node.accessibilityIdentifier == query
         case .label:
-            node.label == query || node.title == query
+            AccessibilityText.equals(node.label, query) || AccessibilityText.equals(node.title, query)
         case .text:
             [node.accessibilityIdentifier, node.label, node.title, node.value]
-                .contains { $0?.localizedCaseInsensitiveContains(query) == true }
+                .contains { AccessibilityText.contains($0, query) }
         }
     }
 }
@@ -973,8 +973,8 @@ public enum TestDefinitionParser {
     // MARK: - the device's settings
 
     /// A step that changes the device rather than touching the app — the
-    /// same request `simtool ui`, `simtool biometrics`, `simtool push`,
-    /// `simtool location` and `simtool status-bar` send.
+    /// same request the `ui`, `biometrics`, `push`,
+    /// `location` and `status_bar` tools send.
     private static func deviceControl(_ keyword: String, _ value: Any, context: String) throws -> DeviceControlPayload {
         let text = scalarString(value).trimmingCharacters(in: .whitespacesAndNewlines)
         switch keyword {

@@ -49,13 +49,13 @@ const definitionList = createList(testsView.list, {
   rowClass: () => "test-grid",
   render: renderDefinitionRow,
   empty: () => el("div", { class: "empty", html: tests.definitions.length ? "<b>No test matches</b>Clear the filter to see all " + formatCount(tests.definitions.length) + "." :
-    "<b>No tests yet</b>Add a YAML test to <code>.simtool/tests/</code> in the project this server runs for — <code>simtool test run --help</code> shows the format. Tests appear here with a Run button." }),
+    "<b>No tests yet</b>Add a YAML test to <code>.simtool/tests/</code> in the project this server runs for — the <code>test_run</code> tool's description and the project's skill show the format. Tests appear here with a Run button." }),
   onSelect: (file) => { tests.selectedFile = file; store("tests.selected", file); renderTestsDetail(); },
   // Enter opens the test's actions; running it takes ⌘↩ or the Run button, so browsing never starts a run.
   onActivate: () => { const action = testsView.detail.querySelector('[data-act="run"], [data-act="stop"]'); if (action) action.focus(); },
   onMenu: (file, test, x, y, row) => openMenu(x, y, [
     { icon: "play", label: "Run", kbd: "⌘↩", disabled: !!test.parseError || runActive(), run: () => runTest(file) },
-    { icon: "copy", label: "Copy the run command", run: () => copyText("simtool test run .simtool/tests/" + file, "Command copied") }
+    { icon: "copy", label: "Copy as tool call", run: () => copyText("test_run " + JSON.stringify({ test: file }), "Tool call copied") }
   ], row)
 });
 testsHeader.attach(testsView.list);
@@ -170,7 +170,7 @@ const historyList = createList(sessionContainer, {
   },
   header: runsHeader.element,
   empty: () => el("div", { class: "empty", html: tests.sessions.length ? "<b>No run matches</b>Clear the filter to see all " + formatCount(tests.sessions.length) + "." :
-    "<b>No runs yet</b>Every <code>simtool test run</code> — from here or from a terminal — records its steps, video and evidence as a session you can replay here." }),
+    "<b>No runs yet</b>Every <code>test_run</code> — from here or from a coding agent — records its steps, video and evidence as a session you can replay here." }),
   onSelect: (id) => { tests.selectedSession = id; renderTestsDetail(); },
   onActivate: (id) => { const session = tests.sessions.find((candidate) => candidate.id === id); if (session) enterReplay(session); },
   onMenu: (id, session, x, y, row) => openMenu(x, y, sessionMenu(session), row)

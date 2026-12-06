@@ -415,6 +415,9 @@ public final class SimulatorLogCapture: @unchecked Sendable {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
         process.arguments = arguments
         if let environment { process.environment = environment }
+        // `simctl launch --console-pty` and `log stream` read nothing from us:
+        // they must not read the process's own input, which may be a protocol's.
+        process.standardInput = FileHandle.nullDevice
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()

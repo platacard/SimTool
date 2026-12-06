@@ -130,7 +130,7 @@ final class SimToolProcessDiscoveryTests: XCTestCase {
         XCTAssertEqual(list.process(pid: 402)?.name, "simtool run", "a run hosting a viewer is a server when its session says so")
         XCTAssertEqual(list.process(pid: 400)?.directory, "/Users/x/Workspace/app")
         XCTAssertEqual(list.process(pid: 403)?.deviceUDID, Self.otherUDID)
-        XCTAssertEqual(list.process(pid: 403)?.note, "Not in SimTool's session registry: simtool sessions and simtool kill do not see it.")
+        XCTAssertEqual(list.process(pid: 403)?.note, "Not in SimTool's session registry: the `sessions` and `kill` tools do not see it.")
         XCTAssertNil(list.process(pid: 401)?.note)
     }
 
@@ -379,7 +379,7 @@ final class SimToolProcessControlTests: XCTestCase {
     func testRefusalsSayWhatSimToolStops() {
         XCTAssertEqual(
             SimToolProcessControl.Refusal.notSimTool(42).localizedDescription,
-            "PID 42 is not a SimTool process. SimTool stops only its own servers, helpers and commands — see simtool ps."
+            "PID 42 is not a SimTool process. SimTool stops only its own servers, helpers and commands — the `ps` tool lists them."
         )
         XCTAssertTrue(SimToolProcessControl.Refusal.ownProcess(7).localizedDescription.hasPrefix("PID 7 is the server this request went to. Confirm"))
     }

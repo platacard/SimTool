@@ -58,7 +58,7 @@ function renderProcesses() {
   killOrphans.disabled = !canStop || !orphans || procs.pending.has("orphans");
   $("procsOrphanCount").textContent = orphans ? formatCount(orphans) : "";
   $("procsFoot").innerHTML = canStop
-    ? "Every SimTool process running as you on this Mac, from any simtool binary — refreshed every 2 s. CPU as in Activity Monitor: 100% is one core. In a terminal: <code>simtool ps</code>, <code>simtool kill &lt;pid&gt;</code>."
+    ? "Every SimTool process running as you on this Mac, from any simtool binary — refreshed every 2 s. CPU as in Activity Monitor: 100% is one core. A coding agent lists and stops them with the <code>ps</code> and <code>kill</code> tools."
     : "Every SimTool process running on the server's Mac — refreshed every 2 s. CPU as in Activity Monitor: 100% is one core. Over the network the list is read-only: processes are stopped on the Mac itself.";
   renderMachine(data && data.machine);
   if (!data) {

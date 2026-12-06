@@ -226,6 +226,8 @@ public final class StreamServer: @unchecked Sendable {
     /// Every SimTool process on the Mac, and stopping one: the viewer's
     /// process list.
     private let processes: SimToolProcessControl
+    /// Slimming the served simulator: the `/api/v1/device/slim` route.
+    private let slimming: SimulatorSlimmingControl
     /// What the processes, the simulators and the Mac cost: the figures the
     /// process list carries.
     private let resources: ResourceMonitor
@@ -281,10 +283,13 @@ public final class StreamServer: @unchecked Sendable {
 
     /// - Parameters:
     ///   - processes: how the process list finds and stops SimTool's
-    ///     processes; a CLI passes one that stops a session as `simtool kill` does.
+    ///     processes; a caller can pass one that stops a session as the `kill` tool does.
     ///   - resources: how the process list measures the Mac's memory and CPU.
-    public init(config: StreamServerConfig, processes: SimToolProcessControl = SimToolProcessControl(), resources: ResourceMonitor = ResourceMonitor()) {
+    ///   - slimming: how `/api/v1/device/slim` reads and changes what the
+    ///     served simulator runs; a test passes one that touches no simulator.
+    public init(config: StreamServerConfig, processes: SimToolProcessControl = SimToolProcessControl(), resources: ResourceMonitor = ResourceMonitor(), slimming: SimulatorSlimmingControl = .live) {
         self.config = config
+        self.slimming = slimming
         self.proxyToken = config.device.isPhysical && config.network != nil ? DoorTunnelPolicy.token() : nil
         self.resources = resources
         let stream = config.streamSettings
@@ -516,7 +521,7 @@ public final class StreamServer: @unchecked Sendable {
         let monitor = DisplayStateMonitor(deviceUDID: config.device.udid, layout: layout) { [weak self] state in
             self?.displayStateChanged(state)
         }
-        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        let executable = SelfExecutable.url
         stateLock.withLock { duo3D = Duo3DStream(deviceUDID: config.device.udid, executable: executable) }
         let fold = FoldMonitor(deviceUDID: config.device.udid) { [weak self] state, panelSwitched in
             self?.foldChanged(state, panelSwitched: panelSwitched)
@@ -1279,6 +1284,18 @@ public final class StreamServer: @unchecked Sendable {
             }
         }
         server.POST["/api/v1/device"] = { request in self.handleDeviceControl(request) }
+        // The background services the simulator runs, turned off: what is off
+        // now, and the list to hold from the simulator's next boot. Open to the
+        // network like the device's other routes — it writes one file for this
+        // simulator, and a running simulator is never rebooted from here.
+        server.GET["/api/v1/device/slim"] = { _ in self.handleSlim(SimulatorSlimRequest(status: true)) }
+        server.POST["/api/v1/device/slim"] = { request in
+            do {
+                return self.handleSlim(try self.decodeJSON(SimulatorSlimRequest.self, from: request))
+            } catch {
+                return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
+            }
+        }
         // Starts the simulator SimTool shut down, and answers once it is on —
         // a person's Start on the viewer is use, as a touch is.
         server.POST["/api/v1/device/wake"] = { _ in
@@ -1337,7 +1354,7 @@ public final class StreamServer: @unchecked Sendable {
                                      profiles: profiles)
             }
         }
-        // A launch made outside the server — `simtool app launch`, a test run —
+        // A launch made outside the server — the `app_launch` tool, a test run —
         // so the app comes back as it was launched when the simulator does.
         server.POST["/api/v1/app/launched"] = { request in
             do {
@@ -2600,6 +2617,29 @@ public final class StreamServer: @unchecked Sendable {
             if DeviceActivityWording.reportsResult(of: control) { activity.update(id: entry.id) { $0.detail = [words.detail, result].compactMap { $0 }.joined(separator: " · ") } }
             activity.finish(id: entry.id)
             return try jsonEncodedResponse(CommandResultPayload(ok: true, stdout: result, stderr: ""))
+        } catch {
+            activity.finish(id: entry.id, error: error.localizedDescription)
+            return errorResponse(error, statusCode: 400, reason: "Bad Request")
+        }
+    }
+
+    /// Reads or changes what the served simulator runs. A change is one
+    /// activity; it never reboots the simulator.
+    private func handleSlim(_ asked: SimulatorSlimRequest) -> HttpResponse {
+        if config.device.isPhysical {
+            return errorResponse(SimToolError("\(config.device.name) is a physical device: SimTool slims simulators."), statusCode: 400, reason: "Bad Request")
+        }
+        let device = config.device, slimming = slimming
+        guard !asked.status else {
+            do { return try jsonEncodedResponse(try waitForAsync { try await slimming.run(asked, device) }) }
+            catch { return errorResponse(error, statusCode: 400, reason: "Bad Request") }
+        }
+        let entry = activity.begin(actor: .agent, via: "api", kind: "slim", title: "Slim " + device.name)
+        do {
+            let payload = try waitForAsync { try await slimming.run(asked, device) }
+            activity.update(id: entry.id) { $0.detail = "\(payload.servicesOff) services off" + (payload.fromNextBoot == true ? ", from the next boot" : "") }
+            activity.finish(id: entry.id)
+            return try jsonEncodedResponse(payload)
         } catch {
             activity.finish(id: entry.id, error: error.localizedDescription)
             return errorResponse(error, statusCode: 400, reason: "Bad Request")

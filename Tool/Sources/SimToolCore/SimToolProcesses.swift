@@ -7,7 +7,7 @@ import Foundation
 /// binary, a Homebrew install and a checkout's debug build alike.
 public struct SimToolProcess: Codable, Equatable, Identifiable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        /// `simtool serve`, or a `simtool run` the session registry names.
+        /// `simtool serve`, or a server the session registry names.
         case server
         /// `simtool reap --watch`.
         case reaper
@@ -357,14 +357,14 @@ public enum SimToolProcessDiscovery {
                     process.deviceUDID = option("--device", "-d", in: arguments)
                     process.deviceName = name(of: process.deviceUDID)
                     if record.startedAt.map({ now.timeIntervalSince($0) > 15 }) ?? true {
-                        process.note = "Not in SimTool's session registry: simtool sessions and simtool kill do not see it."
+                        process.note = "Not in SimTool's session registry: the `sessions` and `kill` tools do not see it."
                     }
                 } else if subcommand == "reap", arguments.contains("--watch") {
                     process.kind = .reaper
                     process.name = "simtool reap --watch"
                     process.note = "Shuts down the simulators SimTool holds once nothing uses them."
                 } else {
-                    // The command asking — `simtool ps` — is not news to itself.
+                    // The process asking — the `ps` tool — is not news to itself.
                     guard record.pid != ownPID else { continue }
                     process.kind = .command
                     process.name = (["simtool"] + words(arguments, limit: 2)).joined(separator: " ")

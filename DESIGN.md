@@ -86,7 +86,7 @@ glow, glass or shadow; the device is measured in points; colour appears only
 where the data carries a state. Its one signature move is the **redline** — in
 the Accessibility tab the picked element is drawn with its distances to the
 screen edges and to the element under the pointer, next to rulers, in the same
-points a YAML step or `simtool input tap` uses.
+points a YAML step or the `input_tap` tool uses.
 
 The source of truth for every value is `web/viewer.css` (`:root`); this file
 explains them.

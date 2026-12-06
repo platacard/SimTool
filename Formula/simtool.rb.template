@@ -18,11 +18,14 @@ class Simtool < Formula
       Install Xcode or Command Line Tools, select it with xcode-select, and install simulator runtimes.
       SimTool carries its own AXe, which drives the accessibility tree, typing and buttons,
       and every physical iPhone or iPad. AXe is GPL-3.0 software: #{libexec}/axe/LICENSE.
-      Run: simtool doctor
+      Add it to your coding agent (.mcp.json):
+        {"mcpServers":{"simtool":{"command":"simtool","args":["mcp"]}}}
+      The viewer, for people: simtool serve --web
     EOS
   end
 
   test do
     assert_match "Stream and automate Apple Simulators", shell_output("#{bin}/simtool --help")
+    assert_match version.to_s, shell_output("#{bin}/simtool --version")
   end
 end

@@ -16,14 +16,14 @@ web
   drive the device from a browser tab next to their editor, and read what the
   app does (network, logs, model state, accessibility tree) while it runs.
 - **Coding agents** (Claude Code, Codex) that drive the simulator through the
-  CLI/HTTP API and open the viewer in an embedded browser (e.g. Orca) so a
+  MCP server (`simtool mcp`) or the HTTP API and open the viewer in an embedded browser (e.g. Orca) so a
   person can watch the run and review the recorded evidence afterwards.
 - **Reviewers** (developers, QA) who open a recorded test session to answer
   "did the claim hold?" from the timeline, video and evidence.
 
 ## Product Purpose
 
-SimTool is a project-agnostic Swift CLI/server that streams and automates Apple
+SimTool is a project-agnostic Swift MCP server and viewer server that streams and automates Apple
 Simulators. The web viewer is its human surface: a live, interactive device
 screen (mouse is a finger, Mac keyboard is a hardware keyboard) plus an
 inspector for the app under test — Network (HTTP + gRPC, mocks), Logs (OSLog +
@@ -43,7 +43,7 @@ are visible side by side, on the same timeline, in a browser tab.
 
 ## Operating Context
 
-- Runs on `127.0.0.1` from `simtool serve` / `simtool run` / `simtool test run`;
+- Runs on `127.0.0.1` from `simtool serve` (started by an agent's `server_start` or a test run);
   usually one viewer per simulator, several in parallel on one Mac (parallel
   checkouts, ports 3200+).
 - Opened in desktop Chrome/Safari and in embedded browsers (Orca), often in a
@@ -67,7 +67,7 @@ are visible side by side, on the same timeline, in a browser tab.
 
 ## Brand Commitments
 
-- Name: **SimTool** (CLI binary `simtool`). No logo or brand palette exists;
+- Name: **SimTool** (binary `simtool`). No logo or brand palette exists;
   the current navy + cyan look is incidental, not a commitment.
 - Owner's bar: feels like a mature professional dev tool (Proxyman, RocketSim,
   Chrome DevTools), not an alpha/beta prototype. The owner approved the
@@ -75,7 +75,7 @@ are visible side by side, on the same timeline, in a browser tab.
 
 ## Evidence on Hand
 
-- The running viewer and its API (docs/usage.md, docs/automation.md,
+- The running viewer and its API (docs/usage.md, docs/tools.md,
   docs/tests.md).
 - One screenshot of the viewer (docs/images/simtool-viewer.png, demo traffic on
   example.com). No testimonials or usage metrics are in the repo; none may be

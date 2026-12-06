@@ -534,7 +534,7 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "axYamlStep({ accessibilityIdentifier: 'About', label: 'About us' })"), #"- tap: { id: "About" }"#)
         XCTAssertEqual(value(context, "axYamlStep({ label: ' Settings ' })"), #"- tap: { label: "Settings" }"#)
         XCTAssertEqual(value(context, "axYamlStep({ frame: { x: 10, y: 20, width: 100, height: 40 } })"), "- tap: { x: 60, y: 40 }", "a nameless element is tapped at its centre")
-        XCTAssertEqual(value(context, "axCliCommand({ label: \"Bob's\" })"), #"simtool input tap --label 'Bob'\''s'"#)
+        XCTAssertEqual(value(context, "axToolCall({ label: \"Bob's\" })"), #"input_tap {"label":"Bob's"}"#)
         XCTAssertEqual(value(context, "axSelectorCount([{ title: 'Done', children: [{ label: ' Done ' }, { accessibilityIdentifier: 'Done' }] }], { key: 'label', value: 'Done' })"), "2",
                        "a label matches a label or a title, never an id")
     }
@@ -564,7 +564,7 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "axYamlStep(row.children[0], roots)"), #"- tap: { label: "Row 0" }"#, "its id is shared with the row; its label is not")
         XCTAssertEqual(value(context, "axYamlStep(cardOverlay, roots)"), "- tap: { x: 157, y: 419 }",
                        "nothing at its centre is unique: the centre, never an ambiguous id")
-        XCTAssertEqual(value(context, "axCliCommand(lone, roots)"), "simtool input tap --x 310 --y 610")
+        XCTAssertEqual(value(context, "axToolCall(lone, roots)"), #"input_tap {"x":310,"y":610}"#)
         XCTAssertEqual(value(context, "axYamlStep(overlay)"), #"- tap: { id: "TouchOverlayView" }"#, "without the tree, as before")
         XCTAssertEqual(value(context, "axIsAnonymous({ role: 'AXGroup', label: '  ' })"), "true")
         XCTAssertEqual(value(context, "axRoleName({ role: 'AXButton' })"), "Button")
@@ -959,13 +959,25 @@ final class WebViewerActivityLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "gestureRatios({ from: { x: 1, y: 1 }, to: { x: 1, y: 1 } }, null)"), "null")
     }
 
-    func testATouchCopiesAsTheCommandThatRepeatsIt() throws {
+    func testATouchCopiesAsTheToolCallThatRepeatsIt() throws {
         let context = try makeContext()
-        XCTAssertEqual(value(context, "activityCommand({ kind: 'tap', gesture: { from: { x: 201.4, y: 339.6 }, to: { x: 201.4, y: 339.6 }, press: 0.06 } })"),
-                       "simtool input tap --x 201 --y 340")
-        XCTAssertEqual(value(context, "activityCommand({ kind: 'scroll', gesture: { from: { x: 201, y: 655 }, to: { x: 201, y: 345 }, press: 0 } })"),
-                       "simtool input swipe --start-x 201 --start-y 655 --end-x 201 --end-y 345")
-        XCTAssertEqual(value(context, "activityCommand({ kind: 'type', title: 'Type “a”' })"), "")
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'tap', gesture: { from: { x: 201.4, y: 339.6 }, to: { x: 201.4, y: 339.6 }, press: 0.06 } })"),
+                       #"input_tap {"x":201,"y":340}"#)
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'scroll', gesture: { from: { x: 201, y: 655 }, to: { x: 201, y: 345 }, press: 0 } })"),
+                       #"input_swipe {"startX":201,"startY":655,"endX":201,"endY":345}"#)
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'type', title: 'Type “a”' })"), "")
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'long-press', gesture: { from: { x: 10, y: 20 }, to: { x: 10, y: 20 }, press: 0.6 } })"),
+                       #"input_long_press {"x":10,"y":20,"duration":0.6}"#)
+        XCTAssertEqual(value(context, "activityToolCall({ kind: 'fling', gesture: { from: { x: 1, y: 2 }, to: { x: 3, y: 4 }, press: 0 } })"),
+                       #"input_swipe {"startX":1,"startY":2,"endX":3,"endY":4,"hold":0}"#)
+    }
+
+    func testWhoReportedAnActivityReadsAsAName() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "activityVia({ via: 'mcp' })"), "MCP")
+        XCTAssertEqual(value(context, "activityVia({ via: 'cli' })"), "the command line")
+        XCTAssertEqual(value(context, "activityVia({ via: 'something-new' })"), "something-new")
+        XCTAssertEqual(value(context, "activityVia({})"), "")
     }
 
     func testAgesReadInSecondsThenMinutes() throws {

@@ -14,7 +14,7 @@ final class NetworkLoggerCompatibilityTests: XCTestCase {
         XCTAssertNil(NetworkLoggerCompatibility.warning(reported: "1.0.0", cli: "1.0.0-dev"), "a build from source is still its release")
         XCTAssertEqual(
             NetworkLoggerCompatibility.warning(reported: "1.0.0", cli: "1.1.0"),
-            "The app links SimToolNetworkLogger 1.0, the CLI is 1.1: pin the app's SimTool package and the CLI to one release."
+            "The app links SimToolNetworkLogger 1.0, SimTool is 1.1: pin the app's SimTool package and the installed simtool to one release."
         )
         XCTAssertNotNil(NetworkLoggerCompatibility.warning(reported: "2.0.0", cli: "1.0.0"))
     }
@@ -24,7 +24,7 @@ final class NetworkLoggerCompatibilityTests: XCTestCase {
     func testALoggerThatReportsNothingPredatesTheFirstReportingRelease() {
         XCTAssertEqual(
             NetworkLoggerCompatibility.warning(reported: nil, cli: "1.0.0"),
-            "The app links a SimToolNetworkLogger older than 1.0, the CLI is 1.0: update the app's SimTool package to 1.0."
+            "The app links a SimToolNetworkLogger older than 1.0, SimTool is 1.0: update the app's SimTool package to 1.0."
         )
         XCTAssertNil(NetworkLoggerCompatibility.warning(reported: nil, cli: "0.13.0"))
     }

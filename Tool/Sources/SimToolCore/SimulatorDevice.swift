@@ -166,7 +166,7 @@ public enum SimulatorDeviceClient {
         let matches = devices.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
         if matches.count == 1 { return matches[0] }
         if let bootedMatch = matches.first(where: { $0.state == "Booted" }) { return bootedMatch }
-        if matches.isEmpty { throw SimToolError("Unknown simulator or device: \(trimmed). `simtool devices` lists both; a physical iPhone or iPad needs AXe 2 and pairing in Xcode.") }
+        if matches.isEmpty { throw SimToolError("Unknown simulator or device: \(trimmed). the `devices` tool lists both; a physical iPhone or iPad needs AXe 2 and pairing in Xcode.") }
         throw SimToolError("Ambiguous simulator name '\(trimmed)'. Use a UDID.")
     }
 

@@ -5,9 +5,9 @@ import Foundation
 /// in an alert on the Mac's screen before SimTool connects to it.
 ///
 /// A device is a person's own — their phone, with their accounts on it —
-/// where a simulator is nobody's: a command typed by a script or an agent
+/// where a simulator is nobody's: a call made by a script or an agent
 /// must not take it unseen. So `simtool serve` asks every time it starts on a
-/// device, and a command that drives one (`simtool input`, `simtool ax`, …)
+/// device, and a tool that drives one (`input_tap`, `ax_tree`, …)
 /// asks unless a server of SimTool's is on that device, or a command was
 /// allowed on it in the last ten minutes — a run of taps is one question.
 ///

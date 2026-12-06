@@ -26,8 +26,8 @@ runs CI jobs, with an iPhone 17 Pro simulator on iOS 26.4, `top` over
 - **The first boot of a new simulator is expensive**: its media analysis took
   five cores for about a minute and a half (load average 48). Slim it before
   its first boot, and boot it once while the machine is idle.
-- **A slim simulator** (`simtool device slim`, [automation](automation.md#a-slim-simulator))
-  runs without widgets, Siri, Spotlight, iCloud, photo analysis and the rest
+- **A slim simulator** (`serve --slim`, [below](#a-slim-simulator); what it turns off:
+  [what the tools do](tools.md#a-slim-simulator)) runs without widgets, Siri, Spotlight, iCloud, photo analysis and the rest
   of what an app under test does not need. Measured on a MacBook on
   2026-11-12 with the same device and runtime: about 85–97 processes and
   0.8–1.4 GB against 220–290 and 3.2–4.6 GB stock, and a reboot taking a third
@@ -54,20 +54,14 @@ system settings, no firewall rule.
    xcrun simctl create "SimTool Remote" \
      com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
      com.apple.CoreSimulator.SimRuntime.iOS-26-4
-   ```
-
-   Slim it before its first boot — it then skips most of what a first boot
-   does — and boot it once while the machine is idle (see above):
-
-   ```sh
-   ~/simtool-remote/bin/simtool device slim --device "SimTool Remote"
-   ```
-
-   It keeps push notifications, universal links, StoreKit, the photo picker,
-   Contacts and Calendar on; `--keep <category>` leaves more on. A booted
-   simulator is shut down and booted again to slim it. A job that runs
-   `xcrun simctl shutdown all` still turns it off: the viewer then says the
-   simulator is off and its **Start** boots it again (still slim).
+   ```   Slim it before its first boot — it then skips most of what a first boot
+   does — and boot it once while the machine is idle (see above). The
+   server does both: `--slim` in the launchd arguments below writes the
+   simulator's list of services to turn off, before the simulator boots, so
+   the first boot is the slim one ([a slim simulator](#a-slim-simulator)).
+   A job that runs `xcrun simctl shutdown all` still turns it off: the viewer
+   then says the simulator is off and its **Start** boots it again (still
+   slim).
 3. **launchd.** A LaunchAgent of that user, so the server runs in the same
    session as the simulators, starts with it after a reboot, and comes back if
    it crashes — `~/Library/LaunchAgents/dev.simtool.remote.plist`:
@@ -83,8 +77,8 @@ system settings, no firewall rule.
        <string>/Users/user/simtool-remote/bin/simtool</string>
        <string>serve</string>
        <string>--device</string><string>UDID-OF-THE-SIMULATOR</string>
-       <string>--port</string><string>3270</string>
-       <string>--idle-timeout</string><string>15m</string>
+       <string>--port</string><string>3270</string>       <string>--idle-timeout</string><string>15m</string>
+       <string>--slim</string>
      </array>
      <key>WorkingDirectory</key><string>/Users/user/simtool-remote</string>
      <key>EnvironmentVariables</key>
@@ -113,6 +107,38 @@ system settings, no firewall rule.
    again when someone presses **Start** or a request needs it; a crash brings
    it back within a minute (`ThrottleInterval`), adopting the simulator that is
    still on.
+
+### A slim simulator
+
+`serve --slim` turns off the background services an app under test does not
+need — widgets, Siri, Spotlight, iCloud, photo analysis… — before the
+simulator boots, so about 4 GB of memory comes down to under 1. It keeps push
+notifications, universal links, StoreKit, the photo picker, Contacts and
+Calendar on; `--slim-keep <category or service>` (repeat, or comma-separate)
+leaves more on, and `--slim-all` turns the whole catalog off, those included —
+either one implies `--slim`:
+
+```xml
+<string>--slim</string>
+<string>--slim-keep</string><string>widgets,search</string>
+```
+
+The list belongs to the simulator and holds through reboots and `simctl erase`,
+and it is read as the simulator boots: a simulator that is already on is not
+rebooted, it is slim from its next boot. For a server that is up, the same is
+a request, from the Mac or through the tunnel:
+
+```sh
+curl -s http://127.0.0.1:3270/api/v1/device/slim                    # what is off now
+curl -s -X POST http://127.0.0.1:3270/api/v1/device/slim \
+  -H 'Content-Type: application/json' -d '{"keep": ["widgets", "search"]}'
+curl -s -X POST http://127.0.0.1:3270/api/v1/device/slim \
+  -H 'Content-Type: application/json' -d '{"off": true}'            # everything back
+```
+
+The body is `keep`, `all`, `off` or `status`, as the `device_slim` tool takes
+them ([HTTP API](http-api.md)). The categories and what each costs are in [what
+the tools do](tools.md#a-slim-simulator). Slimming needs iOS 18.5 or later.
 
 ### Several simulators
 

@@ -8,7 +8,7 @@ public struct AppLaunchHistoryEntry: Codable, Equatable, Sendable {
     public var arguments: [String]
     public var environment: [String: String]
     public var launchedAt: Double
-    /// Who launched it: `agent` — `simtool app launch`, or the API without the viewer — `viewer`, `test`.
+    /// Who launched it: `agent` — the `app_launch` tool, or the API without the viewer — `viewer`, `test`.
     /// Nil in a history kept before SimTool noted it.
     public var by: DeviceActivityActor?
 
@@ -40,7 +40,7 @@ public final class AppLaunchHistory: @unchecked Sendable {
     }
 
     /// The history of `deviceUDID` in a project's `.simtool` directory — where its servers keep it, and
-    /// where `simtool app launch` adds the agent's launches to it.
+    /// where the `app_launch` tool adds the agent's launches to it.
     public convenience init(simtoolDirectory: URL, deviceUDID: String) {
         self.init(file: SimToolDirectory.launchHistoryFile(in: simtoolDirectory, deviceUDID: deviceUDID))
     }
@@ -106,7 +106,7 @@ public struct InstalledApp: Codable, Equatable, Sendable {
     public var lastLaunchedAt: Double?
     /// Its last ways of launching by a person — the viewer — or a test run.
     public var recent: [Recent]
-    /// Its last ways of launching by the agent: `simtool app launch`, or the API without the viewer.
+    /// Its last ways of launching by the agent: the `app_launch` tool, or the API without the viewer.
     public var agentLaunches: [Recent]
 
     public init(bundleId: String, name: String, version: String? = nil, running: Bool = false,

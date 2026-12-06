@@ -194,7 +194,7 @@ public enum TestReportRenderer {
             needs.append("`\(app)` installed on a booted simulator")
         }
         if !requiredVariables.isEmpty {
-            needs.append("these variables exported: " + requiredVariables.map { "`\($0)`" }.joined(separator: ", "))
+            needs.append("these variables passed as `var`: " + requiredVariables.map { "`\($0)`" }.joined(separator: ", "))
         }
         out.paragraph(needs.isEmpty ? "Needs `simtool` and a booted simulator." : "You need " + sentence(needs) + ".")
         // Its own sentence: folded into the list above as an aside, it ran into
@@ -209,13 +209,17 @@ public enum TestReportRenderer {
         let defined = (definition?.variables ?? [:]).keys.sorted()
         if !defined.isEmpty {
             let names = defined.map { "`\($0)`" }.joined(separator: ", ")
-            out.paragraph("The test defines \(names) itself, so \(defined.count == 1 ? "that value travels" : "those values travel") with the file and you need no setup for \(defined.count == 1 ? "it" : "them"). To run as something else, pass `--var NAME=value` — it overrides the test without editing it.")
+            out.paragraph("The test defines \(names) itself, so \(defined.count == 1 ? "that value travels" : "those values travel") with the file and you need no setup for \(defined.count == 1 ? "it" : "them"). To run as something else, pass `var` (`NAME=value`) — it overrides the test without editing it.")
         }
 
-        var lines = requiredVariables.map { "export \($0)=…" }
-        lines.append("simtool test run \(session.provenance?.testFile ?? "test.yml")")
-        out.code(lines.joined(separator: "\n"), language: "sh")
-        out.paragraph("The exit code is the verdict: `0` satisfied, `1` unsatisfied, `2` inconclusive (the run never reached the claim — fix the test, not the product), `3` infra (the run cannot be trusted). `simtool test run` starts a server itself when none is running.")
+        // A tool call, not a shell line: an `export` in the agent's shell never
+        // reaches the `simtool mcp` process, so a variable travels as `var`.
+        let testFile = session.provenance?.testFile ?? "test.yml"
+        let call = requiredVariables.isEmpty
+            ? "test_run {\"test\": \"\(testFile)\"}"
+            : "test_run {\"test\": \"\(testFile)\", \"var\": [\(requiredVariables.map { "\"\($0)=…\"" }.joined(separator: ", "))]}"
+        out.code(call, language: "json")
+        out.paragraph("The `verdict` of the answer is the verdict: `satisfied`, `unsatisfied`, `inconclusive` (the run never reached the claim — fix the test, not the product), `infra` (the run cannot be trusted). `test_run` starts a server itself when none is running.")
         if let commit = session.provenance?.commit, !commit.isEmpty {
             out.paragraph("This run exercised commit `\(commit)`. Re-running against different code is the point when verifying a fix — but a `satisfied` verdict only means something if you know which build produced it, so check the build you have installed against the one above.")
         }

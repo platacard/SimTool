@@ -1079,7 +1079,7 @@ function axOwnSelectors(node) {
 }
 
 // How many elements of the tree a selector finds, matched as the runner and
-// `simtool input` match: an id exactly, a label against the label or the title.
+// the `input_*` tools match: an id exactly, a label against the label or the title.
 function axSelectorCount(roots, selector) {
   let count = 0;
   const walk = (node) => {
@@ -1136,13 +1136,15 @@ function axYamlStep(node, roots, action) {
   return "- " + verb + ": { " + selector.key + ": " + JSON.stringify(selector.value) + " }";
 }
 
-function axCliCommand(node, roots) {
+// The tool call that taps the element, as an agent would make it: its
+// identifier or label when one finds it alone, else its centre.
+function axToolCall(node, roots) {
   const selector = axSelector(node, roots);
   if (!selector) {
     const frame = node.frame || {};
-    return "simtool input tap --x " + Math.round(frame.x + frame.width / 2) + " --y " + Math.round(frame.y + frame.height / 2);
+    return 'input_tap ' + JSON.stringify({ x: Math.round(frame.x + frame.width / 2), y: Math.round(frame.y + frame.height / 2) });
   }
-  return "simtool input tap --" + selector.key + " " + shellQuote(selector.value);
+  return "input_tap " + JSON.stringify({ [selector.key]: selector.value });
 }
 
 // Screen reference = the largest-area ROOT frame (the AXApplication, in points).
@@ -1394,7 +1396,7 @@ function launchIsEarlier(launchId, newestId) {
   return newestId != null && launchId != null && Number(launchId) < Number(newestId);
 }
 
-// Who acted: an agent (the CLI, a script, the HTTP API), a test run, a
+// Who acted: an agent (MCP, a script, the HTTP API), a test run, a
 // person — by hand in a viewer, or with its buttons — or SimTool itself
 // (the app launched again when its simulator came back on).
 const ACTOR_NAMES = { agent: "Agent", test: "Test", viewer: "User", simtool: "SimTool" };
@@ -1478,20 +1480,27 @@ function gestureRatios(gesture, screenPoints) {
   return { from, to, moved };
 }
 
-// The CLI command that does what an entry did, for touches with a known path.
-function activityCommand(entry) {
+// The tool call that does what an entry did, for touches with a known path.
+function activityToolCall(entry) {
   const gesture = entry && entry.gesture;
   if (!gesture) return "";
   const round = (value) => Math.round(value);
-  const at = "--x " + round(gesture.from.x) + " --y " + round(gesture.from.y);
-  const path = "--start-x " + round(gesture.from.x) + " --start-y " + round(gesture.from.y) + " --end-x " + round(gesture.to.x) + " --end-y " + round(gesture.to.y);
+  const at = { x: round(gesture.from.x), y: round(gesture.from.y) };
+  const path = { startX: round(gesture.from.x), startY: round(gesture.from.y), endX: round(gesture.to.x), endY: round(gesture.to.y) };
   switch (entry.kind) {
-    case "tap": return "simtool input tap " + at;
-    case "long-press": return "simtool input long-press " + at + " --duration " + Math.round(gesture.press * 100) / 100;
-    case "drag": return "simtool input drag " + path;
-    case "swipe": case "scroll": case "fling": return "simtool input swipe " + path + (entry.kind === "fling" ? " --hold 0" : "");
+    case "tap": return "input_tap " + JSON.stringify(at);
+    case "long-press": return "input_long_press " + JSON.stringify({ ...at, duration: Math.round(gesture.press * 100) / 100 });
+    case "drag": return "input_drag " + JSON.stringify(path);
+    case "swipe": case "scroll": case "fling": return "input_swipe " + JSON.stringify(entry.kind === "fling" ? { ...path, hold: 0 } : path);
     default: return "";
   }
+}
+
+// How an activity entry's `via` reads: what reported it. "cli" is what a
+// simtool from before the command line went away still says.
+const VIA_NAMES = { mcp: "MCP", cli: "the command line", api: "the HTTP API" };
+function activityVia(entry) {
+  return entry && entry.via ? VIA_NAMES[entry.via] || entry.via : "";
 }
 
 // ---- Session review: the part of a run one step covers ----

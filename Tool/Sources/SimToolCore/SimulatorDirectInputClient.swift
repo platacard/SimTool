@@ -650,6 +650,7 @@ private final class SimulatorDirectInputSession: @unchecked Sendable {
         let pipe = Pipe()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
         task.arguments = ["-p"]
+        task.standardInput = FileHandle.nullDevice
         task.standardOutput = pipe
         try? task.run()
         task.waitUntilExit()
