@@ -540,7 +540,7 @@ public final class TestRunExecutor: @unchecked Sendable {
         let evidence = await collectEvidence(test: test, app: app, declaredMocks: declaredMocks)
         var infraReason: String?
         if proxyMode, !declaredMocks.isEmpty, let app, await !wentThroughProxy(app) {
-            infraReason = "The app never connected through SimTool's proxy, so the test's mocks could not answer it. It routes its connections with `SimToolProxy.routeConnections()` at its start (SimToolNetworkLogger 1.3 or later); or run the server with --no-intercept."
+            infraReason = "The app never connected through SimTool's proxy, so the test's mocks could not answer it. It routes its connections with `SimToolProxy.routeConnections()` at its start (SimToolNetworkLogger 1.3 or later); or start the server without the proxy (server_start's noIntercept, serve --no-intercept)."
         } else if proxyMode, let unfired = evidence.mocks.first(where: { $0.strict && $0.hits == 0 }) {
             infraReason = "Strict mock `\(unfired.method)` never answered a call in SimTool's proxy. Check the method path against the Network tab — and whether the app answers that call itself (mocks of its own, a cache, a call it blocks): such a call never reaches the network and shows only in the app's OSLog."
         } else if let unfired = evidence.mocks.first(where: { $0.strict && $0.hits == 0 }) {
@@ -642,7 +642,7 @@ public final class TestRunExecutor: @unchecked Sendable {
         }
         // In proxy mode the server's proxy logs (and mocks) the app's calls:
         // the launch goes through it, the app's own network logger off.
-        if let proxy = try? await client.proxyLaunchEnvironment(app: app), proxy.intercepting {
+        if let proxy = try? await client.proxyLaunchEnvironment(app: app, udid: udid), proxy.intercepting {
             environment.merge(proxy.environment) { _, server in server }
             proxyMode = true
         }

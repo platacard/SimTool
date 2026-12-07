@@ -167,6 +167,11 @@ public struct StreamRequest: Sendable, Equatable {
         if let bodyBase64 = self.bodyBase64, Data(base64Encoded: bodyBase64) == nil {
             throw SimToolError("`bodyBase64` is not base64.")
         }
+        // An empty `bodyBase64` given alone is an empty message, not a missing one;
+        // beside another form it is a client filling every field.
+        if bodyBase64 == "", self.bodyBase64 == nil, (parsed == .inject && self.message == nil) || (parsed == .send && self.text == nil) {
+            self.bodyBase64 = ""
+        }
         switch parsed {
         case .inject:
             guard (self.message == nil) != (self.bodyBase64 == nil) else { throw SimToolError("Give the message as `message` (JSON) or `bodyBase64`.") }

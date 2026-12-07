@@ -282,6 +282,17 @@ final class NetworkDoorRouteTests: XCTestCase {
         }
         XCTAssertEqual(tunnel?.request.host, "nowhere.invalid")
         XCTAssertNotNil(tunnel?.error)
+
+        // An encoded `since` is the time it encodes; one that is no time is refused, not ignored.
+        func tunnels(since: Date) throws -> Int {
+            let encoded = NetworkLoggerTimestamp.string(from: since).replacingOccurrences(of: ":", with: "%3A")
+            return try JSONDecoder().decode(NetworkLoggerEventsPayload.self, from: Data(try rawHTTP(port: port, "/api/v1/network/events?protocol=tunnel&since=\(encoded)").body.utf8)).events.count
+        }
+        XCTAssertEqual(try tunnels(since: Date().addingTimeInterval(60)), 0)
+        XCTAssertEqual(try tunnels(since: Date().addingTimeInterval(-60)), 1)
+        XCTAssertEqual(try rawHTTP(port: port, "/api/v1/network/events?since=yesterday").status, 400)
+        // A launch that names no app is the caller's mistake.
+        XCTAssertEqual(try rawHTTP(port: port, "POST", "/api/v1/proxy/launch", headers: ["Content-Type": "application/json"], body: "{}").status, 400)
     }
 
     /// One exchange over TLS with the door, as raw bytes: what a test needs

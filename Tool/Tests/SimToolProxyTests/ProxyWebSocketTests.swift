@@ -82,9 +82,12 @@ final class PlainHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
             var headers = HTTPHeaders()
             headers.add(name: "Content-Type", value: "application/json")
             headers.add(name: "Content-Length", value: String(body.count))
+            let closes = head?.headers[canonicalForm: "connection"].contains { $0.lowercased() == "close" } == true
+            if closes { headers.add(name: "Connection", value: "close") }
             context.write(wrapOutboundOut(.head(HTTPResponseHead(version: .http1_1, status: .ok, headers: headers))), promise: nil)
             context.write(wrapOutboundOut(.body(.byteBuffer(context.channel.allocator.buffer(bytes: body)))), promise: nil)
-            context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
+            // `Connection: close`: the answer ends with the connection.
+            context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in if closes { context.close(promise: nil) } }
         }
     }
 }
@@ -225,7 +228,7 @@ final class ProxyWebSocketTests: XCTestCase {
         return channel
     }
 
-    private func get(_ path: String) throws -> (HTTPResponseHead, [UInt8]) {
+    private func get(_ path: String, headers: [(String, String)] = []) throws -> (HTTPResponseHead, [UInt8]) {
         let client = TestClient()
         defer { client.close() }
         let channel = try tunnel(client)
@@ -236,6 +239,7 @@ final class ProxyWebSocketTests: XCTestCase {
         }.wait()
         var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: path)
         head.headers.add(name: "Host", value: testHost)
+        for (name, value) in headers { head.headers.add(name: name, value: value) }
         channel.write(HTTPClientRequestPart.head(head), promise: nil)
         try channel.writeAndFlush(HTTPClientRequestPart.end(nil)).wait()
         return try waitFor(done.futureResult)
@@ -286,6 +290,25 @@ final class ProxyWebSocketTests: XCTestCase {
         XCTAssertEqual(event.request.path, "/h1/json")
         XCTAssertEqual(event.request.url, "https://\(testHost)/h1/json?token=<redacted>")
         XCTAssertTrue(event.response?.bodyPreview?.contains("<redacted>") == true)
+        XCTAssertNil(event.rawMetadata["responseBase64"], "a body with a secret hidden keeps no bytes")
+        guard case let .object(timing)? = event.rawMetadata["timing"] else { return XCTFail("no timing") }
+        XCTAssertNotNil(timing["clientTLSMs"], "the first call on the connection carries the app's handshake, as on HTTP/2")
+    }
+
+    /// `passthrough` with a delay holds the backend's answer back; a backend
+    /// that ends it by closing (`Connection: close`) does not lose it.
+    func testAHeldBackAnswerOutlivesTheBackendClosingAfterIt() throws {
+        let created = rules.add(MockRuleDraft(match: MockMatch(method: "/h1/*", httpMethod: "GET"), response: MockResponse(kind: .success, passthrough: true), delayMs: 600))
+        let started = Date()
+        let (head, body) = try get("/h1/held", headers: [("Connection", "close")])
+        XCTAssertEqual(head.status, .ok)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.55)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), #"{"path":"/h1/held","token":"secret-value"}"#)
+        let event = try XCTUnwrap(sink.wait { $0.contains { $0.networkProtocol == .http } }.first { $0.networkProtocol == .http })
+        XCTAssertNil(event.error)
+        XCTAssertEqual(event.response?.statusCode, 200)
+        XCTAssertTrue(event.mocked, "the rule held it: the row says so")
+        XCTAssertEqual(event.mockRuleId, created.id)
     }
 
     func testAnHTTP1RuleAnswersInTheBackendsPlace() throws {
@@ -297,6 +320,18 @@ final class ProxyWebSocketTests: XCTestCase {
     }
 
     // MARK: WebSocket
+
+    /// An upgrade that does not switch ends the session it opened, with why.
+    func testARefusedUpgradeEndsItsSession() throws {
+        let rule = rules.add(MockRuleDraft(match: MockMatch(method: "/socket", httpMethod: "GET"), response: MockResponse(kind: .success, httpStatus: 503)))
+        let (head, _) = try get("/socket", headers: [("Connection", "Upgrade"), ("Upgrade", "websocket"), ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="), ("Sec-WebSocket-Version", "13")])
+        XCTAssertEqual(head.status.code, 503)
+        let events = sink.wait { $0.contains { $0.stream?.kind == .error } }.filter { $0.stream != nil }
+        XCTAssertEqual(events.map(\.stream!.kind), [.connecting, .error])
+        XCTAssertEqual(Set(events.map(\.stream!.sessionId)).count, 1)
+        XCTAssertEqual(events.last?.stream?.code, 503)
+        XCTAssertEqual(events.last?.stream?.reason, "mock \(rule.id) answered 503 instead of switching to WebSocket")
+    }
 
     func testAWebSocketIsLoggedFrameByFrameWithoutCompression() async throws {
         let client = TestClient()
@@ -388,5 +423,11 @@ final class ProxyWebSocketTests: XCTestCase {
         XCTAssertTrue(publications.first?.stream?.payloadPreview?.contains("from the server") == true)
         XCTAssertEqual(publications.last?.stream?.metadata["simtool"], "injected")
         XCTAssertEqual(publications.last?.stream?.metadata["tag.kind"], "test")
+
+        // A frame sent to the backend reads as the app's commands do: an empty command is a pong.
+        try await proxy.send(session: session, data: Data(Centrifugo.delimited([])), text: false, toApp: false)
+        let sent = try XCTUnwrap(sink.wait { $0.contains { $0.stream?.metadata["simtool"] == "injected" && $0.stream?.direction == .outgoing } }
+            .first { $0.stream?.metadata["simtool"] == "injected" && $0.stream?.direction == .outgoing })
+        XCTAssertEqual(sent.stream?.kind, "pong")
     }
 }

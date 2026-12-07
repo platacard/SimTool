@@ -21,10 +21,16 @@ public enum ServerOperations {
     /// a port somebody is on, which may be another project's server — and says
     /// so when that is not the configured one. Its URL, not the config's, is
     /// what the app's loggers must be armed with.
-    public static func start(app: String?, asleep: Bool, context: OperationContext) async throws -> ServerStartResult {
+    /// `noIntercept` starts it without SimTool's proxy decrypting the hosts
+    /// `network.intercept` names.
+    public static func start(app: String?, asleep: Bool, noIntercept: Bool = false, context: OperationContext) async throws -> ServerStartResult {
         let project = context.project
         if let server = project.server {
-            return ServerStartResult(started: false, session: server, notes: ["This project's server is already running."])
+            var notes = ["This project's server is already running."]
+            if noIntercept, let url = URL(string: server.api), await ProxyOperations.status(server: url) != nil {
+                notes.append("Its proxy decrypts the hosts network.intercept names: `noIntercept` applies to a server this call starts — server_stop first, then server_start with noIntercept.")
+            }
+            return ServerStartResult(started: false, session: server, notes: notes)
         }
         let parameters = ServeParameters.resolve(device: nil, host: nil, port: nil, config: project.config)
         var notes: [String] = []
@@ -35,6 +41,7 @@ public enum ServerOperations {
             config: project.explicitConfigPath ?? project.config?.sourcePath,
             app: app.flatMap { $0.isEmpty ? nil : $0 },
             asleep: asleep,
+            noIntercept: noIntercept,
             executable: context.executable
         )
         notes.append(startedNote)

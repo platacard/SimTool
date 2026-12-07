@@ -43,8 +43,14 @@ runs):
   answers 407. It listens on 127.0.0.1 only, and this Mac's loopback is not a
   destination.
 
-`serve --no-intercept`, or a config without `network.intercept`, turns proxy
-mode off: the app is launched with its own network logger, as before.
+Only the server's own simulator is given the interception authority: an
+`app_launch` on another device (its `device`) goes without the proxy, with its
+own network logger, and its answer says why.
+
+`server_start` with `noIntercept` (`serve --no-intercept`), or a config without
+`network.intercept`, turns proxy mode off: the app is launched with its own
+network logger, as before. A server already running keeps its mode —
+`server_stop` it first.
 
 `test_run` launches its app the same way when its server is in proxy mode;
 the test's network evidence is the proxy's.
@@ -61,6 +67,8 @@ protocol the backend chose.
 - **HTTP/2** (gRPC, Connect, HTTP/2 requests) is decrypted and logged.
 - **HTTP/1.1** — plain HTTPS requests and WebSockets — is decrypted too: the
   app's requests go one by one to the backend's connection.
+- Plain `http://` to a listed host is not TLS: it goes through as it is, a
+  `tunnel` row ("not TLS: passed as it is"), its requests not in the log.
 - A backend whose TLS fails from this Mac goes through as it is: the proxy
   steps back before it answered the app and replays the app's ClientHello to
   the backend byte for byte, so the app sees what it would see without the
@@ -125,14 +133,16 @@ went through as it is is a `tunnel` row; an app refusing the certificate, a
   (`{"1": "abc", "2": {"1": 5}}`); compressed bodies (`grpc-encoding: gzip`,
   `content-encoding: gzip`/`deflate`) are unpacked for the log only — what goes
   on is never changed. A short answer keeps its bytes
-  (`rawMetadata.responseBase64`).
+  (`rawMetadata.responseBase64`) — unless the log hides something in it: a
+  hidden secret is not kept beside it in the clear.
 - **Secrets**: headers, metadata, URL query parameters and body members named
   like a secret (`authorization`, `…token…`, `…secret…`, `password`, `api-key`
   and the project's `network.redact.keys`) are hidden before anything is kept;
   `network.redact.bodies: false` leaves bodies as they are.
 - **Timing** is measured on the Mac (`rawMetadata.timing`): `upstreamMs`, the
   backend's part, `proxyMs` the rest, and for the first call on a connection
-  `connectMs`, `upstreamTLSMs`, `clientTLSMs` and `leafMs`. The app also waits
+  `connectMs`, `upstreamTLSMs`, `clientTLSMs` and — when the host's
+  certificate was issued for it, not reused — `leafMs`. The app also waits
   for the link between it and the Mac — nothing on a simulator, the Wi-Fi on a
   device.
 - **Pictures**: a body that is a picture, told by its bytes (a static file
@@ -218,8 +228,13 @@ asked.
   `error` with its message and trailers, `bodyBase64` (the message's bytes, no
   schema needed), `passthrough` with a delay (the backend's own answer, held
   back), `reset` (the stream cut off, as a failing network would).
-- **HTTP over HTTP/2**: by `host` and path (`method`), `httpMethod`, answered
-  with `status`, `headers` and a body.
+- **HTTP**, over HTTP/2 and HTTP/1.1: by `host` and path (`method`),
+  `httpMethod`, answered with `status`, `headers` and a body (JSON or
+  `bodyBase64`), or with `passthrough` and a delay, or `reset`.
+- A rule names its protocol with `protocol: grpc|http`; left out, it is HTTP
+  when it gives a `status`, `headers` or an `httpMethod`, else gRPC — so a rule
+  of `passthrough` or `reset` alone for an HTTP path needs `protocol: http`, and
+  is taken with a warning saying so when its `method` is no gRPC method.
 - A rule is checked as it is posted: a body that does not fit the response
   type of each method its `method` glob matches is refused with the path to
   the bad field — narrow the glob when it matches other versions of a service.
@@ -303,15 +318,24 @@ While a socket is open (`network_stream`'s action `list` lists it):
 - `drop` with `session` drops both connections without a close frame, as a failing network would: the app reconnects and, with
   Centrifugo, recovers from the real server.
 
+Whatever `send` puts in, the app answers as the backend's, and the backend
+sees that answer. A Centrifugo ping sent to the app (`bodyBase64: "AA=="`, an
+empty reply) makes it pong a server that never pinged, and Centrifugo
+disconnects it with 3501 `bad request` — a code its client does not reconnect
+after, so the socket is gone until the app restarts. `publish`, `close` and
+`drop` leave the protocol to the two ends.
+
 A rule on the upgrade request answers it like any HTTP request: `status:
-503` refuses the upgrade, `reset: true` cuts the connection off. SimTool
+503` refuses the upgrade, `reset: true` cuts the connection off; the session
+it opened ends with an `error` row that says why. SimTool
 does not play a Centrifugo server: a socket's connect and subscriptions are
 the real server's.
 
-"Copy as YAML mock" on a call gives a rule that answers it the same way: its
-JSON body with schemas (a hidden value left as `"<redacted>"` with a comment
-to fill it in), its bytes (`bodyBase64`) without, an HTTP call by host, path
-and status.
+"Copy as YAML mock" on a call gives a rule that answers it the same way,
+named by the method's full name: its JSON body with schemas (the values the
+log hides left out, named in a comment to fill in), its bytes (`bodyBase64`)
+without, an HTTP call by host, path and status, a call cut off without an
+answer as `reset: true`.
 
 ## Network conditions
 

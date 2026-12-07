@@ -185,8 +185,9 @@ mocks:
     bodyBase64: "CgVoZWxsbw=="
 ```
 
-`protocol: grpc|http` and `httpMethod:` narrow a rule further; `trailers:`
-adds gRPC trailers; `stream:` answers a gRPC stream step by step — `message`
+`protocol: grpc|http` and `httpMethod:` narrow a rule further — a rule of
+`passthrough` or `reset` alone is a gRPC one unless it says `protocol: http`
+(or gives a `status`, `headers`, `httpMethod`); `trailers:` adds gRPC trailers; `stream:` answers a gRPC stream step by step — `message`
 or `bodyBase64`, `delay`, `end: { status, message, trailers }` or `hold: true`
 ([SimTool's proxy](proxy.md#grpc-streams)). A rule's `skip`/`times` count for as long as the rule
 lives — posting another one does not start them over. A `strict:` rule that

@@ -225,7 +225,9 @@ the better fix.
 A scenario that needs a particular backend answer should carry it. Rules
 declared in `mocks:` are installed before launch, the run waits until the app
 confirms it holds them (so the first call of the run cannot still reach the real
-backend), and the scenario then reproduces on someone else's machine. Rules set
+backend) — in proxy mode SimTool's proxy answers and a rule holds from the
+moment it is posted — and the scenario then reproduces on someone else's
+machine. Rules set
 with `mock_set` live outside the test and reproduce nowhere: use `mock_set`
 while exploring — to find which answer produces the state you want — then move
 what worked into the file.
@@ -235,13 +237,23 @@ what worked into the file.
   wrong method path — or a `body:` the app cannot decode, which leaves the call
   to the real backend — is indistinguishable from a working mock.
 - **Find the method path** by triggering the call once and reading it in
-  `network_events`. What the app's logger sees there is what can be mocked.
+  `network_events`. What it shows — from SimTool's proxy or the app's logger —
+  is what can be mocked; a call the app answers itself (its own debug mocks, a
+  cache) never reaches either, and only its OSLog shows it.
 - **Rules from earlier are cleared** before the test installs its own, so a
   leftover rule cannot answer a call this test never accounted for. They are
   *not* cleared at the end: against a server you started, the test's rules stay
   until the next test with `mocks:` or `mock_clear`.
 - The app must be linked against the SimTool network logger; the run arms it.
   An app that never picks up its rules makes the run `infra`.
+- **Proxy mode** — the project's `.simtool/config.yml` names its hosts in
+  `network.intercept` (`doctor` says so): the server's proxy answers the rules,
+  not the app. The app routes its connections through it
+  (`SimToolProxy.routeConnections()` at its start); one that never connected
+  through it makes the run `infra`. A gRPC `body:` that does not fit its
+  method's response type fails the run before launch, naming the field. Rules
+  also take `host`, `status`, `headers` (HTTP), `bodyBase64`, `passthrough`
+  with `delay`, `reset`, `trailers`, and `stream:` steps for a gRPC stream.
 
 ## Verdicts
 

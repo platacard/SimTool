@@ -54,6 +54,26 @@ final class NetworkOperationsTests: XCTestCase {
         XCTAssertTrue(encoded.contains("\"protocol\":\"grpc\""), encoded)
     }
 
+    // SimTool's proxy logs the connections it only lets through as `tunnel` rows.
+    func testTunnelRowsAreLeftOutUnlessAskedFor() {
+        var events = payload.events
+        events.insert(NetworkLoggerEvent(id: "t1", timestamp: "2026-01-01T00:00:02.500Z", networkProtocol: "tunnel", durationMilliseconds: 0, request: NetworkLoggerRequest(url: "https://ads.example.net")), at: 2)
+        events.append(NetworkLoggerEvent(id: "t2", timestamp: "2026-01-01T00:00:04.000Z", networkProtocol: "tunnel", durationMilliseconds: 0, request: NetworkLoggerRequest(url: "https://cdn.example.net")))
+        let mixed = NetworkLoggerEventsPayload(events: events)
+        XCTAssertEqual(NetworkOperations.filter(mixed, method: nil, hidingTunnels: true, limit: 2).events.map(\.id), ["2", "3"], "the limit counts the calls")
+        XCTAssertEqual(NetworkOperations.filter(mixed, method: "details", hidingTunnels: true, limit: 10).events.map(\.id), ["2", "3"])
+        XCTAssertEqual(NetworkOperations.filter(mixed, method: nil, limit: 2).events.map(\.id), ["3", "t2"])
+    }
+
+    func testAStreamsEventsCarryTheirSessionInTheBriefList() {
+        let streamed = NetworkLoggerEventsPayload(events: [
+            NetworkLoggerEvent(id: "s1", timestamp: "2026-01-01T00:00:05.000Z", networkProtocol: "websocket", durationMilliseconds: 0, request: NetworkLoggerRequest(url: "wss://api.example.com/socket"),
+                               stream: NetworkLoggerStream(sessionId: "ws-7", kind: "connected")),
+        ])
+        XCTAssertEqual(NetworkOperations.brief(streamed).events.first?.session, "ws-7")
+        XCTAssertNil(NetworkOperations.brief(payload).events.first?.session)
+    }
+
     func testTheWholeAnswerEncodesAsThePayload() throws {
         let data = try JSON.compactEncoder.encode(NetworkEventsAnswer.events(payload))
         XCTAssertEqual(try JSONDecoder().decode(NetworkLoggerEventsPayload.self, from: data).events.count, 3)

@@ -75,6 +75,9 @@ final class NetworkToolsTests: XCTestCase {
         XCTAssertEqual(http.draft.response.headers, ["Retry-After": "5"])
         XCTAssertEqual(try NetworkTools.setRequest(arguments(tool, ["method": "*/GetFeed", "passthrough": true, "delay": 3000])).draft.response.passthrough, true)
         XCTAssertThrowsError(try NetworkTools.setRequest(arguments(tool, ["method": "*/X", "passthrough": true, "reset": true])), "one answer only")
+        let failing = try NetworkTools.setRequest(arguments(tool, ["method": "/pkg.v1.Svc/Get", "error": "unavailable", "trailers": ["retry-after-ms=500"]]))
+        XCTAssertEqual(failing.draft.response.trailers, ["retry-after-ms": "500"], "an error's trailers, as the HTTP API and a test's mocks: take them")
+        XCTAssertNil(try NetworkTools.setRequest(arguments(tool, ["method": "/m", "error": "unavailable"])).draft.response.trailers)
     }
 
     func testAStreamActionIsReadFromTheCall() throws {
@@ -90,6 +93,10 @@ final class NetworkToolsTests: XCTestCase {
         XCTAssertThrowsError(try NetworkTools.streamRequest(arguments(tool, ["action": "send", "session": "s-1", "text": "a", "bodyBase64": "YQ=="])), "one form of message")
         XCTAssertThrowsError(try NetworkTools.streamRequest(arguments(tool, ["action": "publish", "session": "s-1", "message": "{}"])), "a channel is needed")
         XCTAssertThrowsError(try arguments(tool, ["action": "explode"]), "an action the tool does not list")
+        XCTAssertEqual(try NetworkTools.streamRequest(arguments(tool, ["action": "inject", "session": "s-1", "bodyBase64": ""])).bodyBase64, "", "an empty message")
+        XCTAssertEqual(try NetworkTools.streamRequest(arguments(tool, ["action": "send", "session": "s-1", "bodyBase64": ""])).bodyBase64, "", "an empty binary frame")
+        let filled = try NetworkTools.streamRequest(arguments(tool, ["action": "inject", "session": "s-1", "message": .object([:]), "bodyBase64": ""]))
+        XCTAssertNil(filled.bodyBase64, "an empty field beside the message is a client filling every field")
     }
 
     func testAProxyActionIsReadFromTheCall() throws {

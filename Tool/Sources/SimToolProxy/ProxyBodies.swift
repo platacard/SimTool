@@ -8,6 +8,10 @@ struct RenderedBody: Sendable, Equatable {
     var encoding: String?
     /// The message type it was read as, `none` without schemas; nil for HTTP.
     var schema: String?
+    /// Whether its bytes may be kept beside the log (`rawMetadata.responseBase64`):
+    /// it was read, and nothing in it was hidden as a secret — the bytes tell
+    /// no more than the log does.
+    var safeToKeep = false
 
     static let none = RenderedBody()
     /// A method marked sensitive: its bodies are not kept, only their sizes.
@@ -31,7 +35,8 @@ public final class ProxyBodies: @unchecked Sendable {
     private var _schemas: ProxySchemas?
 
     /// A response this small keeps its bytes (`rawMetadata.responseBase64`),
-    /// so a mock can replay it without schemas.
+    /// so a mock can replay it without schemas — unless something in it was
+    /// hidden (`RenderedBody.safeToKeep`).
     static let replayLimit = 16 * 1024
 
     public init(previewBytes: Int = 16 * 1024, redaction: NetworkLoggerRedactionConfiguration = NetworkLoggerRedactionConfiguration(), redactBodies: Bool = true, requireSchema: Bool = false) {
@@ -72,15 +77,15 @@ public final class ProxyBodies: @unchecked Sendable {
             payload = unpacked
         }
         if let schemas, let rendered = schemas.render(path: path, isRequest: isRequest, payload: payload, keyRedaction: redactBodies ? isSensitiveKey : nil) {
-            return RenderedBody(text: clip(rendered.text), encoding: nil, schema: rendered.type)
+            return RenderedBody(text: clip(rendered.text), encoding: nil, schema: rendered.type, safeToKeep: !rendered.hidden)
         }
         if requireSchema { return RenderedBody(text: nil, encoding: nil, schema: "none") }
-        if payload.isEmpty { return RenderedBody(text: "{}", encoding: nil, schema: "none") }
-        if var value = RawProtoRenderer.render(Data(payload)) {
-            if redactBodies { value = value.redactingKeys(where: isSensitiveKey) }
-            return RenderedBody(text: clip(value.rendered(pretty: true)), encoding: nil, schema: "none")
+        if payload.isEmpty { return RenderedBody(text: "{}", encoding: nil, schema: "none", safeToKeep: true) }
+        if let value = RawProtoRenderer.render(Data(payload)) {
+            let shown = redactBodies ? value.redactingKeys(where: isSensitiveKey) : value
+            return RenderedBody(text: clip(shown.rendered(pretty: true)), encoding: nil, schema: "none", safeToKeep: shown == value)
         }
-        return RenderedBody(text: Data(payload.prefix(previewBytes)).base64EncodedString(), encoding: "base64", schema: "none")
+        return RenderedBody(text: Data(payload.prefix(previewBytes)).base64EncodedString(), encoding: "base64", schema: "none", safeToKeep: true)
     }
 
     /// An HTTP body: unpacked, JSON pretty-printed with its secrets hidden,
@@ -97,14 +102,14 @@ public final class ProxyBodies: @unchecked Sendable {
         let type = (ExchangeRecorder.value("content-type", in: headers) ?? "").lowercased()
         if let text = String(bytes: bytes, encoding: .utf8) {
             if type.contains("json") || text.first == "{" || text.first == "[",
-               var value = try? ProtoJSONValue.parse(text) {
-                if redactBodies { value = value.redactingKeys(where: isSensitiveKey) }
-                return RenderedBody(text: clip(value.rendered(pretty: true)), encoding: nil, schema: nil)
+               let value = try? ProtoJSONValue.parse(text) {
+                let shown = redactBodies ? value.redactingKeys(where: isSensitiveKey) : value
+                return RenderedBody(text: clip(shown.rendered(pretty: true)), encoding: nil, schema: nil, safeToKeep: shown == value)
             }
-            return RenderedBody(text: clip(text), encoding: nil, schema: nil)
+            return RenderedBody(text: clip(text), encoding: nil, schema: nil, safeToKeep: true)
         }
         let preview = NetworkLoggerRedactor.encodedPreview(data: Data(bytes), maxBytes: previewBytes)
-        return RenderedBody(text: preview?.text, encoding: preview?.encoding, schema: nil)
+        return RenderedBody(text: preview?.text, encoding: preview?.encoding, schema: nil, safeToKeep: preview != nil)
     }
 
     /// An HTTP body whole and unpacked; nil when the proxy kept only its
@@ -144,13 +149,16 @@ public final class ProxySchemas: @unchecked Sendable {
     }
 
     /// A message as proto3 JSON, its sensitive parts hidden: nil when the
-    /// method is unknown or the bytes are not its message.
-    func render(path: String, isRequest: Bool, payload: [UInt8], keyRedaction: ((String) -> Bool)?) -> (text: String, type: String)? {
+    /// method is unknown or the bytes are not its message. `hidden`: whether
+    /// any part was — read off the marker, so a message that says
+    /// `"<redacted>"` itself counts as one that hid something.
+    func render(path: String, isRequest: Bool, payload: [UInt8], keyRedaction: ((String) -> Bool)?) -> (text: String, type: String, hidden: Bool)? {
         guard let method = method(path) else { return nil }
         let type = isRequest ? method.inputType : method.outputType
         let options = ProtoJSON.DecodeOptions(redaction: sensitive, keyRedaction: keyRedaction)
         guard let value = try? ProtoJSON.decode(Data(payload), messageType: type, pool: pool, options: options) else { return nil }
-        return (value.rendered(pretty: true), type)
+        let text = value.rendered(pretty: true)
+        return (text, type, text.contains("\"\(ProtoJSON.redactedText)\""))
     }
 
     func isSensitive(path: String) -> Bool {

@@ -191,15 +191,18 @@ final class WebSocketSession: @unchecked Sendable {
         } else {
             (toApp ? client : upstream).writeAndFlush(frame, promise: nil)
         }
-        if let centrifugo, toApp, let events = centrifugo.replies(data) {
+        // Read as the frames that pass are, whichever way it goes.
+        let direction: NetworkLoggerStreamDirection = toApp ? .incoming : .outgoing
+        if let centrifugo, let events = toApp ? centrifugo.replies(data) : centrifugo.commands(data) {
             for event in events {
-                say(NetworkLoggerStream(sessionId: id, kind: event.kind, direction: .incoming, channel: event.channel, payloadPreview: event.payload,
-                                        payloadEncoding: event.payloadEncoding, payloadByteCount: data.count, metadata: event.metadata.merging(["simtool": source]) { $1 }))
+                say(NetworkLoggerStream(sessionId: id, subprotocol: subprotocol, kind: event.kind, direction: direction, channel: event.channel,
+                                        payloadPreview: event.payload.map(clip), payloadEncoding: event.payloadEncoding, payloadByteCount: data.count,
+                                        code: event.code, reason: event.reason, metadata: event.metadata.merging(["simtool": source]) { $1 }))
             }
             return
         }
         let preview = Self.preview(data, text: text, bodies: server.configuration.bodies)
-        say(NetworkLoggerStream(sessionId: id, kind: .message, direction: toApp ? .incoming : .outgoing, payloadPreview: preview.text,
+        say(NetworkLoggerStream(sessionId: id, subprotocol: subprotocol, kind: .message, direction: direction, payloadPreview: preview.text.map(clip),
                                 payloadEncoding: preview.encoding, payloadByteCount: data.count, metadata: ["simtool": source]))
     }
 

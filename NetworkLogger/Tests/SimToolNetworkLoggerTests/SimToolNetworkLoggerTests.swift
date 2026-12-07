@@ -177,6 +177,9 @@ final class SimToolNetworkLoggerTests: XCTestCase {
         XCTAssertEqual(http.displayDuration, "10ms")
         XCTAssertEqual(grpc.displayRequest, "EchoService/Echo")
         XCTAssertEqual(grpc.displayStatus, "0")
+        var emptyMessage = grpc
+        emptyMessage.response = NetworkLoggerResponse(grpcStatusCode: "0", grpcStatusMessage: "")
+        XCTAssertEqual(emptyMessage.displayStatus, "0", "an empty grpc-message adds nothing")
     }
 
     func testEnvironmentBootstrapEnabledWithServerURL() {

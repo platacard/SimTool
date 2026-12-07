@@ -309,11 +309,51 @@ final class ExchangeRecorderTests: XCTestCase {
         XCTAssertEqual(timing["measuredOn"], .string("mac"))
     }
 
+    /// `rawMetadata.responseBase64` tells no more than the log: a body with a
+    /// secret hidden in it, or one not kept at all, keeps no bytes.
+    func testAResponseKeepsItsBytesOnlyWhenTheLogHidesNothingOfIt() {
+        func event(_ body: [UInt8], grpc: Bool = false, bodies: ProxyBodies = ProxyBodies()) -> NetworkLoggerEvent {
+            var response = BodyCapture()
+            if grpc { response.appendMessage(GRPCMessage(compressed: false, payload: body)) } else { response.append(body) }
+            let start = Date()
+            let facts = ExchangeFacts(
+                id: "b", connection: ConnectionFacts(host: "api.example.com", port: 443, launchLabel: nil, httpVersion: "2"),
+                timing: nil, startedAt: start, endedAt: start, upstreamStart: nil, upstreamEnd: nil,
+                requestHeaders: [(":method", "POST"), (":path", grpc ? "/pkg.v1.Svc/Get" : "/login"), (":authority", "api.example.com")] + (grpc ? [("content-type", "application/grpc")] : []),
+                responseHeaders: [(":status", "200"), ("content-type", grpc ? "application/grpc" : "application/json")],
+                trailers: grpc ? [("grpc-status", "0")] : nil,
+                request: BodyCapture(), response: response
+            )
+            return ExchangeRecorder(bodies: bodies) { _ in }.event(for: facts)
+        }
+        let secret = event(Array(#"{"access_token":"LEAK","name":"n"}"#.utf8))
+        XCTAssertEqual(try ProtoJSONValue.parse(secret.response?.bodyPreview ?? "")["access_token"], .string("<redacted>"))
+        XCTAssertNil(secret.rawMetadata["responseBase64"])
+        XCTAssertFalse(String(describing: secret.rawMetadata).contains("LEAK"))
+        let plain = Array(#"{"name":"n"}"#.utf8)
+        XCTAssertEqual(event(plain).rawMetadata["responseBase64"], .string(Data(plain).base64EncodedString()))
+        let open = Array(#"{"access_token":"T"}"#.utf8)
+        XCTAssertEqual(event(open, bodies: ProxyBodies(redactBodies: false)).rawMetadata["responseBase64"], .string(Data(open).base64EncodedString()),
+                       "bodies left as they are keep their bytes")
+        let message: [UInt8] = [0x0A, 0x02, 0x68, 0x69]
+        XCTAssertEqual(event(message, grpc: true).rawMetadata["responseBase64"], .string(Data(message).base64EncodedString()))
+        let required = event(message, grpc: true, bodies: ProxyBodies(requireSchema: true))
+        XCTAssertNil(required.response?.bodyPreview)
+        XCTAssertNil(required.rawMetadata["responseBase64"], "without schemas a body is not kept: nor are its bytes")
+    }
+
+    func testATLSFailureSaysNoBuildPath() {
+        struct Failure: Error, CustomStringConvertible {
+            var description: String { "[sslError([Error: 268435581 error:1000007d:SSL routines:OPENSSL_internal:CERTIFICATE_VERIFY_FAILED at /private/tmp/build/checkouts/swift-nio-ssl/Sources/CNIOBoringSSL/ssl/handshake.cc:393])]" }
+        }
+        XCTAssertEqual(TLSFailure.describe(Failure()), "[sslError([Error: 268435581 error:1000007d:SSL routines:OPENSSL_internal:CERTIFICATE_VERIFY_FAILED])]")
+    }
+
     func testBinaryThatIsNoMessageIsBase64AndLongTextIsClipped() {
         let bodies = ProxyBodies(previewBytes: 64)
         var capture = BodyCapture()
         capture.appendMessage(GRPCMessage(compressed: false, payload: [0xFF, 0xFF, 0xFF]))
-        XCTAssertEqual(bodies.renderGRPC(path: "/a/b", isRequest: true, capture: capture, encoding: nil), RenderedBody(text: "////", encoding: "base64", schema: "none"))
+        XCTAssertEqual(bodies.renderGRPC(path: "/a/b", isRequest: true, capture: capture, encoding: nil), RenderedBody(text: "////", encoding: "base64", schema: "none", safeToKeep: true))
         var http = BodyCapture()
         http.append(Array(String(repeating: "x", count: 500).utf8))
         let text = bodies.renderHTTP(capture: http, headers: [("content-type", "text/plain")]).text ?? ""

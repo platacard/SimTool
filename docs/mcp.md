@@ -99,7 +99,7 @@ move and what the device settings change: [what the tools do](tools.md).
 | `tap_and_wait` | A tap and the wait for what it should bring, in one call; what matched before the tap does not count. |
 | `logs_tail`, `logs_follow` | A few seconds of the simulator's log, scoped to the app; and log lines the project's server captures, read on from a cursor. |
 | `network_events` | The app's calls, from the project's server — its proxy's or the app's logger's — or the app's own container: one line of facts a call (`brief`) unless `brief: false`; `method` picks the calls of one gRPC method or HTTP path. |
-| `mock_set`, `mock_list`, `mock_remove`, `mock_clear` | Mock rules on the project's server; in proxy mode HTTP answers, bytes, the backend's own answer held back and a cut-off request too ([SimTool's proxy](proxy.md#mocks)). |
+| `mock_set`, `mock_list`, `mock_remove`, `mock_clear` | Mock rules on the project's server; in proxy mode HTTP answers, bytes, an error's trailers, the backend's own answer held back and a cut-off request too ([SimTool's proxy](proxy.md#mocks)). |
 | `network_stream` | The gRPC streams and WebSockets open through SimTool's proxy, and a message put into one, an end with a status, a cut-off; a close, a drop or a Centrifugo publication on a socket ([SimTool's proxy](proxy.md#grpc-streams)). |
 | `test_run`, `test_list` | Run a YAML test and read its `verdict`; list the recorded sessions ([tests](tests.md)). |
 | `server_start`, `server_stop` | The project's SimTool server — viewer, mocks, loggers, log capture — started in the background on the first free port from the configured one, or the one already running; it outlives the session. `server_stop` stops it. |

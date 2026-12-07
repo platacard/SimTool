@@ -91,6 +91,7 @@ final class ProxyMockTests: XCTestCase {
         XCTAssertEqual(response["card"], .string("<redacted>"), "a marked message is hidden wherever it is")
         XCTAssertEqual(response["cards"], .array([.string("<redacted>"), .string("<redacted>")]), "each element of a repeated one")
         XCTAssertEqual(response["login"], .string("<redacted>"), "a marked message-typed field is hidden whole")
+        XCTAssertNil(event.rawMetadata["responseBase64"], "the bytes of a body the log hides parts of are not kept beside it")
     }
 
     func testAMarkedMethodKeepsNoBodies() throws {
@@ -249,6 +250,39 @@ final class ProxyMockTests: XCTestCase {
         XCTAssertNil(MockValidation.check(MockRuleDraft(match: MockMatch(method: "*/Lookup"), response: MockResponse(kind: .success, bodyBase64: "CgVoZWxsbw==")), schemas: nil, schemaReason: nil, intercept: InterceptPatterns([testHost])).error, "bytes need no schema")
     }
 
+    // Only these wait for the schemas when posted as the server starts.
+    func testTheRulesThatNeedTheSchemas() {
+        func needs(_ response: MockResponse, _ match: MockMatch = MockMatch(method: "*/Lookup")) -> Bool {
+            MockValidation.needsSchemas(MockRuleDraft(match: match, response: response))
+        }
+        XCTAssertTrue(needs(MockResponse(kind: .success, bodyJSON: "{}")))
+        XCTAssertTrue(needs(MockResponse(kind: .success, stream: [MockStreamStep(message: "{}"), MockStreamStep(hold: true)])))
+        XCTAssertTrue(needs(MockResponse(kind: .error, grpcStatus: "internal"), MockMatch(method: "*/Lookup", bodyMatch: .object([:]))), "matchBody")
+        XCTAssertFalse(needs(MockResponse(kind: .error, grpcStatus: "internal")))
+        XCTAssertFalse(needs(MockResponse(kind: .success, bodyBase64: "CgVoZWxsbw==")))
+        XCTAssertFalse(needs(MockResponse(kind: .success, stream: [MockStreamStep(bodyBase64: "AA=="), MockStreamStep(hold: true)])))
+        XCTAssertFalse(needs(MockResponse(kind: .success, bodyJSON: "{}", httpStatus: 200), MockMatch(method: "/v1/profile")), "HTTP")
+    }
+
+    func testARuleReadAsGRPCForAnHTTPPathSaysSo() throws {
+        func warnings(_ method: String, _ response: MockResponse, protocol name: String? = nil, schemas: ProxySchemas? = nil) -> [String] {
+            MockValidation.check(MockRuleDraft(match: MockMatch(method: method, networkProtocol: name), response: response, delayMs: 1500),
+                                 schemas: schemas, schemaReason: nil, intercept: InterceptPatterns([testHost])).warnings
+        }
+        let held = MockResponse(kind: .success, passthrough: true)
+        XCTAssertEqual(warnings("/delay/0", held).count, 1)
+        XCTAssertTrue(warnings("/delay/0", held).first?.contains("protocol: http") == true)
+        XCTAssertEqual(warnings("/h1/*", MockResponse(kind: .success, reset: true)).count, 1)
+        XCTAssertEqual(warnings("/delay/0", held, protocol: "http"), [], "said")
+        XCTAssertEqual(warnings("/delay/0", held, protocol: "grpc"), [], "meant")
+        XCTAssertEqual(warnings("*/GetFeed", held), [])
+        XCTAssertEqual(warnings("/pkg.v1.Feed/Get", held), [])
+        XCTAssertEqual(warnings("/v1/x", MockResponse(kind: .error, grpcStatus: "internal")), [], "an error is gRPC's")
+        let schemas = try Self.schemas()
+        XCTAssertEqual(warnings("*/Lookup", held, schemas: schemas), [])
+        XCTAssertTrue(warnings("/pkg.v1.Feed/Get", held, schemas: schemas).first?.contains("no gRPC method in the schemas") == true)
+    }
+
     func testRuleProtocols() {
         XCTAssertEqual(MockEngine.protocolName(of: MockRule(id: "a", match: MockMatch(method: "*/Get"), response: MockResponse(kind: .success))), "grpc")
         XCTAssertEqual(MockEngine.protocolName(of: MockRule(id: "b", match: MockMatch(method: "/v1/x"), response: MockResponse(kind: .success, httpStatus: 200))), "http")
@@ -319,6 +353,20 @@ final class SchemaStoreTests: XCTestCase {
         let outcome = MockValidation.check(MockRuleDraft(match: MockMatch(method: "*/Lookup"), response: MockResponse(kind: .success, bodyJSON: "{}")),
                                            schemas: failing.schemas, schemaReason: failing.status.reason, intercept: InterceptPatterns([testHost]))
         XCTAssertTrue(outcome.error?.contains("no schema") == true, outcome.error ?? "")
+    }
+
+    // A rule posted as the server starts waits for the first set, not refused.
+    func testTheFirstSetCanBeWaitedFor() throws {
+        let slow = store(generate: "sleep 1 && cp set.binpb {output}")
+        slow.start()
+        defer { slow.stop() }
+        XCTAssertEqual(slow.status.state, "building", "building from the first moment")
+        let started = Date()
+        slow.waitWhileBuilding(upTo: 0.1)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.9, "the wait is bounded")
+        slow.waitWhileBuilding(upTo: 30)
+        XCTAssertEqual(slow.status.state, "ready")
+        XCTAssertNotNil(slow.schemas)
     }
 
     func testReadyMadeSetsLoadWithoutACommand() async throws {

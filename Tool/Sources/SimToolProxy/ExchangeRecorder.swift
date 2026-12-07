@@ -282,7 +282,9 @@ final class ExchangeRecorder: @unchecked Sendable {
             raw["schema"] = .string(responseBody.schema ?? requestBody.schema ?? "none")
             if let encoding = requestEncoding ?? responseEncoding { raw["compression"] = .string(encoding) }
             if sensitive { raw["redacted"] = .string("method") }
-            if !sensitive, facts.response.messages == 1, facts.response.bytes.count <= ProxyBodies.replayLimit, !facts.response.truncated {
+            // The bytes only when the log hides nothing of them: a secret
+            // hidden in the body is not kept beside it in the clear.
+            if !sensitive, responseBody.safeToKeep, facts.response.messages == 1, facts.response.bytes.count <= ProxyBodies.replayLimit, !facts.response.truncated {
                 raw["responseBase64"] = .string(Data(facts.response.bytes).base64EncodedString())
             }
             let trailers = facts.trailers ?? []
@@ -331,7 +333,7 @@ final class ExchangeRecorder: @unchecked Sendable {
         let url = bodies.redactedURL("https://\(authority)\(path)")
         let requestBody = bodies.renderHTTP(capture: facts.request, headers: headers)
         let responseBody = facts.responseHeaders.map { bodies.renderHTTP(capture: facts.response, headers: $0) } ?? .none
-        if facts.response.bytes.count <= ProxyBodies.replayLimit, !facts.response.truncated, facts.response.totalBytes > 0,
+        if responseBody.safeToKeep, facts.response.bytes.count <= ProxyBodies.replayLimit, !facts.response.truncated, facts.response.totalBytes > 0,
            Self.value("content-encoding", in: facts.responseHeaders ?? []) == nil {
             raw["responseBase64"] = .string(Data(facts.response.bytes).base64EncodedString())
         }

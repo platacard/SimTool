@@ -100,8 +100,12 @@ public enum DiagnosticsOperations {
         if let axeVersion, axeVersion >= AxeVersion.supported {
             checks.append(physicalDevicesCheck(try? await PhysicalDevices.listDevices()))
         }
-        checks.append(networkLoggerCheck(await networkLoggerReport(context.project)))
-        if let mine = context.project.server, let url = URL(string: mine.api), let proxy = await ProxyOperations.status(server: url) {
+        var proxy: ProxyStatusReport?
+        if let mine = context.project.server, let url = URL(string: mine.api) {
+            proxy = await ProxyOperations.status(server: url)
+        }
+        checks.append(networkLoggerCheck(await networkLoggerReport(context.project), proxyMode: proxy?.intercepting == true))
+        if let proxy {
             checks += proxyChecks(proxy)
         }
         if let device = request.device {
@@ -180,13 +184,17 @@ public enum DiagnosticsOperations {
     /// The app links the logger as a package and SimTool comes from Homebrew or
     /// mise; nothing else keeps the two on one release. Only a running server
     /// has heard from the app, so this asks the one serving this project, and
-    /// compares what the app reported with this SimTool.
-    public static func networkLoggerCheck(_ source: LoggerSource, simtool: String = SimToolVersion.base) -> ToolCheck {
+    /// compares what the app reported with this SimTool. In proxy mode the
+    /// proxy logs the app's calls and the logger stays off: silence is due.
+    public static func networkLoggerCheck(_ source: LoggerSource, simtool: String = SimToolVersion.base, proxyMode: Bool = false) -> ToolCheck {
         let name = "network logger"
         guard case .server(let ack) = source else {
             return ToolCheck(name: name, available: true, detail: "No SimTool server for this project is running: the app's logger is compared once one serves the app.", status: "not checked")
         }
         guard let report = ack.logger else {
+            if proxyMode {
+                return ToolCheck(name: name, available: true, detail: "Off in proxy mode: SimTool's proxy logs the app's calls, and an app it launches gets SIMTOOL_NETWORK_LOGGER=0.", status: "off")
+            }
             return ToolCheck(name: name, available: true, detail: "No app has reported to this project's server yet.", status: "not heard")
         }
         if let warning = NetworkLoggerCompatibility.warning(reported: report.version, cli: simtool) {

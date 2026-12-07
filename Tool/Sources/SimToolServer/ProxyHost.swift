@@ -56,9 +56,15 @@ final class ProxyHost: @unchecked Sendable {
         var standing = false
 
         /// The latest launch that went quiet: past the grace, not one
-        /// connection through the proxy.
+        /// connection through the proxy. Only each app's latest launch speaks
+        /// for it: an earlier one — a launch that failed before the app ran,
+        /// a run since ended — is over once the app is launched again.
         static func quiet(_ launches: [Launch], now: Date = Date()) -> Launch? {
-            launches.filter { !$0.standing && now.timeIntervalSince($0.launchedAt) > 10 && $0.connections == 0 }.last
+            let latest = Dictionary(grouping: launches.filter { !$0.standing }, by: \.bundleId)
+                .compactMap { $0.value.max { $0.launchedAt < $1.launchedAt } }
+            return latest
+                .filter { now.timeIntervalSince($0.launchedAt) > 10 && $0.connections == 0 }
+                .max { $0.launchedAt < $1.launchedAt }
         }
     }
 
@@ -121,15 +127,25 @@ final class ProxyHost: @unchecked Sendable {
     }
 
     /// Whether a mock rule posted can answer here, and what it should know.
+    /// A rule written through the schemas, posted while the server is still
+    /// reading them — a test run's, right after the server it started — waits
+    /// for them (blocking the caller, at most `schemaWait` seconds) rather than
+    /// be refused for their absence.
     func validate(_ draft: MockRuleDraft) -> MockValidation.Outcome? {
         guard intercepts, let engine else { return nil }
+        if let schemaStore, MockValidation.needsSchemas(draft) {
+            schemaStore.waitWhileBuilding(upTo: Self.schemaWait)
+        }
         return MockValidation.check(
             draft,
-            schemas: engine.configuration.bodies.schemas,
-            schemaReason: schemaStore.map { $0.status.reason ?? ($0.status.state == "building" ? "the schemas are still building" : nil) } ?? "no network.protobuf in the project config",
+            schemas: schemaStore?.schemas ?? engine.configuration.bodies.schemas,
+            schemaReason: schemaStore.map { $0.status.reason ?? ($0.status.state == "building" ? "the schemas are still building after \(Int(Self.schemaWait)) s — post it again once `proxy` says they are ready" : nil) } ?? "no network.protobuf in the project config",
             intercept: engine.policy.patterns
         )
     }
+
+    /// How long a rule posted as the server starts waits for its schemas.
+    static let schemaWait: TimeInterval = 30
 
     // MARK: Launches
 
@@ -219,7 +235,7 @@ final class ProxyHost: @unchecked Sendable {
         let notThrough = Launch.quiet(launches)
         var warnings: [String] = []
         if intercepts, let quiet = notThrough {
-            warnings.append("\(quiet.bundleId) did not connect through SimTool's proxy since it was launched: call SimToolProxy.routeConnections() at its start (SimToolNetworkLogger 1.3 or later), or serve with --no-intercept")
+            warnings.append("\(quiet.bundleId) did not connect through SimTool's proxy since it was launched: call SimToolProxy.routeConnections() at its start (SimToolNetworkLogger 1.3 or later), or start the server without the proxy (server_start's noIntercept, serve --no-intercept)")
         }
         let hosts = engine?.policy.states() ?? []
         for host in hosts where host.mode == .degraded {

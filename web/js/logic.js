@@ -369,18 +369,32 @@ function mockYaml(event) {
   // SimTool's proxy saw the call on the wire: it answers HTTP as well, by
   // host, path and status, and without schemas with the message's own bytes.
   const proxy = raw.source === "proxy";
+  const request = event.request || {};
+  // The method's full name when the call says its service: `*/Name` also
+  // matches the method's other versions (`v2.Svc/Name`, `v3.Svc/Name`), and
+  // a rule that names several messages is refused.
   const target = event.protocol === "grpc"
-    ? "*/" + (event.request && event.request.grpcMethod ? event.request.grpcMethod : lastPathSegment(requestPath(event)))
-    : proxy && event.request && event.request.path ? event.request.path : chipPathForEvent(event);
+    ? (request.grpcService && request.grpcMethod ? "/" + request.grpcService + "/" + request.grpcMethod
+      : "*/" + (request.grpcMethod || lastPathSegment(requestPath(event))))
+    : proxy && request.path ? request.path : chipPathForEvent(event);
   const lines = ["mocks:", "  - method: " + JSON.stringify(target)];
   const status = networkStatus(event);
   const response = event.response || {};
   const body = response.bodyPreview;
+  // Failed without an answer — cut off, reset, timed out.
+  const cutOff = !!event.error && !(event.protocol === "grpc" ? response.grpcStatusCode : response.statusCode);
   if (proxy && event.protocol !== "grpc") {
-    if (event.request && event.request.host) lines.push("    host: " + JSON.stringify(event.request.host));
+    if (request.host) lines.push("    host: " + JSON.stringify(request.host));
+    // No status to tell it is HTTP: a rule says so itself.
     if (response.statusCode) lines.push("    status: " + response.statusCode);
+    else lines.push('    protocol: "http"');
   }
-  if (event.protocol === "grpc" && status.severity !== "ok" && status.severity !== "pending") {
+  if (cutOff && proxy) {
+    lines.push("    reset: true");
+  } else if (cutOff && event.protocol === "grpc") {
+    // An app's own mocks have no reset: the status a failing network gives.
+    lines.push("    error: unavailable");
+  } else if (event.protocol === "grpc" && status.severity !== "ok" && status.severity !== "pending") {
     // As a mock rule names it: NOT_FOUND → notFound.
     lines.push("    error: " + grpcCodeName(response.grpcStatusCode).toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()));
     if (proxy && response.grpcStatusMessage) lines.push("    message: " + JSON.stringify(response.grpcStatusMessage));
@@ -390,13 +404,46 @@ function mockYaml(event) {
     lines.push("    bodyBase64: " + JSON.stringify(raw.responseBase64));
   } else if (body) {
     let compact = body;
-    try { compact = JSON.stringify(JSON.parse(body)); } catch (_) { compact = JSON.stringify(body); }
+    let parsed, isJSON = false;
+    try { parsed = JSON.parse(body); isJSON = true; } catch (_) { compact = JSON.stringify(body); }
+    if (isJSON && event.protocol === "grpc") {
+      // A gRPC body is proto3 JSON: a field left out answers its default,
+      // which any field takes — "<redacted>" in a number or a message does not.
+      const hidden = [];
+      compact = JSON.stringify(withoutRedacted(parsed, "", hidden));
+      if (hidden.length) lines.push("    # left out, the log hides them: " + hidden.join(", ") + " — add the values the test needs");
+    } else if (isJSON) {
+      compact = JSON.stringify(parsed);
+    }
     if (compact.indexOf("<redacted>") !== -1) lines.push('    # "<redacted>" stands for a sensitive value the log hides: write the one the test needs');
     lines.push("    body: " + compact);
   } else {
     lines.push("    body: {}");
   }
   return lines.join("\n");
+}
+
+// A JSON value without the members and elements the log hid ("<redacted>"),
+// their paths said in `hidden`.
+function withoutRedacted(value, path, hidden) {
+  if (Array.isArray(value)) {
+    const kept = [];
+    value.forEach((item, index) => {
+      if (item === "<redacted>") { if (hidden.indexOf(path + "[]") === -1) hidden.push(path + "[]"); }
+      else kept.push(withoutRedacted(item, path + "[" + index + "]", hidden));
+    });
+    return kept;
+  }
+  if (value && typeof value === "object") {
+    const kept = {};
+    for (const [key, item] of Object.entries(value)) {
+      const at = path ? path + "." + key : key;
+      if (item === "<redacted>") hidden.push(at);
+      else kept[key] = withoutRedacted(item, at, hidden);
+    }
+    return kept;
+  }
+  return value;
 }
 
 function isJSONText(text) {

@@ -161,6 +161,43 @@ public enum MockValidation {
         public var warnings: [String]
     }
 
+    /// Whether the rule is written through a gRPC method's schema — a JSON
+    /// answer, a JSON message in its stream, a `matchBody` — and so cannot be
+    /// taken without the schemas.
+    public static func needsSchemas(_ draft: MockRuleDraft) -> Bool {
+        let rule = MockRule(id: "", match: draft.match, response: draft.response, delayMs: draft.delayMs)
+        guard MockEngine.protocolName(of: rule) == "grpc" else { return false }
+        return answersWithJSON(draft.response) || draft.match.bodyMatch != nil || (draft.response.stream ?? []).contains { $0.message != nil }
+    }
+
+    /// A rule that names no protocol and answers nothing only gRPC has —
+    /// `passthrough`, `reset`, `bodyBase64` alone — is a gRPC rule: said so
+    /// when its `method` is no gRPC method (none in the schemas matches, or
+    /// it is not `/package.Service/Method` nor `*/Method`), since it will
+    /// never fire for the HTTP path it most likely is.
+    static func readAsGRPCByDefault(_ draft: MockRuleDraft, schemas: ProxySchemas?) -> String? {
+        let response = draft.response
+        guard (draft.match.networkProtocol ?? "").isEmpty, response.kind != .error,
+              response.stream == nil, response.trailers == nil, response.headers == nil else { return nil }
+        let method = draft.match.method
+        let isGRPC: Bool
+        if let schemas {
+            isGRPC = !schemas.methods(matching: method).isEmpty
+        } else {
+            let parts = method.split(separator: "/", omittingEmptySubsequences: false)
+            isGRPC = (parts.count == 3 && parts[0].isEmpty && (parts[1].contains(".") || parts[1] == "*"))
+                || (parts.count == 2 && parts[0] == "*")
+        }
+        guard !isGRPC else { return nil }
+        let unmatched = schemas == nil ? "" : ", and no gRPC method in the schemas matches \(method)"
+        return "the rule is read as a gRPC one (no protocol, status or httpMethod given)\(unmatched): for an HTTP path add protocol: http, or it never fires"
+    }
+
+    private static func answersWithJSON(_ response: MockResponse) -> Bool {
+        response.kind == .success && response.passthrough != true && response.reset != true
+            && response.bodyBase64 == nil && !(response.bodyJSON ?? "").isEmpty && response.stream == nil
+    }
+
     public static func check(_ draft: MockRuleDraft, schemas: ProxySchemas?, schemaReason: String?, intercept: InterceptPatterns) -> Outcome {
         var warnings: [String] = []
         if let host = draft.match.host?.lowercased(), !host.isEmpty, !host.contains("*"), !intercept.matches(host) {
@@ -177,8 +214,7 @@ public enum MockValidation {
             }
             return Outcome(error: nil, warnings: warnings)
         }
-        let answersWithJSON = response.kind == .success && response.passthrough != true && response.reset != true
-            && response.bodyBase64 == nil && !(response.bodyJSON ?? "").isEmpty && response.stream == nil
+        let answersWithJSON = Self.answersWithJSON(response)
         for (index, step) in (response.stream ?? []).enumerated() {
             if let base64 = step.bodyBase64, Data(base64Encoded: base64) == nil {
                 return Outcome(error: "stream[\(index)].bodyBase64 is not base64", warnings: warnings)
@@ -188,7 +224,10 @@ public enum MockValidation {
             }
         }
         let streamJSON = (response.stream ?? []).enumerated().compactMap { index, step in step.message.map { (index, $0) } }
-        guard answersWithJSON || draft.match.bodyMatch != nil || !streamJSON.isEmpty else { return Outcome(error: nil, warnings: warnings) }
+        guard needsSchemas(draft) else {
+            if let warning = readAsGRPCByDefault(draft, schemas: schemas) { warnings.append(warning) }
+            return Outcome(error: nil, warnings: warnings)
+        }
         guard let schemas else {
             let why = schemaReason.map { " (\($0))" } ?? ""
             return Outcome(error: "no schema for \(draft.match.method)\(why): give the project's descriptor sets (network.protobuf), or answer with bodyBase64 or error", warnings: warnings)

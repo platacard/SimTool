@@ -505,14 +505,19 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
                     let pipeline = context.pipeline.syncOperations
                     let serverTLS = NIOSSLServerHandler(context: tls)
                     try pipeline.addHandler(serverTLS, position: .after(self))
-                    let connection = connection, server = server, timing = timing
+                    let connection = connection, server = server
+                    weak let handshaking = session
                     let watcher = TLSHandshakeWatcher { result in
-                        if case let .failure(error) = result, TLSFailure.isRejection(error) {
+                        switch result {
+                        case .success:
+                            handshaking?.clientHandshook(took: Date().timeIntervalSince(handshakeBegun) * 1000)
+                        case let .failure(error) where TLSFailure.isRejection(error):
                             let reason = "the app did not trust SimTool's interception authority for \(connection.host) (\(TLSFailure.describe(error))): trust the authority, or the app pins its certificates; the host goes through as it is from now on"
                             server.degrade(connection.host, reason: reason)
                             server.recorder.tlsFailure(connection, at: Date(), reason: reason)
+                        case .failure:
+                            break
                         }
-                        _ = handshakeBegun
                     }
                     try pipeline.addHandler(watcher, position: .after(serverTLS))
                     try session.configureClient(timing: timing)
@@ -708,10 +713,15 @@ enum TLSFailure: Error, CustomStringConvertible {
     var description: String { "the connection closed during the handshake" }
 
     static func describe(_ error: Error) -> String {
+        let text: String
         if let error = error as? NIOSSLError, case let .handshakeFailed(underlying) = error {
-            return "\(underlying)"
+            text = "\(underlying)"
+        } else {
+            text = "\(error)"
         }
-        return "\(error)"
+        // BoringSSL names its source line on the Mac that built SimTool
+        // (`… at /private/tmp/…/tls_record.cc:491`): nothing a reader can use.
+        return text.replacingOccurrences(of: #" at /[^\s\]),]+:\d+"#, with: "", options: .regularExpression)
     }
 
     /// Whether the app refused the proxy's certificate (an alert, or a close

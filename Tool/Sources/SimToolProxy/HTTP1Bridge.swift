@@ -48,9 +48,22 @@ final class H1Session: @unchecked Sendable {
         let upstream = upstream, client = client
         client.closeFuture.whenComplete { _ in upstream.close(promise: nil) }
         upstream.closeFuture.whenComplete { [weak self] _ in
+            // A whole answer a rule holds back (`passthrough` with a delay)
+            // still goes to the app: the backend closing after it is how
+            // HTTP/1.1 ends a `Connection: close` answer.
+            if let current = self?.current, current.holdsWholeAnswer {
+                current.closesAppWhenAnswered = true
+                return
+            }
             self?.current?.failed("the backend closed the connection")
             client.close(promise: nil)
         }
+    }
+
+    /// The app's TLS handshake with the proxy took this long: the first
+    /// call on the connection says so (`clientTLSMs`), as on HTTP/2.
+    func clientHandshook(took milliseconds: Double) {
+        if timing != nil { timing?.clientTLSMs = milliseconds }
     }
 
     // MARK: The app's requests
@@ -300,10 +313,20 @@ final class H1Exchange {
 
     private var heldResponse: [HTTPClientResponsePart] = []
     private var holdScheduled = false
+    /// The held answer went on: the rule stays the exchange's, for the log.
+    private var holdReleased = false
+    /// The backend closed while the answer was held: the app's connection
+    /// closes once it has the answer.
+    var closesAppWhenAnswered = false
+
+    /// Holding the backend's answer whole, to its end.
+    var holdsWholeAnswer: Bool {
+        !holdReleased && heldResponse.contains { if case .end = $0 { return true } else { return false } }
+    }
 
     func responsePart(_ part: HTTPClientResponsePart) {
         // A `passthrough` rule with a delay: the answer waits.
-        if let rule = mock, rule.response.passthrough == true, rule.delayMs > 0 {
+        if let rule = mock, rule.response.passthrough == true, rule.delayMs > 0, !holdReleased {
             let due = startedAt.addingTimeInterval(Double(rule.delayMs) / 1000)
             if Date() < due {
                 heldResponse.append(part)
@@ -311,7 +334,7 @@ final class H1Exchange {
                 if !holdScheduled {
                     holdScheduled = true
                     session.client.eventLoop.scheduleTask(in: .milliseconds(Int64(due.timeIntervalSinceNow * 1000))) { [self] in
-                        mock = nil
+                        holdReleased = true
                         let parts = heldResponse
                         heldResponse.removeAll()
                         for part in parts { responsePart(part) }
@@ -337,7 +360,11 @@ final class H1Exchange {
             if websocket != nil { return }
             if upstreamEnd == nil { upstreamEnd = Date() }
             finish(error: nil)
-            _ = session.writeToApp(.end(trailers))
+            let written = session.writeToApp(.end(trailers))
+            if closesAppWhenAnswered {
+                written.whenComplete { [session] _ in session.client.close(promise: nil) }
+                return
+            }
             session.exchangeEnded()
         }
     }
@@ -370,6 +397,15 @@ final class H1Exchange {
             error: error,
             mockRuleId: mock?.id
         ))
+        if isUpgrade, websocket == nil {
+            // The upgrade did not switch — refused, answered by a rule, cut
+            // off: the session it opened ends with why, not left connecting.
+            let answeredBy = mock.flatMap { $0.response.passthrough == true ? nil : "mock \($0.id)" } ?? "the backend"
+            let reason = error ?? responseHead.map { "\(answeredBy) answered \($0.status.code) instead of switching to WebSocket" } ?? "no answer to the upgrade"
+            session.server.recorder.websocket(session.connection, url: url, path: path, headers: [],
+                                              stream: NetworkLoggerStream(sessionId: id, sequence: websocketSequence, kind: .error, code: responseHead.map { Int($0.status.code) }, reason: reason),
+                                              since: startedAt, error: reason)
+        }
         if mock != nil, mock?.response.passthrough != true {
             session.client.eventLoop.execute { [session] in session.exchangeEnded() }
         }

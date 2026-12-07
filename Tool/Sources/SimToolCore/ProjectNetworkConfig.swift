@@ -203,13 +203,18 @@ struct RawProjectNetworkConfig: Decodable {
 }
 
 /// `POST /api/v1/proxy/launch`: the variables a launch of the app gets in
-/// proxy mode — empty when the server is not in it.
+/// proxy mode — empty when the server is not in it, or when the launch may
+/// not go through its proxy, `reason` saying why.
 public struct ProxyLaunchEnvironmentPayload: Codable, Equatable, Sendable {
     public var intercepting: Bool
     public var environment: [String: String]
+    /// Why a launch in proxy mode goes without the proxy: another device, or
+    /// a simulator that could not be given the interception authority.
+    public var reason: String?
 
-    public init(intercepting: Bool, environment: [String: String]) {
+    public init(intercepting: Bool, environment: [String: String], reason: String? = nil) {
         self.intercepting = intercepting
         self.environment = environment
+        self.reason = reason
     }
 }

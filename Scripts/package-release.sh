@@ -106,7 +106,10 @@ COPYFILE_DISABLE=1 tar -czf "$ARCHIVE_PATH" -C "$STAGE_DIR" .
 tar -xzf "$ARCHIVE_PATH" -C "$UNPACK_DIR"
 "$UNPACK_DIR/bin/simtool" --help >/dev/null
 # The unpacked simtool runs the AXe beside it.
-DOCTOR="$(env -u SIMTOOL_AXE "$SCRIPT_DIR/mcp-call.sh" "$UNPACK_DIR/bin/simtool" doctor '{}')"
+if ! DOCTOR="$(env -u SIMTOOL_AXE "$SCRIPT_DIR/mcp-call.sh" "$UNPACK_DIR/bin/simtool" doctor '{}')"; then
+  echo "The packaged simtool's doctor did not answer" >&2
+  exit 1
+fi
 grep -q "SimTool's own" <<<"$DOCTOR" || {
   echo "The packaged simtool does not find its own AXe in libexec/axe" >&2
   exit 1

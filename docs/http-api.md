@@ -661,11 +661,14 @@ topic of `GET /api/v1/events` carries the same as `proxy` when it changes.
 proxy gave up on back on decryption; without `host`, every one. It answers the
 hosts reset.
 
-`POST /api/v1/proxy/launch` with `{"bundleId": "…"}` answers the variables a
-launch of that app made outside the server (a test run, a script) adds in
-proxy mode — `{"intercepting": true, "environment": {"SIMTOOL_PROXY_URL": …,
-"SIMTOOL_NETWORK_LOGGER": "0"}}` — after giving the simulator the
-interception authority; `intercepting: false` and no variables otherwise.
+`POST /api/v1/proxy/launch` with `{"bundleId": "…", "udid": "…"}` answers the
+variables a launch of that app made outside the server (a test run, a script)
+adds in proxy mode — `{"intercepting": true, "environment": {"SIMTOOL_PROXY_URL": …,
+"SIMTOOL_NETWORK_LOGGER": "0"}}` — after giving the server's simulator the
+interception authority; `intercepting: false` and no variables otherwise, with
+a `reason` when proxy mode is on but this launch cannot go through it (a
+`udid` of another device, a simulator that could not take the authority).
+Without `udid` the launch is taken to be on the server's simulator.
 Telling the server of the launch afterwards (`POST /api/v1/app/launched`, with
 those variables and the pid) lets it attribute the app's calls to its launch.
 

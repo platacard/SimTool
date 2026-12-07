@@ -136,7 +136,7 @@ func prepareProxySettings(config: ProjectConfig?, intercept: Bool) async -> Prox
 /// The line `serve` prints for the proxy in proxy mode.
 func proxySummary(_ proxy: ProxySettings?) -> [String] {
     guard let proxy, proxy.intercepts else { return [] }
-    return ["Proxy: decrypting \(proxy.network.intercept.joined(separator: ", ")) for the apps SimTool launches — the `proxy` tool shows what it sees"]
+    return ["Proxy: decrypting \(proxy.network.intercept.joined(separator: ", ")) for the apps SimTool launches — the `proxy` tool (`simtool mcp --all-tools`) shows what it sees"]
 }
 
 /// What opening the server to the network takes: a certificate for this

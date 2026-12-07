@@ -67,6 +67,9 @@ public final class SchemaStore: @unchecked Sendable {
     /// ready-made sets for a change.
     public func start() {
         guard isConfigured else { return }
+        // `building` from the first moment, not once the task runs: a rule
+        // posted meanwhile waits for the set instead of being refused.
+        if schemas == nil { set(nil, Status(state: "building", key: nil, reason: nil, messages: 0, methods: 0, warnings: [])) }
         Task { await self.load(forcingBuild: false) }
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + 5, repeating: 5)
@@ -79,6 +82,16 @@ public final class SchemaStore: @unchecked Sendable {
         lock.withLock {
             watcher?.cancel()
             watcher = nil
+        }
+    }
+
+    /// Blocks the caller while the first set is being read or built — as the
+    /// server starts — for at most `timeout` seconds. A refresh with a set in
+    /// use does not count: that set answers meanwhile.
+    public func waitWhileBuilding(upTo timeout: TimeInterval) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while status.state == "building", Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
         }
     }
 

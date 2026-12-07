@@ -152,14 +152,25 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "grpcurlCommand(grpc)"),
                        "grpcurl \\\n  -H 'x-client: 3.4' \\\n  -d '{}' \\\n  grpc.example.com:443 \\\n  shop.v1.Promo/GetPromotions")
         // A mock entry a YAML test can paste: the answer it got, or the error.
-        XCTAssertEqual(value(context, "mockYaml(grpc)"), "mocks:\n  - method: \"*/GetPromotions\"\n    error: unavailable")
+        // The method's full name when the call says its service: `*/Name` matches its other versions too.
+        XCTAssertEqual(value(context, "mockYaml(grpc)"), "mocks:\n  - method: \"/shop.v1.Promo/GetPromotions\"\n    error: unavailable")
         // SimTool's proxy: without schemas the message's own bytes, an error's message, HTTP by host and status.
         XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcMethod: 'GetAvatar' }, response: { grpcStatusCode: '0', bodyPreview: '{\\n  \"1\": \"hello\"\\n}' }, rawMetadata: { source: 'proxy', schema: 'none', responseBase64: 'CgVoZWxsbw==' } })"),
                        "mocks:\n  - method: \"*/GetAvatar\"\n    bodyBase64: \"CgVoZWxsbw==\"")
         XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcMethod: 'Get' }, response: { grpcStatusCode: '5', grpcStatusMessage: 'no user' }, rawMetadata: { source: 'proxy' } })"),
                        "mocks:\n  - method: \"*/Get\"\n    error: notFound\n    message: \"no user\"")
         XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcMethod: 'Get' }, response: { grpcStatusCode: '0', bodyPreview: '{\"name\": \"<redacted>\"}' }, rawMetadata: { source: 'proxy', schema: 'pkg.Profile' } })"),
-                       "mocks:\n  - method: \"*/Get\"\n    # \"<redacted>\" stands for a sensitive value the log hides: write the one the test needs\n    body: {\"name\":\"<redacted>\"}")
+                       "mocks:\n  - method: \"*/Get\"\n    # left out, the log hides them: name — add the values the test needs\n    body: {}")
+        // A hidden message, or elements of a repeated field, are left out too — "<redacted>" in their place is refused.
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcService: 'pkg.v3.Users', grpcMethod: 'Get' }, response: { grpcStatusCode: '0', bodyPreview: '{\"name\": \"A\", \"birth\": \"<redacted>\", \"cards\": [\"<redacted>\", \"<redacted>\"], \"inner\": {\"pin\": \"<redacted>\", \"ok\": true}}' }, rawMetadata: { source: 'proxy', schema: 'pkg.Profile' } })"),
+                       "mocks:\n  - method: \"/pkg.v3.Users/Get\"\n    # left out, the log hides them: birth, cards[], inner.pin — add the values the test needs\n    body: {\"name\":\"A\",\"cards\":[],\"inner\":{\"ok\":true}}")
+        // A call cut off without an answer: a reset through the proxy, `unavailable` for an app's own mocks.
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcService: 'pkg.v1.Svc', grpcMethod: 'Get' }, error: { domain: 'proxy', message: 'cut off by mock m-1' }, rawMetadata: { source: 'proxy' } })"),
+                       "mocks:\n  - method: \"/pkg.v1.Svc/Get\"\n    reset: true")
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcService: 'pkg.v1.Svc', grpcMethod: 'Get' }, error: { domain: 'NSURLErrorDomain', message: 'timed out' } })"),
+                       "mocks:\n  - method: \"/pkg.v1.Svc/Get\"\n    error: unavailable")
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'http', request: { method: 'GET', host: 'api.example.com', path: '/v1/feed' }, error: { domain: 'proxy', message: 'the backend closed the connection' }, rawMetadata: { source: 'proxy' } })"),
+                       "mocks:\n  - method: \"/v1/feed\"\n    host: \"api.example.com\"\n    protocol: \"http\"\n    reset: true")
         XCTAssertEqual(value(context, "mockYaml({ protocol: 'http', request: { method: 'GET', host: 'api.example.com', path: '/v1/profile', url: 'https://api.example.com/v1/profile' }, response: { statusCode: 503, bodyPreview: '{\"error\": \"maintenance\"}' }, rawMetadata: { source: 'proxy' } })"),
                        "mocks:\n  - method: \"/v1/profile\"\n    host: \"api.example.com\"\n    status: 503\n    body: {\"error\":\"maintenance\"}")
         XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcMethod: 'List' }, response: { grpcStatusCode: '0', bodyPreview: '{ \"items\": [] }' } })"),

@@ -79,6 +79,7 @@ public enum ServerAutostart {
         config: String?,
         app: String? = nil,
         asleep: Bool = false,
+        noIntercept: Bool = false,
         executable: URL = SelfExecutable.url
     ) async throws -> (session: SessionInfo, note: String) {
         var attempt = parameters
@@ -91,6 +92,7 @@ public enum ServerAutostart {
                     app: app,
                     verbose: false,
                     reclaimPort: false,
+                    noIntercept: noIntercept,
                     config: config,
                     asleep: asleep,
                     executable: executable

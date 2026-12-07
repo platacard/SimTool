@@ -81,6 +81,11 @@ final class DiagnosticsOperationsTests: XCTestCase {
         let silent = DiagnosticsOperations.networkLoggerCheck(.server(ack(nil, reported: false)), simtool: "1.0.0")
         XCTAssertTrue(silent.available)
         XCTAssertEqual(silent.status, "not heard")
+        // In proxy mode the logger is off on purpose: no "not heard" to puzzle over.
+        let proxied = DiagnosticsOperations.networkLoggerCheck(.server(ack(nil, reported: false)), simtool: "1.0.0", proxyMode: true)
+        XCTAssertTrue(proxied.available)
+        XCTAssertEqual(proxied.status, "off")
+        XCTAssertEqual(DiagnosticsOperations.networkLoggerCheck(.server(ack("1.0.0")), simtool: "1.0.0", proxyMode: true).status, "matches", "a logger that reports anyway is still compared")
     }
 
     func testTheDoctorReportKeepsItsShape() throws {

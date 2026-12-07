@@ -19,9 +19,9 @@ public struct MockSetRequest: Sendable, Equatable {
 
     /// `matchBody` and `body` are JSON text; `body` is sent as given. The
     /// rest after `times` is SimTool's proxy's alone: the host, protocol and
-    /// HTTP method to match; an HTTP status, headers (gRPC: metadata), a body
-    /// as base64 bytes, the backend's own answer (`passthrough`), or the
-    /// request cut off (`reset`).
+    /// HTTP method to match; an HTTP status, headers (gRPC: metadata), gRPC
+    /// trailers, a body as base64 bytes, the backend's own answer
+    /// (`passthrough`), or the request cut off (`reset`).
     public init(
         method: String,
         matchHeader: [String: String] = [:],
@@ -37,6 +37,7 @@ public struct MockSetRequest: Sendable, Equatable {
         httpMethod: String? = nil,
         status: Int? = nil,
         headers: [String: String] = [:],
+        trailers: [String: String] = [:],
         bodyBase64: String? = nil,
         passthrough: Bool = false,
         reset: Bool = false
@@ -69,6 +70,7 @@ public struct MockSetRequest: Sendable, Equatable {
         }
         response.httpStatus = status
         response.headers = headers.isEmpty ? nil : headers
+        response.trailers = trailers.isEmpty ? nil : trailers
         if let networkProtocol, !["grpc", "http"].contains(networkProtocol.lowercased()) {
             throw SimToolError("`protocol` is grpc or http.")
         }

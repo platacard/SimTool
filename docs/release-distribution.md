@@ -103,8 +103,8 @@ The binary in the archive is stripped of its local symbols (`strip -x`, about
 half its size) and signed again; its dSYM is made before the strip. The script
 fails unless the two carry the same UUID, the dSYM turns a local function's
 address back into its name, and the packaged binary answers `--help` and
-`doctor --json` and starts and stops `serve` (asleep, on a simulator that is
-off).
+the `doctor` tool (through `Scripts/mcp-call.sh`) and starts and stops `serve`
+(asleep, on a simulator that is off).
 
 A crash report of a release (`~/Library/Logs/DiagnosticReports/simtool-*.ips`)
 names no SimTool function until it is symbolicated with that release's dSYM:

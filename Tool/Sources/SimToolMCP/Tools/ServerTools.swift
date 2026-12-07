@@ -16,11 +16,13 @@ enum ServerTools {
         parameters: [
             .string("app", "Bundle id to capture stdout of by default — the server relaunches that app to attach its console."),
             .flag("asleep", "Start with the simulator off: it boots when first used."),
+            .flag("noIntercept", "Without SimTool's proxy: the hosts `network.intercept` names are not decrypted, apps reach their backends as they would without SimTool, and the app's own network logger reports and mocks their calls. For a server this call starts."),
         ],
         run: { arguments, context in
             let result = try await ServerOperations.start(
                 app: arguments.string("app"),
                 asleep: arguments.bool("asleep") ?? false,
+                noIntercept: arguments.bool("noIntercept") ?? false,
                 context: context.operation
             )
             return .payload(result, notes: result.notes)

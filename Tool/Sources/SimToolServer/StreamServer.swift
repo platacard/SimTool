@@ -1020,8 +1020,11 @@ public final class StreamServer: @unchecked Sendable {
 
     /// The simulator trusts SimTool's interception authority: added to its
     /// keychain once per simulator and authority.
-    func trustInterceptionAuthority() async {
-        guard !config.device.isPhysical, proxyHost?.intercepts == true, power.isOn, let authority = config.proxy?.authority,
+    /// `whileOff`: try even while the server takes its simulator for off — a
+    /// launch made outside the server may have booted it before the server
+    /// saw it; simctl says whether it is on.
+    func trustInterceptionAuthority(whileOff: Bool = false) async {
+        guard !config.device.isPhysical, proxyHost?.intercepts == true, power.isOn || whileOff, let authority = config.proxy?.authority,
               !authority.isTrusted(bySimulator: config.device.udid) else { return }
         do {
             try await authority.trust(inSimulator: config.device.udid)
@@ -1029,6 +1032,34 @@ public final class StreamServer: @unchecked Sendable {
         } catch {
             DebugLog.error("proxy", "\(config.device.name) could not be given SimTool's interception authority: \(error.localizedDescription)")
         }
+    }
+
+    /// What a launch of `bundleId` made outside the server, on `udid`, gets in
+    /// proxy mode. Only the server's own simulator is given the interception
+    /// authority: an app on another device, or on a simulator that could not
+    /// be given it, would refuse the proxy's certificate, and the proxy would
+    /// stop decrypting that host for every launch. Such a launch goes without
+    /// the proxy, its own network logger on, and the answer says why.
+    func proxyLaunch(of bundleId: String, on udid: String?) async -> ProxyLaunchEnvironmentPayload {
+        guard !config.device.isPhysical, proxyHost?.intercepts == true else {
+            return ProxyLaunchEnvironmentPayload(intercepting: false, environment: [:])
+        }
+        guard Self.isOwnDevice(udid, serverDevice: config.device.udid) else {
+            return ProxyLaunchEnvironmentPayload(intercepting: false, environment: [:], reason: "only \(config.device.name), this server's simulator, trusts SimTool's interception authority")
+        }
+        await trustInterceptionAuthority(whileOff: true)
+        guard config.proxy?.authority?.isTrusted(bySimulator: config.device.udid) == true else {
+            return ProxyLaunchEnvironmentPayload(intercepting: false, environment: [:], reason: "\(config.device.name) could not be given SimTool's interception authority (is it on?)")
+        }
+        let environment = proxyHost?.simulatorEnvironment(bundleId: bundleId) ?? [:]
+        return ProxyLaunchEnvironmentPayload(intercepting: !environment.isEmpty, environment: environment)
+    }
+
+    /// Whether a launch on `udid` is on the server's simulator; a launch that
+    /// does not say (an older client) is taken to be.
+    static func isOwnDevice(_ udid: String?, serverDevice: String) -> Bool {
+        guard let udid, !udid.isEmpty else { return true }
+        return udid.caseInsensitiveCompare(serverDevice) == .orderedSame
     }
 
     /// The interception authority a physical device installs, in proxy mode.
@@ -1704,12 +1735,12 @@ public final class StreamServer: @unchecked Sendable {
         // What a launch made outside the server (a test run, `app_launch`)
         // gets in proxy mode; the simulator trusts the proxy first.
         server.POST["/api/v1/proxy/launch"] = { request in
-            let app = ((try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any])?["bundleId"] as? String) ?? ""
+            let body = (try? JSONSerialization.jsonObject(with: Data(request.body)) as? [String: Any]) ?? [:]
+            let app = body["bundleId"] as? String ?? ""
+            let udid = body["udid"] as? String
+            guard !app.isEmpty else { return self.errorResponse(SimToolError("Name the app: bundleId"), statusCode: 400, reason: "Bad Request") }
             return self.asyncJSONResponse {
-                guard !app.isEmpty else { throw SimToolError("Name the app: bundleId") }
-                await self.trustInterceptionAuthority()
-                let environment = self.config.device.isPhysical ? [:] : (self.proxyHost?.simulatorEnvironment(bundleId: app) ?? [:])
-                return ProxyLaunchEnvironmentPayload(intercepting: !environment.isEmpty, environment: environment)
+                await self.proxyLaunch(of: app, on: udid)
             }
         }
 
@@ -3123,12 +3154,18 @@ public final class StreamServer: @unchecked Sendable {
 
     private func networkLoggerFilter(from request: HttpRequest) throws -> NetworkLoggerEventFilter {
         // Any protocol name: a logger may report one this server has never heard of.
-        let networkProtocol = request.queryValue("protocol").flatMap { $0.isEmpty ? nil : NetworkLoggerProtocol($0) }
+        let networkProtocol = request.decodedQueryValue("protocol").flatMap { $0.isEmpty ? nil : NetworkLoggerProtocol($0) }
+        let since = request.decodedQueryValue("since").flatMap { $0.isEmpty ? nil : $0 }
+        // A time, or the start of one (`2026-12-07`, read as text): anything
+        // else would keep or drop every event without a word.
+        if let since, NetworkLoggerTimestamp.date(from: since) == nil, since.range(of: #"^\d{4}-\d{2}-\d{2}"#, options: .regularExpression) == nil {
+            throw SimToolError("`since` is an ISO 8601 time, like 2026-12-07T20:14:18.930Z — not \(since)")
+        }
         return NetworkLoggerEventFilter(
-            app: request.queryValue("app"),
+            app: request.decodedQueryValue("app"),
             networkProtocol: networkProtocol,
-            session: request.queryValue("session").flatMap { $0.isEmpty ? nil : $0 },
-            since: request.queryValue("since"),
+            session: request.decodedQueryValue("session").flatMap { $0.isEmpty ? nil : $0 },
+            since: since,
             limit: request.queryInt("limit") ?? 200
         )
     }
@@ -3832,6 +3869,13 @@ private final class ResultBox<T>: @unchecked Sendable {
 private extension HttpRequest {
     func queryValue(_ name: String) -> String? {
         queryParams.last { $0.0 == name }?.1
+    }
+
+    /// A query value as the client meant it: Swifter escapes the request
+    /// line's `%` before it reads the query, so an encoded value (`%3A`)
+    /// arrives encoded still.
+    func decodedQueryValue(_ name: String) -> String? {
+        queryValue(name).map { $0.removingPercentEncoding ?? $0 }
     }
 
     func queryInt(_ name: String) -> Int? {
