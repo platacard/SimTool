@@ -140,7 +140,7 @@ server, so pin the package to the release SimTool is — with a mise pin,
 the same number in both places:
 
 ```swift
-.package(url: "https://github.com/platacard/SimTool.git", exact: "1.3.0"),
+.package(url: "https://github.com/platacard/SimTool.git", exact: "1.4.0"),
 ```
 
 The network logger reports its release to the server with every event batch
