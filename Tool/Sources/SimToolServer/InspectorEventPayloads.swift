@@ -47,6 +47,8 @@ struct NetworkTopicPayload: Encodable {
     var mocks: [MockRule]?
     /// The app's logger reported another release than before.
     var logger: NetworkLoggerReportPayload?
+    /// SimTool's proxy: what it decrypts, hosts it gave up on, warnings.
+    var proxy: ProxyStatusPayload?
 }
 
 /// `logs`: captured lines in sequence order, the launch whose lines were

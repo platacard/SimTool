@@ -231,7 +231,9 @@ extension AgentSkill {
         A scenario that needs a particular backend answer should carry it. Rules
         declared in `mocks:` are installed before launch, the run waits until the app
         confirms it holds them (so the first call of the run cannot still reach the real
-        backend), and the scenario then reproduces on someone else's machine. Rules set
+        backend) — in proxy mode SimTool's proxy answers and a rule holds from the
+        moment it is posted — and the scenario then reproduces on someone else's
+        machine. Rules set
         with `mock_set` live outside the test and reproduce nowhere: use `mock_set`
         while exploring — to find which answer produces the state you want — then move
         what worked into the file.
@@ -241,13 +243,23 @@ extension AgentSkill {
           wrong method path — or a `body:` the app cannot decode, which leaves the call
           to the real backend — is indistinguishable from a working mock.
         - **Find the method path** by triggering the call once and reading it in
-          `network_events`. What the app's logger sees there is what can be mocked.
+          `network_events`. What it shows — from SimTool's proxy or the app's logger —
+          is what can be mocked; a call the app answers itself (its own debug mocks, a
+          cache) never reaches either, and only its OSLog shows it.
         - **Rules from earlier are cleared** before the test installs its own, so a
           leftover rule cannot answer a call this test never accounted for. They are
           *not* cleared at the end: against a server you started, the test's rules stay
           until the next test with `mocks:` or `mock_clear`.
         - The app must be linked against the SimTool network logger; the run arms it.
           An app that never picks up its rules makes the run `infra`.
+        - **Proxy mode** — the project's `.simtool/config.yml` names its hosts in
+          `network.intercept` (`doctor` says so): the server's proxy answers the rules,
+          not the app. The app routes its connections through it
+          (`SimToolProxy.routeConnections()` at its start); one that never connected
+          through it makes the run `infra`. A gRPC `body:` that does not fit its
+          method's response type fails the run before launch, naming the field. Rules
+          also take `host`, `status`, `headers` (HTTP), `bodyBase64`, `passthrough`
+          with `delay`, `reset`, `trailers`, and `stream:` steps for a gRPC stream.
 
         ## Verdicts
 
@@ -281,7 +293,7 @@ extension AgentSkill {
         | `video.mp4` | screen recording; the report's timeline is in video time |
         | `session.json` | the run itself — timeline, criteria, verdict, and provenance (test copy, bundle id and version, device, runtime, simtool version, commit) |
         | `logs.jsonl` | every log line the app emitted during the run |
-        | `network.jsonl` | every call and stream event the app's network logger reported, with `mocked` and the rule id that answered a call |
+        | `network.jsonl` | every call and stream event of the app, from SimTool's proxy or the app's network logger, with `mocked` and the rule id that answered a call |
         | `state.jsonl` | `@SimToolDebugState` snapshots, when the app links the state logger |
         | `mocks.json` | each declared rule and how many calls it answered, including `hits: 0` |
         | `failure-step-<n>.png`, `failure-step-<n>-ax.txt` | the screen and the visible elements at the step that failed |

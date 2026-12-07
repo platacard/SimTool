@@ -9,7 +9,7 @@ SIMTOOL_TAP_OWNER="${SIMTOOL_TAP_OWNER:-$SIMTOOL_GITHUB_OWNER}"
 SIMTOOL_TAP_REPO="${SIMTOOL_TAP_REPO:-homebrew-simtool}"
 SIMTOOL_FORMULA_NAME="${SIMTOOL_FORMULA_NAME:-simtool}"
 SIMTOOL_MIN_MACOS="${SIMTOOL_MIN_MACOS:-14.0}"
-SIMTOOL_TESTED_XCODE="${SIMTOOL_TESTED_XCODE:-Xcode 26.5}"
+SIMTOOL_TESTED_XCODE="${SIMTOOL_TESTED_XCODE:-Xcode 27.2}"
 SIMTOOL_ARTIFACT_BASENAME="${SIMTOOL_ARTIFACT_BASENAME:-simtool}"
 SIMTOOL_RELEASE_ROOT="${SIMTOOL_RELEASE_ROOT:-.build/release-distribution}"
 
@@ -44,6 +44,21 @@ simtool_archive_path() {
   local version="$1"
   local arch="$2"
   echo "$(simtool_release_dir "$version")/$(simtool_archive_name "$version" "$arch")"
+}
+
+# The debug symbols of the release binary (a zipped dSYM), published beside
+# the archive: the binary in the archive is stripped, and crash reports are
+# symbolicated with this.
+simtool_dsym_name() {
+  local version="$1"
+  local arch="$2"
+  echo "${SIMTOOL_ARTIFACT_BASENAME}-${version}-macos-${arch}.dSYM.zip"
+}
+
+simtool_dsym_path() {
+  local version="$1"
+  local arch="$2"
+  echo "$(simtool_release_dir "$version")/$(simtool_dsym_name "$version" "$arch")"
 }
 
 simtool_checksum_path() {

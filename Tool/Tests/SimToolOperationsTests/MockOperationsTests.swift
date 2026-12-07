@@ -29,8 +29,28 @@ final class MockOperationsTests: XCTestCase {
     }
 
     func testOneOfBodyAndErrorIsRequired() {
-        XCTAssertEqual(message { try MockSetRequest(method: "/m") }, "Provide exactly one of `body` or `error`.")
-        XCTAssertEqual(message { try MockSetRequest(method: "/m", body: "{}", error: "unavailable") }, "Provide exactly one of `body` or `error`.")
+        let oneOf = "Provide exactly one of `body`, `error`, `bodyBase64`, `passthrough` or `reset`."
+        XCTAssertEqual(message { try MockSetRequest(method: "/m") }, oneOf)
+        XCTAssertEqual(message { try MockSetRequest(method: "/m", body: "{}", error: "unavailable") }, oneOf)
+        XCTAssertEqual(message { try MockSetRequest(method: "/m", passthrough: true, reset: true) }, oneOf)
+    }
+
+    // SimTool's proxy: hosts, HTTP answers, bytes, a held-back or cut-off answer.
+    func testTheProxysAnswersBuildDrafts() throws {
+        let http = try MockSetRequest(method: "/v1/profile", body: "{}", matchHost: "api.example.com", status: 503, headers: ["Retry-After": "5"]).draft
+        XCTAssertEqual(http.match.host, "api.example.com")
+        XCTAssertEqual(http.response.httpStatus, 503)
+        XCTAssertEqual(http.response.headers, ["Retry-After": "5"])
+        let bytes = try MockSetRequest(method: "*/GetAvatar", networkProtocol: "GRPC", bodyBase64: "CgVoZWxsbw==").draft
+        XCTAssertEqual(bytes.response.bodyBase64, "CgVoZWxsbw==")
+        XCTAssertEqual(bytes.match.networkProtocol, "grpc")
+        XCTAssertEqual(try MockSetRequest(method: "*/GetFeed", delay: 3000, passthrough: true).draft.response.passthrough, true)
+        XCTAssertEqual(try MockSetRequest(method: "*/GetBalance", times: 1, reset: true).draft.response.reset, true)
+        let status = try MockSetRequest(method: "/v1/x", httpMethod: "post", status: 204).draft
+        XCTAssertEqual(status.match.httpMethod, "POST")
+        XCTAssertEqual(status.response.httpStatus, 204, "a status alone is an answer")
+        XCTAssertEqual(message { try MockSetRequest(method: "*/X", bodyBase64: "not base64!") }, "`bodyBase64` is not base64.")
+        XCTAssertEqual(message { try MockSetRequest(method: "*/X", body: "{}", networkProtocol: "ws") }, "`protocol` is grpc or http.")
     }
 
     func testAnUnknownStatusIsRefused() {

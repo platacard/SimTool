@@ -93,6 +93,13 @@ enum TestTools {
         The app's loggers are armed to report to the server the run uses, so
         mock verification and network evidence work without a launch of its own.
 
+        In proxy mode (the project's `network.intercept` names its hosts) the
+        server's proxy answers `mocks:` and records the network evidence: a
+        rule holds from the moment it is posted, a gRPC `body` that does not
+        fit its method is refused before launch, naming the field, and rules
+        also take `host`, `status`, `headers`, `bodyBase64`, `passthrough`,
+        `reset`, `trailers` and `stream:` steps.
+
         `${VAR}` in a launch profile, in this test's own arguments or in a
         setup command is resolved from `variables:` first, then from the
         environment; `var` (NAME=value) overrides both. A reference nothing
@@ -114,7 +121,8 @@ enum TestTools {
                        claim was not tested; fix the test
           infra        the run cannot be trusted: a strict mock
                        never fired, the app never picked up its
-                       mock rules, `reset:` failed
+                       mock rules (in proxy mode: never connected
+                       through the proxy), `reset:` failed
 
         A `kind: bug` run stops at the first unmet criterion; a
         `kind: feature` run reports all of them. Tests with no `kind:` keep

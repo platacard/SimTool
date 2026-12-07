@@ -3,8 +3,10 @@ import SimToolClient
 import SimToolCore
 import SimToolNetworkLogger
 
-/// A mock rule a call describes, checked: the body or the error, a known
-/// gRPC status, counts that are not negative.
+/// A mock rule a call describes, checked: one answer — the body, the error,
+/// or one only SimTool's proxy gives (bytes, the backend's own answer held
+/// back, a cut-off request) — a known gRPC status, counts that are not
+/// negative.
 public struct MockSetRequest: Sendable, Equatable {
     public static let knownGRPCStatuses: Set<String> = [
         "ok", "cancelled", "unknown", "invalidArgument", "deadlineExceeded",
@@ -15,7 +17,11 @@ public struct MockSetRequest: Sendable, Equatable {
 
     public var draft: MockRuleDraft
 
-    /// `matchBody` and `body` are JSON text; `body` is sent as given.
+    /// `matchBody` and `body` are JSON text; `body` is sent as given. The
+    /// rest after `times` is SimTool's proxy's alone: the host, protocol and
+    /// HTTP method to match; an HTTP status, headers (gRPC: metadata), gRPC
+    /// trailers, a body as base64 bytes, the backend's own answer
+    /// (`passthrough`), or the request cut off (`reset`).
     public init(
         method: String,
         matchHeader: [String: String] = [:],
@@ -25,7 +31,16 @@ public struct MockSetRequest: Sendable, Equatable {
         message: String? = nil,
         delay: Int = 0,
         skip: Int = 0,
-        times: Int? = nil
+        times: Int? = nil,
+        matchHost: String? = nil,
+        networkProtocol: String? = nil,
+        httpMethod: String? = nil,
+        status: Int? = nil,
+        headers: [String: String] = [:],
+        trailers: [String: String] = [:],
+        bodyBase64: String? = nil,
+        passthrough: Bool = false,
+        reset: Bool = false
     ) throws {
         guard !method.isEmpty else { throw SimToolError("`method` is required: the gRPC method or HTTP path to match.") }
         if delay < 0 { throw SimToolError("`delay` is milliseconds, not \(delay).") }
@@ -37,20 +52,31 @@ public struct MockSetRequest: Sendable, Equatable {
         } catch {
             throw SimToolError("`matchBody` is not valid JSON: \(error.localizedDescription)")
         }
-        let response: MockResponse
+        var response: MockResponse
+        let answers = [body != nil, error != nil, bodyBase64 != nil, passthrough, reset].filter { $0 }.count
         switch (body, error) {
-        case let (body?, nil):
+        case let (body?, nil) where answers == 1:
             response = MockResponse(kind: .success, bodyJSON: body)
-        case let (nil, error?):
+        case let (nil, error?) where answers == 1:
             guard Self.knownGRPCStatuses.contains(error) else {
                 throw SimToolError("Unknown gRPC status '\(error)'. Expected one of: \(Self.knownGRPCStatuses.sorted().joined(separator: ", "))")
             }
             response = MockResponse(kind: .error, grpcStatus: error, message: message)
+        case (nil, nil) where answers == 1 || (answers == 0 && status != nil):
+            if let bodyBase64, Data(base64Encoded: bodyBase64) == nil { throw SimToolError("`bodyBase64` is not base64.") }
+            response = MockResponse(kind: .success, bodyBase64: bodyBase64, passthrough: passthrough ? true : nil, reset: reset ? true : nil)
         default:
-            throw SimToolError("Provide exactly one of `body` or `error`.")
+            throw SimToolError("Provide exactly one of `body`, `error`, `bodyBase64`, `passthrough` or `reset`.")
+        }
+        response.httpStatus = status
+        response.headers = headers.isEmpty ? nil : headers
+        response.trailers = trailers.isEmpty ? nil : trailers
+        if let networkProtocol, !["grpc", "http"].contains(networkProtocol.lowercased()) {
+            throw SimToolError("`protocol` is grpc or http.")
         }
         draft = MockRuleDraft(
-            match: MockMatch(method: method, headerMatch: matchHeader.isEmpty ? nil : matchHeader, bodyMatch: bodyMatch, skip: skip, times: times),
+            match: MockMatch(method: method, headerMatch: matchHeader.isEmpty ? nil : matchHeader, bodyMatch: bodyMatch, skip: skip, times: times,
+                             host: matchHost, networkProtocol: networkProtocol?.lowercased(), httpMethod: httpMethod?.uppercased()),
             response: response,
             delayMs: delay
         )

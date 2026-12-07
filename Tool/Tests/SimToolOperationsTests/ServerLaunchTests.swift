@@ -80,5 +80,12 @@ final class ServerLaunchTests: XCTestCase {
         XCTAssertTrue(args.contains("--detached-child"))
         XCTAssertTrue(args.contains("--asleep"))
         XCTAssertEqual(args.firstIndex(of: "--app").map { args[$0 + 1] }, "com.example.App")
+        XCTAssertFalse(args.contains("--no-intercept"))
+    }
+
+    // `server_start`'s noIntercept: the server starts without its proxy decrypting.
+    func testNoInterceptReachesTheDetachedServer() {
+        let args = detachedServerArguments(parameters: parameters, sessionId: "abc", app: nil, verbose: false, reclaimPort: false, noIntercept: true, config: nil)
+        XCTAssertTrue(args.contains("--no-intercept"))
     }
 }

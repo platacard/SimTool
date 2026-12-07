@@ -1,25 +1,27 @@
 import Foundation
 import SimToolCore
 
-/// Who may tunnel through the network door, and where to: an HTTP CONNECT
-/// proxy for the app SimTool launches on a physical device, so the app
-/// reaches what this Mac reaches — over its VPN — while the device has none.
+/// Who may tunnel through the network door, and where to: the door of a
+/// server that streams a physical device is an HTTP CONNECT proxy for the app
+/// SimTool launches there, so the app reaches what this Mac reaches — over
+/// its VPN — while the device has none.
 ///
-/// The proxy speaks behind the door's TLS, on the server's own port and
-/// certificate, and only to whoever carries the server's token —
-/// `Proxy-Authorization: Basic <any user>:<token>` — which only the apps the
-/// server launches are given (`SIMTOOL_PROXY_URL`). Anyone else on the
-/// network gets 407, not a way into what the Mac's VPN reaches. TLS from the
-/// app to its backend runs inside the tunnel: the proxy sees the host and the
-/// port only. This Mac's own loopback is not a destination.
+/// The door speaks behind its own TLS, on the server's port and certificate,
+/// and only to whoever carries the server's token — `Proxy-Authorization:
+/// Basic <launch>:<token>` — which only the apps the server launches are
+/// given (`SIMTOOL_PROXY_URL`). Anyone else on the network gets 407, not a
+/// way into what the Mac's VPN reaches. A CONNECT that passes is handed, as
+/// it came, to SimTool's proxy on this Mac's loopback (`ProxyServer`), which
+/// tunnels it — or decrypts it, for the hosts the project lists. This Mac's
+/// own loopback is not a destination.
 struct DoorTunnelPolicy: Sendable {
     let token: String
-    /// Hears every tunnel that opens: the host and port, for SimTool's log.
-    let opened: @Sendable (_ host: String, _ port: UInt16) -> Void
+    /// The proxy on 127.0.0.1 the door hands each CONNECT to.
+    let enginePort: UInt16
 
-    init(token: String, opened: @escaping @Sendable (_ host: String, _ port: UInt16) -> Void = { _, _ in }) {
+    init(token: String, enginePort: UInt16) {
         self.token = token
-        self.opened = opened
+        self.enginePort = enginePort
     }
 
     /// Pins the token, for an app launched by hand or a script that tries

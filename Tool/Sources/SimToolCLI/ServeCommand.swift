@@ -63,6 +63,9 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .long, help: "Do not arm the SimTool state logger in the app the server launches — the --app one, or a build installed from a URL and launched (armed by default, as `app_launch` does).")
     var noState = false
 
+    @Flag(name: .long, help: "Do not decrypt the hosts `network.intercept` in .simtool/config.yml names: apps go to their backends as they did without SimTool's proxy, and their own network logger reports their calls.")
+    var noIntercept = false
+
     @Option(name: .customLong("idle-timeout"), help: idleTimeoutHelp)
     var idleTimeout: String?
 
@@ -197,7 +200,8 @@ struct Serve: AsyncParsableCommand {
             allowedOrigins: allowedOrigins,
             installSources: installSources,
             streamSettings: streamSettings,
-            appLoggers: armedLoggers(config: projectConfig)
+            appLoggers: armedLoggers(config: projectConfig),
+            intercept: !noIntercept
         )
     }
 
@@ -239,6 +243,7 @@ struct Serve: AsyncParsableCommand {
             reclaimPort: !noReclaim,
             noNetwork: noNetwork,
             noState: noState,
+            noIntercept: noIntercept,
             config: config,
             idleTimeout: idleTimeout,
             asleep: asleep,

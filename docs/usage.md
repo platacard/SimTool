@@ -490,8 +490,12 @@ gRPC service and method, its query parameters, then the body, then the headers
 or metadata; the response's errors first, then its body and headers. A body is
 a tree that folds — JSON, or the protobuf text format gRPC loggers print — or
 **Raw** text; a preview the app's logger cut short says so and reads as far as
-it goes. **Copy as cURL** / **grpcurl** and **Copy as YAML mock** (a `mocks:`
-entry that answers the call the same way in a test) sit beside it.
+it goes. A body that is a picture (by its bytes: PNG, JPEG, GIF, WebP, AVIF,
+HEIC, BMP, ICO, SVG) has an eye beside Copy, and so has a link in a body that
+points straight to one: it opens the picture over a checkerboard, with its
+format, size in pixels and bytes ([SimTool's proxy](proxy.md#in-the-log)).
+**Copy as cURL** / **grpcurl** and **Copy as YAML mock** (a `mocks:` entry
+that answers the call the same way in a test) sit beside it.
 
 A stream session is one row: its state (connecting, open with how many
 channels, closed with its code, failed) and how long it has run. Its

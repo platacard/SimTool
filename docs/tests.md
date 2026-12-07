@@ -100,7 +100,8 @@ The point of the split is that a run which fell over while staging the scenario
 proves nothing: reporting it as "the bug reproduces" sends someone to fix the
 wrong thing. `infra` covers a run whose staging silently did not happen — a
 `strict:` mock that never intercepted a call, an app that never picked up its
-mock rules, a `reset:` that failed — and is never reported as a pass.
+mock rules (or, in proxy mode, never connected through SimTool's proxy), a
+`reset:` that failed — and is never reported as a pass.
 
 A run that never started uses the same scale rather than a bare failure: a test
 that cannot run as written (unreadable file, parse error, unknown profile, a
@@ -154,3 +155,41 @@ overrides a value the test does define.
 Do not forward the evidence files outside the team: `logs.jsonl`,
 `network.jsonl` and `state.jsonl` hold the real traffic and log output of the
 account the run used. `report.md` says so too.
+
+## Mocks in proxy mode
+
+When the project names its hosts in `network.intercept`, SimTool's proxy
+answers the test's `mocks:` ([SimTool's proxy](proxy.md#mocks)): the run does
+not wait for the app to pick its rules up — they hold from the moment they are
+posted — and a rule whose `body` does not fit its method's response type
+fails the run as `infra` before the app is launched, naming the bad field. The
+proxy understands more keys:
+
+```yaml
+mocks:
+  - method: "*/GetSettings"          # as before: a JSON body through the schemas
+    body: { items: [] }
+    strict: true
+  - method: "/v1/profile"             # HTTP: by host and path, with a status
+    host: "api.example.com"
+    status: 503
+    headers: { Retry-After: "5" }
+    body: { error: maintenance }
+  - method: "*/GetFeed"               # the real answer, 3 s later
+    passthrough: true
+    delay: 3000
+  - method: "*/GetBalance"            # cut off: does the app retry?
+    reset: true
+    times: 1
+  - method: "*/GetAvatar"             # without schemas: the message's bytes
+    bodyBase64: "CgVoZWxsbw=="
+```
+
+`protocol: grpc|http` and `httpMethod:` narrow a rule further — a rule of
+`passthrough` or `reset` alone is a gRPC one unless it says `protocol: http`
+(or gives a `status`, `headers`, `httpMethod`); `trailers:` adds gRPC trailers; `stream:` answers a gRPC stream step by step — `message`
+or `bodyBase64`, `delay`, `end: { status, message, trailers }` or `hold: true`
+([SimTool's proxy](proxy.md#grpc-streams)). A rule's `skip`/`times` count for as long as the rule
+lives — posting another one does not start them over. A `strict:` rule that
+never answered makes the run `infra`; so does an app that never connected
+through the proxy at all.

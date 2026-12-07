@@ -1,0 +1,89 @@
+syntax = "proto3";
+
+package simtool.test.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  KIND_A = 1;
+  KIND_B = 2;
+}
+
+message Item {
+  string name = 1;
+  int32 qty = 2;
+}
+
+message Scalars {
+  double f_double = 1;
+  float f_float = 2;
+  int32 f_int32 = 3;
+  int64 f_int64 = 4;
+  uint32 f_uint32 = 5;
+  uint64 f_uint64 = 6;
+  sint32 f_sint32 = 7;
+  sint64 f_sint64 = 8;
+  fixed32 f_fixed32 = 9;
+  fixed64 f_fixed64 = 10;
+  sfixed32 f_sfixed32 = 11;
+  sfixed64 f_sfixed64 = 12;
+  bool f_bool = 13;
+  string f_string = 14;
+  bytes f_bytes = 15;
+  Kind f_kind = 16;
+}
+
+message Everything {
+  Scalars scalars = 1;
+  Kind kind = 2;
+  Item item = 3;
+  repeated Item items = 4;
+  repeated int32 packed_ints = 5;
+  repeated int32 unpacked_ints = 6 [packed = false];
+  repeated string tags = 7;
+  repeated Kind kinds = 8;
+  map<string, Item> items_by_name = 9;
+  map<int32, string> names_by_id = 10;
+  map<bool, int64> counts = 11;
+  optional int32 maybe = 15;
+  optional string maybe_str = 16;
+  string snake_case_field = 17;
+  repeated double doubles = 18;
+  repeated fixed64 fixeds = 19;
+
+  google.protobuf.Timestamp created_at = 20;
+  google.protobuf.Duration timeout = 21;
+  google.protobuf.DoubleValue w_double = 22;
+  google.protobuf.FloatValue w_float = 23;
+  google.protobuf.Int64Value w_int64 = 24;
+  google.protobuf.UInt64Value w_uint64 = 25;
+  google.protobuf.Int32Value w_int32 = 26;
+  google.protobuf.UInt32Value w_uint32 = 27;
+  google.protobuf.BoolValue w_bool = 28;
+  google.protobuf.StringValue w_string = 29;
+  google.protobuf.BytesValue w_bytes = 30;
+  google.protobuf.Struct meta = 31;
+  google.protobuf.Value any_value = 32;
+  google.protobuf.ListValue list = 33;
+  google.protobuf.NullValue nothing = 34;
+  google.protobuf.Empty empty = 35;
+  google.protobuf.FieldMask mask = 36;
+  google.protobuf.Any packed = 37;
+  google.protobuf.Any packed_ts = 38;
+  Everything child = 39;
+
+  // The oneof comes last with the highest numbers: some serializers write oneof members after
+  // all other fields, so this keeps ascending-number order and that order identical.
+  oneof choice {
+    string text = 40;
+    Item chosen_item = 41;
+    int32 number = 42;
+  }
+}

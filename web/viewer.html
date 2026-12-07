@@ -41,6 +41,7 @@
       <symbol id="i-ruler" viewBox="0 0 16 16"><rect x="1.5" y="5" width="13" height="6" rx="1"/><path d="M4 5v2.2M6.5 5v3.2M9 5v2.2M11.5 5v3.2"/></symbol>
       <symbol id="i-follow" viewBox="0 0 16 16"><path d="M8 2.5v10M3.5 8.5 8 13l4.5-4.5"/></symbol>
       <symbol id="i-paste" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="11" rx="1.2"/><path d="M6 3V2.4a.4.4 0 0 1 .4-.4h3.2a.4.4 0 0 1 .4.4V3M5.5 7h5M5.5 9.5h5M5.5 12h3"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8S3.9 3.5 8 3.5 14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></symbol>
       <symbol id="i-photo" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.2"/><circle cx="6" cy="6.5" r="1.2"/><path d="m2.5 12 4-3.5 3 2.5 2-1.5 2.5 2"/></symbol>
       <symbol id="i-mock" viewBox="0 0 16 16"><path d="M3 3.5h10v3.8a5 5 0 0 1-10 0Z"/><path d="M5.8 7h.01M10.2 7h.01M6 9.6c1.2.9 2.8.9 4 0"/></symbol>
       <symbol id="i-terminal" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.2"/><path d="m4.5 6 2.5 2-2.5 2M8.5 10.5h3"/></symbol>
@@ -214,6 +215,18 @@
       <div class="procs-mac" id="procsMac" role="group" aria-label="The Mac's memory and CPU" hidden></div>
       <div class="procs-body" id="procsBody" tabindex="0" role="region" aria-label="Simulators and processes"></div>
       <div class="procs-foot" id="procsFoot"></div>
+    </div>
+  </div>
+  <div class="scrim" id="pictureScrim" hidden>
+    <div class="dialog picture-dialog" role="dialog" aria-modal="true" aria-labelledby="pictureTitle" aria-describedby="pictureMeta">
+      <div class="procs-head">
+        <h2 id="pictureTitle" translate="no"></h2>
+        <span class="procs-summary mono" id="pictureMeta"></span>
+        <span class="ptool-spacer"></span>
+        <button class="tb-btn" type="button" id="pictureClose" aria-label="Close" data-tip="Close" data-key="Esc"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="picture-source mono" id="pictureSource" translate="no"></div>
+      <div class="picture-stage" id="pictureStage"></div>
     </div>
   </div>
   <div class="scrim" id="networkScrim" hidden>

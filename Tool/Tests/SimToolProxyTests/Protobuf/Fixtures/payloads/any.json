@@ -1,0 +1,1 @@
+{"packed":{"@type":"type.googleapis.com/simtool.test.v1.Item","name":"inner","qty":5},"packedTs":{"@type":"type.googleapis.com/google.protobuf.Timestamp","value":"2001-02-03T04:05:06.123456Z"}}

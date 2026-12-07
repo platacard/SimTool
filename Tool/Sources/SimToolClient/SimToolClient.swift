@@ -262,6 +262,89 @@ public struct SimToolClient: Sendable {
         _ = try await sendJSON(Answer.self, path: "app/launched", payload: record, method: "POST")
     }
 
+    /// SimTool's proxy as the server runs it (`GET /api/v1/proxy`), read as `type`.
+    public func proxyStatus<T: Decodable>(as type: T.Type) async throws -> T {
+        try await getJSON(type, path: "proxy")
+    }
+
+    /// Builds the project's protobuf schemas again, whatever their key says,
+    /// and answers how they are, read as `type`.
+    public func refreshProxySchemas<T: Decodable>(as type: T.Type) async throws -> T {
+        try await sendJSON(type, path: "proxy/protobuf/refresh", payload: [String: String](), method: "POST")
+    }
+
+    /// The gRPC streams open through SimTool's proxy.
+    public func openStreams() async throws -> [[String: String]] {
+        struct Answer: Decodable { var streams: [[String: String?]] }
+        return try await getJSON(Answer.self, path: "network/streams").streams.map { $0.compactMapValues { $0 } }
+    }
+
+    /// A message into the app's side of a live stream: JSON text through the
+    /// method's schema, or bytes as base64.
+    public func injectIntoStream(session: String, json: String?, bodyBase64: String?) async throws {
+        struct Body: Encodable { var message: String?; var bodyBase64: String? }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/inject", payload: Body(message: json, bodyBase64: bodyBase64), method: "POST")
+    }
+
+    /// Ends a live stream with a gRPC status.
+    public func endStream(session: String, status: String?, message: String?, trailers: [String: String]) async throws {
+        struct Body: Encodable { var status: String?; var message: String?; var trailers: [String: String] }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/end", payload: Body(status: status, message: message, trailers: trailers), method: "POST")
+    }
+
+    /// Cuts a live stream off.
+    public func resetStream(session: String) async throws {
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/reset", payload: [String: String](), method: "POST")
+    }
+
+    /// A message into a WebSocket through SimTool's proxy: to the app (`in`)
+    /// or to the backend (`out`), as text or bytes (base64).
+    public func sendIntoSocket(session: String, text: String?, bodyBase64: String?, toApp: Bool) async throws {
+        struct Body: Encodable { var text: String?; var bodyBase64: String?; var direction: String }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/send", payload: Body(text: text, bodyBase64: bodyBase64, direction: toApp ? "in" : "out"), method: "POST")
+    }
+
+    /// Closes a WebSocket toward the app with a code; the backend's side closes.
+    public func closeSocket(session: String, code: Int, reason: String?) async throws {
+        struct Body: Encodable { var code: Int; var reason: String? }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/close", payload: Body(code: code, reason: reason), method: "POST")
+    }
+
+    /// Drops a WebSocket without a close frame.
+    public func dropSocket(session: String) async throws {
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/drop", payload: [String: String](), method: "POST")
+    }
+
+    /// A publication into a Centrifugo channel of a WebSocket, to the app.
+    public func publish(session: String, channel: String, data: String, tags: [String: String]) async throws {
+        struct Body: Encodable { var channel: String; var data: String; var tags: [String: String] }
+        struct Answer: Decodable { var ok: Bool }
+        _ = try await sendJSON(Answer.self, path: "network/streams/\(session)/centrifugo/publish", payload: Body(channel: channel, data: data, tags: tags), method: "POST")
+    }
+
+    /// Puts a host the proxy gave up on back on decryption; nil: every one.
+    /// Answers the hosts reset.
+    public func resetProxy(host: String?) async throws -> [String] {
+        struct Body: Encodable { var host: String? }
+        struct Answer: Decodable { var reset: [String] }
+        return try await sendJSON(Answer.self, path: "proxy/reset", payload: Body(host: host), method: "POST").reset
+    }
+
+    /// What a launch of `app` on the simulator `udid` gets from SimTool's
+    /// proxy: in proxy mode its `SIMTOOL_PROXY_URL` and the network logger
+    /// off; empty otherwise — and on a device that does not trust the proxy,
+    /// with the reason.
+    public func proxyLaunchEnvironment(app: String, udid: String? = nil) async throws -> ProxyLaunchEnvironmentPayload {
+        struct Body: Encodable { var bundleId: String; var udid: String? }
+        return try await sendJSON(ProxyLaunchEnvironmentPayload.self, path: "proxy/launch", payload: Body(bundleId: app, udid: udid), method: "POST")
+    }
+
     public func startTestSession(title: String, video: Bool = true) async throws -> TestSession {
         try await startTestSession(TestSessionStartRequest(title: title, video: video))
     }

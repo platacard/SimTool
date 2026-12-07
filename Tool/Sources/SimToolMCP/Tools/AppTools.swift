@@ -97,7 +97,7 @@ enum AppTools {
             MCPParameter(
                 name: "server",
                 kind: .string,
-                help: "SimTool server URL, for example http://127.0.0.1:3200: arms the app's SimTool network and state loggers to report to it, as test_run does — the calls network_events and mock_* need, the state the viewer shows. `networkLogger:` / `stateLogger:` in the config turn one off; an `env` entry of the same name wins.",
+                help: "SimTool server URL, for example http://127.0.0.1:3200: arms the app's SimTool network and state loggers to report to it, as test_run does — the calls network_events and mock_* need, the state the viewer shows. `networkLogger:` / `stateLogger:` in the config turn one off; an `env` entry of the same name wins. In proxy mode (the project's `network.intercept`) the app goes through the server's proxy instead, its network logger off: the proxy's SIMTOOL_PROXY_URL and SIMTOOL_NETWORK_LOGGER=0 win over `env` — on the server's own simulator; on another device the app is launched without the proxy, and the answer says so.",
                 projectHelp: { project in
                     project.server.map { "Defaults to this project's running server, \($0.url); \"\" launches without the loggers." }
                         ?? "This project's server is not running: without one the loggers stay off."

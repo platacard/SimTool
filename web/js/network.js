@@ -19,6 +19,7 @@ const network = {
   folds: new Map(),                              // a body node's place → open, as a person left it
   openedFor: "",                                 // the call and term the detail last opened at a hit
   logger: null,                                  // the release the app's logger reported, and the server's word on it
+  proxy: null,                                   // SimTool's proxy: what it decrypts, and what went wrong
   streamTab: "messages",                         // a session's detail: messages | connection
   frame: null,                                   // the id of the message a session's detail shows
   selected: null
@@ -123,6 +124,22 @@ function renderNetworkLogger() {
   networkLoggerNote.innerHTML = warning ? icon("warn") + "<div><b>The app's logger and SimTool are different releases</b><br>" + escapeHTML(warning) + "</div>" : "";
 }
 
+// SimTool's proxy: a host it gave up decrypting, an app that does not go
+// through it — said where the calls that are missing would be.
+const networkProxyNote = el("div", { class: "callout warn", role: "status", hidden: true });
+networkView.panel.insertBefore(networkProxyNote, networkView.guide);
+
+function renderNetworkProxy() {
+  const warnings = (network.proxy && network.proxy.warnings) || [];
+  networkProxyNote.hidden = !warnings.length;
+  networkProxyNote.innerHTML = warnings.length ? icon("warn") + "<div><b>SimTool's proxy</b><br>" + warnings.map(escapeHTML).join("<br>") + "</div>" : "";
+}
+
+// Whether the calls come from SimTool's proxy rather than the app's logger.
+function proxyIntercepts() {
+  return !!(network.proxy && network.proxy.intercepting);
+}
+
 function clearNetworkFilters() {
   network.protocol = "all"; network.failedOnly = false; network.mockedOnly = false;
   store("network.protocol", "all"); store("network.failed", false); store("network.mocked", false);
@@ -221,6 +238,9 @@ function networkEmpty() {
     const node = el("div", { class: "empty", html: "<b>Nothing matches</b>The filters above hide all " + formatCount(networkItemsShown().length) + ". " });
     node.append(el("button", { class: "btn btn-sm", type: "button", text: "Clear filters", onclick: clearNetworkFilters }));
     return node;
+  }
+  if (proxyIntercepts()) {
+    return el("div", { class: "empty", html: "<b>No requests yet</b>SimTool's proxy shows each call to " + network.proxy.intercept.map((host) => "<code>" + escapeHTML(host) + "</code>").join(", ") + " here as it ends, each stream as it goes, and every other connection by its host. Apps SimTool launches go through it once they call <code>SimToolProxy.routeConnections()</code>." });
   }
   return el("div", { class: "empty", html: "<b>No requests yet</b>The app's network logger reports each call here as it finishes, and each stream as it goes. Apps launched by the <code>app_launch</code> tool, by a <code>simtool serve --app</code> server or by the viewer's Launch have it armed; apps that link <code>SimToolNetworkLogger</code> keep reporting after a relaunch." });
 }
@@ -408,7 +428,7 @@ function renderNetworkDetail() {
         '<button class="tb-btn" type="button" data-act="close" aria-label="Close the details">' + icon("close") + "</button>" +
       "</div></div>" +
     '<div class="dmeta"><span class="st st-' + status.severity + '" title="' + escapeHTML(status.title) + '">' + (status.severity === "err" ? icon("warn") : "") + escapeHTML(statusText) + "</span>" +
-      "<span>Duration <span class=\"mono\">" + escapeHTML(formatDuration(event.durationMilliseconds)) + "</span></span>" +
+      "<span>Duration <span class=\"mono\"" + (event.rawMetadata && event.rawMetadata.source === "proxy" ? ' title="Measured on this Mac by SimTool\'s proxy: from the request reaching it to the answer leaving it. The app also waits for the link between it and the Mac."' : "") + ">" + escapeHTML(formatDuration(event.durationMilliseconds)) + "</span></span>" +
       "<span>Sent " + sizeHTML(sizes[0]) + " · received " + sizeHTML(sizes[1]) + "</span>" +
       "<span class=\"mono\">" + escapeHTML(started ? formatClock(started, true) + " → " + formatClock(event.timestamp, true) : formatClock(event.timestamp, true)) + "</span>" +
       (event.mocked ? '<span class="tag tag-course">Mock</span>' : "") +
@@ -425,6 +445,7 @@ function renderNetworkDetail() {
       "</div></div>" +
     '<div class="dbody" role="' + (network.split ? "region" : "tabpanel") + '" aria-label="' + (network.split ? "Request and response" : escapeHTML(network.detailTab)) + '">' + body + "</div>");
   countMatches();
+  fadeCutBinaries();
 }
 
 // ---- A stream session's detail ----
@@ -485,6 +506,7 @@ function renderStreamDetail(session) {
       "</div></div>" +
     '<div class="dbody" role="tabpanel" aria-label="' + (network.streamTab === "connection" ? "Connection" : "Messages") + '">' + body + "</div>");
   countMatches();
+  fadeCutBinaries();
 }
 
 function streamMessagesHTML(session, needle, field) {
@@ -594,7 +616,8 @@ function responseSideHTML(event, needle, field) {
     html += '<div class="callout ' + status.severity + '">' + icon("warn") + "<div><b>" + escapeHTML(headline) + "</b>" + (detail ? "<br>" + markHTML(detail, marks("status")) : "") + "</div></div>";
   }
   if (event.mocked) {
-    html += '<div class="callout course">' + icon("mock") + "<div>Answered by mock <b class=\"mono\">" + escapeHTML(event.mockRuleId || "") + "</b>. The app never reached the server.</div></div>";
+    const byProxy = event.rawMetadata && event.rawMetadata.source === "proxy";
+    html += '<div class="callout course">' + icon("mock") + "<div>Answered by mock <b class=\"mono\">" + escapeHTML(event.mockRuleId || "") + "</b>. " + (byProxy ? "SimTool's proxy answered; the backend was not called." : "The app never reached the server.") + "</div></div>";
   }
   if (!response) return html + '<p class="muted">No response — the request did not complete.</p>';
   // Status, duration and size head the pane; the body comes first here.
@@ -625,15 +648,23 @@ function kvTableHTML(pairs, needle) {
   return '<table class="hdr" translate="no"><tbody>' + rows.map(([key, value]) => "<tr><th>" + markHTML(key, needle) + "</th><td>" + markHTML(value, needle) + "</td></tr>").join("") + "</tbody></table>";
 }
 
+// How much of a binary body's base64 goes on the page: more than its few
+// lines show.
+const BINARY_GLIMPSE = 1024;
+
 // A body as a tree or as text, with what it is and how much of it the logger
 // kept; bytes that are not text as the base64 the logger wrote them in.
 function bodyHTML(event, side, text, byteCount, contentType, needle, encoding) {
   if (!text) return '<p class="muted small">' + (side === "response" && event.mocked ? "The mock returned no body" : side === "frame" ? "No payload" : "No body") + (byteCount ? " preview — " + escapeHTML(formatBytes(byteCount)) + (side === "frame" ? "" : " sent") : "") + "</p>";
   if (encoding === "base64") {
     const meta = ["Binary, as base64", byteCount != null ? formatBytes(byteCount) : "", byteCount != null && byteCount > Math.floor(text.length * 3 / 4) ? "preview — cut off by the app's logger" : ""].filter(Boolean).join(" · ");
+    const picture = imageTypeOfBase64(text);
+    // Base64 tells a person nothing: a glimpse of it, faded out; Copy takes all of it.
+    const glimpse = text.length > BINARY_GLIMPSE ? text.slice(0, BINARY_GLIMPSE) : text;
     return '<div class="body-bar"><span class="body-meta">' + escapeHTML(meta) + '</span><span class="body-actions">' +
+      (picture ? pictureButtonHTML('data-act="view-image" data-side="' + side + '"', "Show the " + imageFormatName(picture) + " picture") : "") +
       '<button class="btn btn-sm" type="button" data-act="copy-body" data-side="' + side + '">' + icon("copy", "ic-sm") + "Copy</button></span></div>" +
-      '<div class="body-view" data-side="' + side + '"><pre class="code" translate="no">' + markHTML(text, needle) + "</pre></div>";
+      '<div class="body-view" data-side="' + side + '"><pre class="code code-binary" translate="no">' + markHTML(glimpse, needle) + "</pre></div>";
   }
   const parsed = parseBodyTree(text);
   const format = { json: "JSON", proto: "Protobuf text", text: contentType ? contentType.split(";")[0] : "Text" }[parsed.format] || "Text";
@@ -652,6 +683,7 @@ function bodyHTML(event, side, text, byteCount, contentType, needle, encoding) {
     content = '<pre class="code" translate="no">' + (needle ? markHTML(prettyBody(parsed, text), needle) : parsed.format === "json" ? highlightJSON(text) : escapeHTML(text)) + "</pre>";
   }
   return '<div class="body-bar"><span class="body-meta">' + escapeHTML(meta) + '</span><span class="body-actions">' +
+    (isSVGText(text, contentType) ? pictureButtonHTML('data-act="view-image" data-side="' + side + '"', "Show the SVG picture") : "") +
     (tree ? '<button class="btn btn-sm" type="button" data-act="expand" data-side="' + side + '">Expand all</button><button class="btn btn-sm" type="button" data-act="collapse" data-side="' + side + '">Collapse all</button>' : "") +
     '<button class="btn btn-sm" type="button" data-act="copy-body" data-side="' + side + '">' + icon("copy", "ic-sm") + "Copy</button></span></div>" +
     '<div class="body-view" data-side="' + side + '">' + content + "</div>";
@@ -672,7 +704,8 @@ function treeHasNeedle(node, needle) {
 function treeNodeHTML(node, path, depth, context) {
   const key = node.key == null ? "" : '<span class="jt-key">' + markHTML(node.key, context.needle) + '</span><span class="jt-colon">' + (node.kind === "message" ? " " : ": ") + "</span>";
   if (node.kind === "value") {
-    return '<div class="jt-row">' + key + '<span class="j-' + node.type + '">' + markHTML(node.text, context.needle) + "</span></div>";
+    const link = node.type === "str" && isImageLink(node.value) ? pictureButtonHTML('data-act="view-image-url" data-url="' + escapeHTML(node.value.trim()) + '"', "Show the picture this link points to", "jt-eye") : "";
+    return '<div class="jt-row">' + key + '<span class="j-' + node.type + '">' + markHTML(node.text, context.needle) + "</span>" + link + "</div>";
   }
   const children = node.children || [];
   const fold = context.place + "|" + path;
@@ -688,6 +721,11 @@ function treeNodeHTML(node, path, depth, context) {
 
 // The search's marks in the pane, and which one ↑ ↓ are at.
 let networkMatchIndex = -1;
+// A binary body's glimpse fades out only where its lines are cut off.
+function fadeCutBinaries() {
+  for (const pre of networkView.detail.querySelectorAll("pre.code-binary")) pre.classList.toggle("cut", pre.scrollHeight > pre.clientHeight + 1);
+}
+
 function countMatches() {
   const count = networkView.detail.querySelector("[data-match-count]");
   if (!count) return;
@@ -719,6 +757,112 @@ function bodyText(event, side) {
   return part.bodyPreviewEncoding === "base64" ? text : prettyBody(parseBodyTree(text), text);
 }
 
+// ---- Pictures ----
+// A body that is a picture, or a link in one that points to a picture, opens
+// in a dialog beside the bytes; the bytes stay where they were.
+
+const picture = { opener: null, objectURL: "", token: 0 };
+
+function pictureButtonHTML(attributes, label, extraClass) {
+  return '<button class="btn btn-sm btn-icon' + (extraClass ? " " + extraClass : "") + '" type="button" ' + attributes + ' aria-label="' + escapeHTML(label) + '" data-tip="' + escapeHTML(label) + '">' + icon("eye", "ic-sm") + "</button>";
+}
+
+// Where the picture a body carried comes from: the server, whose proxy kept
+// it whole, else the log when it holds all of it.
+function bodyPicture(event, side) {
+  let text = "", encoding = "", byteCount = null;
+  if (side === "frame") {
+    const frame = selectedFrame(event);
+    const stream = frame ? frame.stream : {};
+    text = stream.payloadPreview || "";
+    encoding = stream.payloadEncoding || "";
+    byteCount = stream.payloadByteCount;
+  } else {
+    const part = (side === "request" ? event.request : event.response) || {};
+    text = part.bodyPreview || "";
+    encoding = part.bodyPreviewEncoding || "";
+    byteCount = part.bodyByteCount;
+  }
+  const binary = encoding === "base64";
+  const type = binary ? imageTypeOfBase64(text) : "image/svg+xml";
+  const logged = binary ? base64Length(text) : new TextEncoder().encode(text).length;
+  const whole = byteCount == null || logged >= byteCount;
+  const kept = side !== "frame" && ((event.rawMetadata || {}).images || []).includes(side);
+  return {
+    title: { request: "Request body", response: "Response body", frame: "Payload" }[side],
+    subtitle: requestPath(event),
+    type,
+    byteCount,
+    path: kept ? "api/v1/network/events/" + encodeURIComponent(event.id) + "/image?side=" + side : "",
+    src: whole ? (binary ? "data:" + type + ";base64," + text : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text)) : "",
+    missing: "Only the first " + formatBytes(logged) + " of this picture were logged — too little to show it.",
+  };
+}
+
+// A link's picture comes through the server, fetched from the Mac.
+function linkPicture(url) {
+  return { title: lastPathSegment(url) || "Picture", subtitle: url, type: "", byteCount: null, path: "api/v1/network/image?url=" + encodeURIComponent(url), src: "", missing: "" };
+}
+
+function pictureMeta(type, width, height, byteCount) {
+  return [type ? imageFormatName(type) : "", width && height ? width + " × " + height : "", byteCount != null ? formatBytes(byteCount) : ""].filter(Boolean).join(" · ");
+}
+
+async function openPicture(source, opener) {
+  closePicture(false);
+  const token = ++picture.token;
+  picture.opener = opener || document.activeElement;
+  $("pictureTitle").textContent = source.title;
+  $("pictureSource").textContent = source.subtitle || "";
+  $("pictureMeta").textContent = pictureMeta(source.type, 0, 0, source.byteCount);
+  const stage = $("pictureStage");
+  stage.replaceChildren(el("p", { class: "muted small", text: "Loading…" }));
+  $("pictureScrim").hidden = false;
+  $("pictureClose").focus();
+  let src = "", type = source.type, byteCount = source.byteCount, error = "";
+  if (source.path) {
+    try {
+      const blob = await (await api(source.path)).blob();
+      if (token !== picture.token) return;
+      picture.objectURL = URL.createObjectURL(blob);
+      src = picture.objectURL;
+      type = blob.type || type;
+      byteCount = blob.size;
+    } catch (failure) {
+      if (token !== picture.token) return;
+      error = failure.message;
+    }
+  }
+  src = src || source.src;
+  if (!src) {
+    stage.replaceChildren(el("p", { class: "picture-error", text: error || source.missing || "Nothing to show." }));
+    return;
+  }
+  const image = el("img", { alt: source.title, src });
+  image.addEventListener("load", () => { if (token === picture.token) $("pictureMeta").textContent = pictureMeta(type, image.naturalWidth, image.naturalHeight, byteCount); });
+  image.addEventListener("error", () => { if (token === picture.token) stage.replaceChildren(el("p", { class: "picture-error", text: "This browser cannot show " + imageFormatName(type) + " pictures." })); });
+  $("pictureMeta").textContent = pictureMeta(type, 0, 0, byteCount);
+  stage.replaceChildren(image);
+}
+
+function closePicture(restore) {
+  if ($("pictureScrim").hidden) return false;
+  picture.token++;
+  $("pictureScrim").hidden = true;
+  $("pictureStage").replaceChildren();
+  if (picture.objectURL) { URL.revokeObjectURL(picture.objectURL); picture.objectURL = ""; }
+  if (restore !== false && picture.opener && picture.opener.isConnected && picture.opener.focus) picture.opener.focus();
+  return true;
+}
+
+$("pictureClose").addEventListener("click", () => closePicture());
+$("pictureScrim").addEventListener("mousedown", (domEvent) => { if (domEvent.target === $("pictureScrim")) closePicture(); });
+$("pictureScrim").addEventListener("keydown", (domEvent) => {
+  if (domEvent.key === "Escape") { domEvent.preventDefault(); domEvent.stopPropagation(); closePicture(); }
+  // The close button is all there is to focus.
+  if (domEvent.key === "Tab") { domEvent.preventDefault(); $("pictureClose").focus(); }
+});
+
 networkView.detail.addEventListener("click", (domEvent) => {
   const tab = domEvent.target.closest("[data-dtab]");
   if (tab) { pickDetailTab(tab.dataset.dtab); renderNetworkDetail(); networkView.detail.querySelector('[data-dtab="' + tab.dataset.dtab + '"]').focus(); return; }
@@ -734,6 +878,8 @@ networkView.detail.addEventListener("click", (domEvent) => {
   if (act === "mock") copyText(mockYaml(event), "Mock copied — paste it into a test's mocks:");
   if (act === "close") { networkList.select(null); networkList.focus(); }
   if (act === "copy-body") copyText(bodyText(event, action.dataset.side), { request: "Request body", response: "Response body", frame: "Payload" }[action.dataset.side] + " copied");
+  if (act === "view-image") openPicture(bodyPicture(event, action.dataset.side), action);
+  if (act === "view-image-url") openPicture(linkPicture(action.dataset.url), action);
   if (act === "view-tree" || act === "view-raw") { network.bodyView = act === "view-tree" ? "tree" : "raw"; store("network.bodyView", network.bodyView); renderNetworkDetail(); }
   if (act === "split") { network.split = !network.split; store("network.split", network.split); renderNetworkDetail(); }
   if (act === "next-match" || act === "prev-match") stepMatch(act === "next-match" ? 1 : -1);
@@ -794,6 +940,7 @@ function showHeardNetwork() {
 
 function applyNetworkTopic(payload, reset) {
   if (reset || payload.logger) { network.logger = payload.logger || null; renderNetworkLogger(); }
+  if (reset || payload.proxy) { network.proxy = payload.proxy || null; renderNetworkProxy(); }
   if (payload.mocks) {
     const map = {};
     for (const rule of payload.mocks) map[rule.id] = rule;
@@ -822,6 +969,10 @@ async function loadNetwork() {
     network.logger = (await apiJSON("api/v1/mocks/ack")).logger || null;
     renderNetworkLogger();
   } catch (_) { /* keep the last known report */ }
+  try {
+    network.proxy = await apiJSON("api/v1/proxy");
+    renderNetworkProxy();
+  } catch (_) { /* a server without the proxy route */ }
   if (serialized === networkLastPayload) return;
   networkLastPayload = serialized;
   networkHeard = events;

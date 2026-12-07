@@ -73,7 +73,7 @@ final class PhysicalDeviceRouteTests: XCTestCase {
 
 /// The network door as a proxy for the app SimTool launched on a device.
 final class DoorTunnelTests: XCTestCase {
-    let policy = DoorTunnelPolicy(token: "s3cret-token")
+    let policy = DoorTunnelPolicy(token: "s3cret-token", enginePort: 1)
 
     func head(_ text: String) -> HTTPMessageHead {
         HTTPMessageHead.parse(Data((text + "\r\n\r\n").utf8))!

@@ -60,6 +60,54 @@ final class NetworkToolsTests: XCTestCase {
         XCTAssertThrowsError(try arguments(tool, ["body": "{}"]), "the method is required")
     }
 
+    func testAProxyRuleIsBuiltFromTheCall() throws {
+        let tool = NetworkTools.mockSet
+        let http = try NetworkTools.setRequest(arguments(tool, [
+            "method": "/v1/profile",
+            "matchHost": "api.example.com",
+            "httpMethod": "post",
+            "status": 503,
+            "headers": .object(["Retry-After": "5"]),
+        ]))
+        XCTAssertEqual(http.draft.match.host, "api.example.com")
+        XCTAssertEqual(http.draft.match.httpMethod, "POST")
+        XCTAssertEqual(http.draft.response.httpStatus, 503)
+        XCTAssertEqual(http.draft.response.headers, ["Retry-After": "5"])
+        XCTAssertEqual(try NetworkTools.setRequest(arguments(tool, ["method": "*/GetFeed", "passthrough": true, "delay": 3000])).draft.response.passthrough, true)
+        XCTAssertThrowsError(try NetworkTools.setRequest(arguments(tool, ["method": "*/X", "passthrough": true, "reset": true])), "one answer only")
+        let failing = try NetworkTools.setRequest(arguments(tool, ["method": "/pkg.v1.Svc/Get", "error": "unavailable", "trailers": ["retry-after-ms=500"]]))
+        XCTAssertEqual(failing.draft.response.trailers, ["retry-after-ms": "500"], "an error's trailers, as the HTTP API and a test's mocks: take them")
+        XCTAssertNil(try NetworkTools.setRequest(arguments(tool, ["method": "/m", "error": "unavailable"])).draft.response.trailers)
+    }
+
+    func testAStreamActionIsReadFromTheCall() throws {
+        let tool = NetworkTools.networkStream
+        XCTAssertEqual(try NetworkTools.streamRequest(arguments(tool)).action, .list, "list by default, no session needed")
+        let inject = try NetworkTools.streamRequest(arguments(tool, ["action": "inject", "session": "s-1", "message": .object(["id": "1"])]))
+        XCTAssertEqual(inject.message, "{\"id\":\"1\"}")
+        let end = try NetworkTools.streamRequest(arguments(tool, ["action": "end", "session": "s-1", "status": "unavailable", "trailers": ["k=v"]]))
+        XCTAssertEqual(end.trailers, ["k": "v"])
+        XCTAssertEqual(try NetworkTools.streamRequest(arguments(tool, ["action": "close", "session": "s-1"])).code, 1000)
+        XCTAssertThrowsError(try NetworkTools.streamRequest(arguments(tool, ["action": "reset"])), "a session is needed")
+        XCTAssertThrowsError(try NetworkTools.streamRequest(arguments(tool, ["action": "inject", "session": "s-1"])), "a message is needed")
+        XCTAssertThrowsError(try NetworkTools.streamRequest(arguments(tool, ["action": "send", "session": "s-1", "text": "a", "bodyBase64": "YQ=="])), "one form of message")
+        XCTAssertThrowsError(try NetworkTools.streamRequest(arguments(tool, ["action": "publish", "session": "s-1", "message": "{}"])), "a channel is needed")
+        XCTAssertThrowsError(try arguments(tool, ["action": "explode"]), "an action the tool does not list")
+        XCTAssertEqual(try NetworkTools.streamRequest(arguments(tool, ["action": "inject", "session": "s-1", "bodyBase64": ""])).bodyBase64, "", "an empty message")
+        XCTAssertEqual(try NetworkTools.streamRequest(arguments(tool, ["action": "send", "session": "s-1", "bodyBase64": ""])).bodyBase64, "", "an empty binary frame")
+        let filled = try NetworkTools.streamRequest(arguments(tool, ["action": "inject", "session": "s-1", "message": .object([:]), "bodyBase64": ""]))
+        XCTAssertNil(filled.bodyBase64, "an empty field beside the message is a client filling every field")
+    }
+
+    func testAProxyActionIsReadFromTheCall() throws {
+        let tool = NetworkTools.proxy
+        XCTAssertEqual(try NetworkTools.proxyRequest(arguments(tool)).action, .status)
+        let reset = try NetworkTools.proxyRequest(arguments(tool, ["action": "reset", "hostName": "api.example.com"]))
+        XCTAssertEqual(reset.host, "api.example.com")
+        XCTAssertFalse(ProxyAction.authority.needsServer, "the authorities are this Mac's files")
+        XCTAssertThrowsError(try NetworkTools.proxyRequest(arguments(tool, ["action": "authority", "hostName": "api.example.com"])))
+    }
+
     func testTheMockToolsNeedAServer() {
         XCTAssertThrowsError(try ServerTarget.resolve(MCPArguments(tool: "mock_list"), project: project(), required: true))
     }

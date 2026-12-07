@@ -20,6 +20,8 @@ final class NoRemovedCommandReferencesTests: XCTestCase {
         "input", "ax", "app", "test", "mock", "network", "logs", "device", "ui", "debug", "biometrics",
         "push", "status-bar", "location", "settings", "permissions", "keychain", "camera", "doctor",
         "devices", "sessions", "status", "kill", "ps", "run", "init", "open", "checksum", "axe",
+        // Never released: the proxy's commands, before the command line went away.
+        "proxy",
     ]
 
     /// What is scanned: the sources, the viewer, the docs and the skills.

@@ -1,0 +1,1 @@
+{"scalars":{"fDouble":1.5,"fFloat":2.5,"fInt32":-5,"fInt64":"-9007199254740993","fUint32":4000000000,"fUint64":"18446744073709551615","fSint32":-7,"fSint64":"-8","fFixed32":123,"fFixed64":"456","fSfixed32":-9,"fSfixed64":"-10","fBool":true,"fString":"héllo \"x\"\n","fBytes":"AAEC/w==","fKind":"KIND_B"},"kind":"KIND_A","snakeCaseField":"snake"}

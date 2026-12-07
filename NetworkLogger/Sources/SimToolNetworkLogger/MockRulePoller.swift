@@ -2,6 +2,12 @@ import Foundation
 
 /// Periodically fetches mock rules from the SimTool server and applies them to a `MockStore`.
 /// Best-effort: network failures are swallowed and the last known rules remain in effect.
+///
+/// For an app whose own interceptor answers SimTool's mock rules. An app that
+/// routes its connections through SimTool's proxy (`SimToolProxy`) needs
+/// neither: the proxy answers the rules on the wire, from the moment they are
+/// posted, for every protocol it decrypts.
+@available(*, deprecated, message: "SimTool's proxy answers mock rules on the wire: route the app with SimToolProxy.routeConnections() and name its hosts in network.intercept. The poller serves apps that mock in an interceptor of their own; it goes in SimTool 2.0.")
 public final class MockRulePoller: @unchecked Sendable {
     private let store: MockStore
     private let session: URLSession

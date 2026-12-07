@@ -58,6 +58,43 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "dropKind('notes.txt', 'text/plain', false)"), "none")
     }
 
+    // MARK: - Pictures
+
+    // A body is a picture by its bytes — the start a log holds is enough —
+    // whatever its Content-Type says.
+    func testAPictureIsToldByTheStartOfItsBase64() throws {
+        let context = try makeContext()
+        // The start of a WebP icon as a static file server sent it, binary/octet-stream.
+        XCTAssertEqual(value(context, "imageTypeOfBase64('UklGRqACAABXRUJQVlA4WAoAAAAQAAAARwAARwAAQUxQSAsCAAABgFVrb9jGEMwgYdBAMAQzqBk0')"), "image/webp")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('iVBORw0KGgoAAAANSUhEUgAA')"), "image/png")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('/9j/4AAQSkZJRgABAQ')"), "image/jpeg")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('R0lGODlhAQABAIAAAP')"), "image/gif")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('AAAAHGZ0eXBhdmlmAAAAAGF2aWY=')"), "image/avif")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('eyJuYW1lIjoiQk1XIn0=')"), "", "JSON is no picture")
+        XCTAssertEqual(value(context, "imageTypeOfBase64('')"), "")
+        XCTAssertEqual(value(context, "base64Length('UklGRqACAABXRUJQ')"), "12")
+        XCTAssertEqual(value(context, "imageFormatName('image/webp')"), "WebP")
+    }
+
+    func testAnSVGIsToldByItsTypeOrItsRoot() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "isSVGText('<?xml version=\"1.0\"?>\\n<!-- icon --><!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>', '')"), "true")
+        XCTAssertEqual(value(context, "isSVGText('whatever', 'image/svg+xml; charset=utf-8')"), "true")
+        XCTAssertEqual(value(context, "isSVGText('<html><svg></svg></html>', 'text/html')"), "false")
+        XCTAssertEqual(value(context, "isSVGText('<svgx>', '')"), "false")
+    }
+
+    // An eye goes after a link straight to a picture, not after any link.
+    func testALinkToAPictureIsOneWhosePathEndsInAPicturesExtension() throws {
+        let context = try makeContext()
+        for link in ["https://cdn.example/static/icons/x3/transfer.webp", "http://cdn.example/a/b.PNG?v=3", "https://cdn.example/x.jpeg#top", "https://cdn.example/logo.svg"] {
+            XCTAssertEqual(value(context, "isImageLink('\(link)')"), "true", link)
+        }
+        for other in ["https://cdn.example/x.webp.html", "https://cdn.example/", "ftp://cdn.example/a.png", "transfer.webp", "https://cdn.example/a.png and more", "https://cdn.example/png", "https://cdn.example/cards/{size}/card.webp"] {
+            XCTAssertEqual(value(context, "isImageLink('\(other)')"), "false", other)
+        }
+    }
+
     func testHTTPStatusSeverityFollowsTheStatusClass() throws {
         let context = try makeContext()
         func severity(_ code: Int) -> String {
@@ -115,7 +152,27 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "grpcurlCommand(grpc)"),
                        "grpcurl \\\n  -H 'x-client: 3.4' \\\n  -d '{}' \\\n  grpc.example.com:443 \\\n  shop.v1.Promo/GetPromotions")
         // A mock entry a YAML test can paste: the answer it got, or the error.
-        XCTAssertEqual(value(context, "mockYaml(grpc)"), "mocks:\n  - method: \"*/GetPromotions\"\n    error: unavailable")
+        // The method's full name when the call says its service: `*/Name` matches its other versions too.
+        XCTAssertEqual(value(context, "mockYaml(grpc)"), "mocks:\n  - method: \"/shop.v1.Promo/GetPromotions\"\n    error: unavailable")
+        // SimTool's proxy: without schemas the message's own bytes, an error's message, HTTP by host and status.
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcMethod: 'GetAvatar' }, response: { grpcStatusCode: '0', bodyPreview: '{\\n  \"1\": \"hello\"\\n}' }, rawMetadata: { source: 'proxy', schema: 'none', responseBase64: 'CgVoZWxsbw==' } })"),
+                       "mocks:\n  - method: \"*/GetAvatar\"\n    bodyBase64: \"CgVoZWxsbw==\"")
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcMethod: 'Get' }, response: { grpcStatusCode: '5', grpcStatusMessage: 'no user' }, rawMetadata: { source: 'proxy' } })"),
+                       "mocks:\n  - method: \"*/Get\"\n    error: notFound\n    message: \"no user\"")
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcMethod: 'Get' }, response: { grpcStatusCode: '0', bodyPreview: '{\"name\": \"<redacted>\"}' }, rawMetadata: { source: 'proxy', schema: 'pkg.Profile' } })"),
+                       "mocks:\n  - method: \"*/Get\"\n    # left out, the log hides them: name — add the values the test needs\n    body: {}")
+        // A hidden message, or elements of a repeated field, are left out too — "<redacted>" in their place is refused.
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcService: 'pkg.v3.Users', grpcMethod: 'Get' }, response: { grpcStatusCode: '0', bodyPreview: '{\"name\": \"A\", \"birth\": \"<redacted>\", \"cards\": [\"<redacted>\", \"<redacted>\"], \"inner\": {\"pin\": \"<redacted>\", \"ok\": true}}' }, rawMetadata: { source: 'proxy', schema: 'pkg.Profile' } })"),
+                       "mocks:\n  - method: \"/pkg.v3.Users/Get\"\n    # left out, the log hides them: birth, cards[], inner.pin — add the values the test needs\n    body: {\"name\":\"A\",\"cards\":[],\"inner\":{\"ok\":true}}")
+        // A call cut off without an answer: a reset through the proxy, `unavailable` for an app's own mocks.
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcService: 'pkg.v1.Svc', grpcMethod: 'Get' }, error: { domain: 'proxy', message: 'cut off by mock m-1' }, rawMetadata: { source: 'proxy' } })"),
+                       "mocks:\n  - method: \"/pkg.v1.Svc/Get\"\n    reset: true")
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcService: 'pkg.v1.Svc', grpcMethod: 'Get' }, error: { domain: 'NSURLErrorDomain', message: 'timed out' } })"),
+                       "mocks:\n  - method: \"/pkg.v1.Svc/Get\"\n    error: unavailable")
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'http', request: { method: 'GET', host: 'api.example.com', path: '/v1/feed' }, error: { domain: 'proxy', message: 'the backend closed the connection' }, rawMetadata: { source: 'proxy' } })"),
+                       "mocks:\n  - method: \"/v1/feed\"\n    host: \"api.example.com\"\n    protocol: \"http\"\n    reset: true")
+        XCTAssertEqual(value(context, "mockYaml({ protocol: 'http', request: { method: 'GET', host: 'api.example.com', path: '/v1/profile', url: 'https://api.example.com/v1/profile' }, response: { statusCode: 503, bodyPreview: '{\"error\": \"maintenance\"}' }, rawMetadata: { source: 'proxy' } })"),
+                       "mocks:\n  - method: \"/v1/profile\"\n    host: \"api.example.com\"\n    status: 503\n    body: {\"error\":\"maintenance\"}")
         XCTAssertEqual(value(context, "mockYaml({ protocol: 'grpc', request: { grpcMethod: 'List' }, response: { grpcStatusCode: '0', bodyPreview: '{ \"items\": [] }' } })"),
                        "mocks:\n  - method: \"*/List\"\n    body: {\"items\":[]}")
     }

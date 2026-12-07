@@ -213,6 +213,9 @@ public enum SimulatorNetworkConditioner {
         var upDelayMs: Double
         var downLoss: Double
         var upLoss: Double
+        /// Loopback ports held to the condition like the network: SimTool's
+        /// proxy, which an app in proxy mode sends all its traffic through.
+        var loopbackPorts: [Int]?
     }
 
     public static func condition(deviceUDID: String) -> NetworkCondition? {
@@ -241,9 +244,24 @@ public enum SimulatorNetworkConditioner {
         try? write(nil, deviceUDID: deviceUDID)
     }
 
-    private static func write(_ condition: NetworkCondition?, deviceUDID: String) throws {
+    /// The loopback ports held to the condition — SimTool's proxy's — kept
+    /// across conditions set and cleared until the server that set them stops.
+    public static func setConditionedLoopbackPorts(_ ports: [UInt16], deviceUDID: String) {
+        let file = directory(deviceUDID: deviceUDID).appendingPathComponent("condition.json")
+        guard !ports.isEmpty || FileManager.default.fileExists(atPath: file.path) else { return }
+        try? write(condition(deviceUDID: deviceUDID), deviceUDID: deviceUDID, loopbackPorts: ports.map(Int.init))
+    }
+
+    static func loopbackPorts(deviceUDID: String) -> [Int] {
+        guard let data = try? Data(contentsOf: directory(deviceUDID: deviceUDID).appendingPathComponent("condition.json")),
+              let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return [] }
+        return stored.loopbackPorts ?? []
+    }
+
+    private static func write(_ condition: NetworkCondition?, deviceUDID: String, loopbackPorts: [Int]? = nil) throws {
         let directory = directory(deviceUDID: deviceUDID)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ports = loopbackPorts ?? Self.loopbackPorts(deviceUDID: deviceUDID)
         let stored = Stored(
             active: condition != nil,
             condition: condition,
@@ -252,7 +270,8 @@ public enum SimulatorNetworkConditioner {
             downDelayMs: condition?.downDelayMs ?? 0,
             upDelayMs: condition?.upDelayMs ?? 0,
             downLoss: condition?.downLoss ?? 0,
-            upLoss: condition?.upLoss ?? 0
+            upLoss: condition?.upLoss ?? 0,
+            loopbackPorts: ports.isEmpty ? nil : ports
         )
         try JSONEncoder().encode(stored).write(to: directory.appendingPathComponent("condition.json"), options: .atomic)
     }

@@ -44,7 +44,7 @@ simtool --version
 ```
 
 Or pin the version per project with [mise](https://mise.jdx.dev):
-`mise use github:platacard/SimTool@1.3.0`. Manual downloads, checksums and
+`mise use github:platacard/SimTool@1.4.0`. Manual downloads, checksums and
 prerequisites: [docs/install.md](docs/install.md).
 
 ## Quick start
@@ -84,7 +84,7 @@ simtool serve --device "My iPhone" --web           # a paired iPhone, through AX
 Link the libraries in debug builds (iOS 17 or later), pinned to the release of SimTool:
 
 ```swift
-.package(url: "https://github.com/platacard/SimTool.git", exact: "1.3.0"),
+.package(url: "https://github.com/platacard/SimTool.git", exact: "1.4.0"),
 ```
 
 ```swift
@@ -115,6 +115,8 @@ Launch, `simtool serve --app`. See
 - [Building and launching apps](docs/app-build.md) — builds, caching, Xcode over
   MCP, launch arguments
 - [The network logger SDK](docs/network-logger.md)
+- [SimTool's proxy](docs/proxy.md) — the app's traffic decrypted and logged
+  without code in its network layer
 - [Model state inspector](docs/state-inspector.md)
 - [Project config](docs/project-config.md) — `.simtool/config.yml`, launch
   profiles, deeplinks, the build cache

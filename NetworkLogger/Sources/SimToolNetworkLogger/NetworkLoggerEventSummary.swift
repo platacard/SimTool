@@ -25,12 +25,14 @@ public extension NetworkLoggerEvent {
     }
 
     var displayStatus: String {
+        // A backend that sends an empty `grpc-message` says nothing more.
         if let stream {
-            return [stream.code.map(String.init), stream.reason].compactMap { $0 }.joined(separator: " ")
+            return [stream.code.map(String.init), stream.reason].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
         }
         if networkProtocol == .grpc {
             return [response?.grpcStatusCode, response?.grpcStatusMessage]
                 .compactMap { $0 }
+                .filter { !$0.isEmpty }
                 .joined(separator: " ")
         }
         return response?.statusCode.map(String.init) ?? response?.status ?? ""

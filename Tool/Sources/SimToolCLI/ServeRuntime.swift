@@ -29,7 +29,8 @@ func runViewer(
     allowedOrigins: [String] = [],
     installSources: [BuildURLPrefix] = [],
     streamSettings: StreamSettings = .standard,
-    appLoggers: AppLoggers = AppLoggers()
+    appLoggers: AppLoggers = AppLoggers(),
+    intercept: Bool = true
 ) async throws {
     let id = sessionId ?? UUID().uuidString
     // SimTool holds the simulator it serves from here on, whoever booted it:
@@ -44,6 +45,7 @@ func runViewer(
     // Open to the network, the server's own address is loopback: the network
     // has a door of its own.
     let exposure = network ? try await prepareNetworkExposure(tls: projectConfig?.server.tls) : nil
+    let proxy = await prepareProxySettings(config: projectConfig, intercept: intercept)
     let config = StreamServerConfig(
         host: network ? "127.0.0.1" : host,
         port: port,
@@ -61,7 +63,8 @@ func runViewer(
         allowedOrigins: allowedOrigins,
         installSources: installSources,
         streamSettings: streamSettings,
-        appLoggers: appLoggers
+        appLoggers: appLoggers,
+        proxy: proxy
     )
     let server = try await startStreamServer(config: config, reclaimPort: reclaimPort, asleep: startAsleep ? ServerPower.asleepNotice(device) : nil)
     var session = SessionInfo(
@@ -78,7 +81,7 @@ func runViewer(
     session.asleep = startAsleep
     try SessionStore.shared.write(session)
     installSignalTrap(sessionId: id, server: server)
-    let networkLines = exposure.map { networkSummary($0, server: server) } ?? []
+    let networkLines = (exposure.map { networkSummary($0, server: server) } ?? []) + proxySummary(proxy)
     if printSessionJSON {
         try printJSON(session)
         for line in networkLines { FileHandle.standardError.write(Data((line + "\n").utf8)) }
@@ -112,6 +115,28 @@ func runViewer(
         detail: "Start the server again — this page reconnects by itself."
     ))
     exit(0)
+}
+
+/// SimTool's proxy for the project, when `network.intercept` names hosts and
+/// `--no-intercept` was not given: its interception authority made (or the
+/// one on disk taken) before the server starts. A failure leaves the proxy
+/// decrypting nothing, said on stderr, rather than failing the server.
+func prepareProxySettings(config: ProjectConfig?, intercept: Bool) async -> ProxySettings? {
+    guard let network = config?.network else { return nil }
+    guard intercept, !network.intercept.isEmpty else { return ProxySettings(network: network, authority: nil) }
+    do {
+        let authority = try await InterceptionAuthority.loadOrCreate(patterns: network.intercept, label: MacNetworkAddresses.currentName() ?? "this Mac")
+        return ProxySettings(network: network, authority: authority)
+    } catch {
+        FileHandle.standardError.write(Data("SimTool's proxy decrypts nothing: its interception authority could not be made: \(error.localizedDescription)\n".utf8))
+        return ProxySettings(network: network, authority: nil)
+    }
+}
+
+/// The line `serve` prints for the proxy in proxy mode.
+func proxySummary(_ proxy: ProxySettings?) -> [String] {
+    guard let proxy, proxy.intercepts else { return [] }
+    return ["Proxy: decrypting \(proxy.network.intercept.joined(separator: ", ")) for the apps SimTool launches — the `proxy` tool (`simtool mcp --all-tools`) shows what it sees"]
 }
 
 /// What opening the server to the network takes: a certificate for this

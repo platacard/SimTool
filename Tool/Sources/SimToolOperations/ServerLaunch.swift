@@ -79,6 +79,7 @@ public enum ServerAutostart {
         config: String?,
         app: String? = nil,
         asleep: Bool = false,
+        noIntercept: Bool = false,
         executable: URL = SelfExecutable.url
     ) async throws -> (session: SessionInfo, note: String) {
         var attempt = parameters
@@ -91,6 +92,7 @@ public enum ServerAutostart {
                     app: app,
                     verbose: false,
                     reclaimPort: false,
+                    noIntercept: noIntercept,
                     config: config,
                     asleep: asleep,
                     executable: executable
@@ -152,6 +154,7 @@ public func detachedServerArguments(
     reclaimPort: Bool,
     noNetwork: Bool = false,
     noState: Bool = false,
+    noIntercept: Bool = false,
     config: String?,
     idleTimeout: String? = nil,
     asleep: Bool = false,
@@ -168,6 +171,7 @@ public func detachedServerArguments(
     if !reclaimPort { args.append("--no-reclaim") }
     if noNetwork { args.append("--no-network") }
     if noState { args.append("--no-state") }
+    if noIntercept { args.append("--no-intercept") }
     if let config, !config.isEmpty { args += ["--config", config] }
     if let idleTimeout, !idleTimeout.isEmpty { args += ["--idle-timeout", idleTimeout] }
     if asleep { args.append("--asleep") }
@@ -275,6 +279,7 @@ public func launchDetachedServer(
     reclaimPort: Bool = true,
     noNetwork: Bool = false,
     noState: Bool = false,
+    noIntercept: Bool = false,
     config: String? = nil,
     idleTimeout: String? = nil,
     asleep: Bool = false,
@@ -297,6 +302,7 @@ public func launchDetachedServer(
         reclaimPort: reclaimPort,
         noNetwork: noNetwork,
         noState: noState,
+        noIntercept: noIntercept,
         config: config,
         idleTimeout: idleTimeout,
         asleep: asleep,

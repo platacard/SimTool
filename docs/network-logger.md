@@ -67,9 +67,13 @@ happened, on the logger's own task, and never affect the app's networking;
 parameters whose names look secret (`authorization`, `cookie`, `…token…`,
 `…secret…`, `api-key`, `password`) are redacted on the device. Bodies and
 payloads are kept as a bounded preview (2 KB by default) when
-`captureBodyPreviews` is on, as it is for a logger SimTool armed. Mock rules
-answer the calls an app's interceptor asks `MockStore` about — gRPC today;
-other protocols and streams are reported, not mocked.
+`captureBodyPreviews` is on, as it is for a logger SimTool armed. Without
+SimTool's proxy, mock rules answer the calls an app's interceptor asks
+`MockStore` about (polled by `MockRulePoller`, deprecated) — unary gRPC only.
+With the proxy no interceptor is needed: it logs every call it decrypts and
+answers mock rules on the wire, unary and streaming gRPC, HTTP and
+WebSockets ([SimTool's proxy](proxy.md)). That is the way to go for a new
+app; the logger stays for what the proxy cannot see.
 
 ## How SimTool arms it
 
@@ -90,6 +94,17 @@ TestFlight, and App Store builds never auto-enable, and an explicit
 `--env SIMTOOL_NETWORK_LOGGER=1 --env SIMTOOL_SERVER_URL=…` (see
 [Building and launching apps](app-build.md)).
 
+## SimTool's proxy instead
+
+A project that names its backend hosts in `network.intercept` gets its app's
+calls from SimTool's proxy instead ([SimTool's proxy](proxy.md)): no
+interceptor, any protocol on HTTP/2, the app's network layer untouched. The app
+calls `SimToolProxy.routeConnections()` once at its start, in the simulator as
+on a device, and SimTool launches it with `SIMTOOL_NETWORK_LOGGER=0` — the
+logger stays off, whatever its version, and the calls are not shown twice. The
+logger is still the way to report what the proxy cannot see: a protocol over
+Bluetooth or a local socket, a call the app answers itself.
+
 ## On a physical device
 
 On an iPhone or iPad SimTool launches from `serve --device <device> --network`,
@@ -99,7 +114,8 @@ device's own loopback; the device has to trust SimTool's certificate
 
 The same launch carries `SIMTOOL_PROXY_URL`: a proxy through the Mac, so the
 app reaches backends the Mac reaches — over its VPN — without one on the
-device. `SimToolProxy` routes the app's Network.framework connections through
+device. In proxy mode the same route is how the app's calls are decrypted and
+logged, in the simulator too, where the proxy is on the Mac's loopback. `SimToolProxy` routes the app's Network.framework connections through
 it — URLSession, and SwiftNIO on Network.framework (gRPC, Connect) — once,
 before the first connection:
 
@@ -124,7 +140,7 @@ server, so pin the package to the release SimTool is — with a mise pin,
 the same number in both places:
 
 ```swift
-.package(url: "https://github.com/platacard/SimTool.git", exact: "1.3.0"),
+.package(url: "https://github.com/platacard/SimTool.git", exact: "1.4.0"),
 ```
 
 The network logger reports its release to the server with every event batch

@@ -802,7 +802,7 @@ const isSoftKeyboardChord = (event) => event.code === "KeyK" && event.metaKey &&
 const isPasteChord = (event) => event.code === "KeyV" && event.metaKey && !event.ctrlKey && !event.altKey;
 
 function modalOpen() {
-  return !$("menu").hidden || !$("launchMenu").hidden || !$("paletteScrim").hidden || !$("dialogScrim").hidden || !$("procsScrim").hidden || !$("networkScrim").hidden || !$("notePop").hidden;
+  return !$("menu").hidden || !$("launchMenu").hidden || !$("paletteScrim").hidden || !$("dialogScrim").hidden || !$("procsScrim").hidden || !$("networkScrim").hidden || !$("pictureScrim").hidden || !$("notePop").hidden;
 }
 
 function popupOpen() {

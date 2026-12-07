@@ -7,13 +7,22 @@ enum NetworkPages {
     /// Where a device downloads SimTool's certificate authority: over plain
     /// HTTP from the network too, so a device can trust it before HTTPS.
     static let authorityPath = "/simtool-ca.cer"
+    /// Where a test device downloads SimTool's interception authority: what
+    /// the proxy decrypts an app's traffic to the project's hosts with.
+    static let interceptionAuthorityPath = "/simtool-interception-ca.cer"
+
+    /// What the page says about the interception authority.
+    struct Interception {
+        var fingerprint: String?
+        var hosts: [String]
+    }
 
     static let contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
     /// For a plain `http://` request from the network: SimTool answers the
     /// network over HTTPS only. `secureURL` was built from a Host header the
     /// policy allows (letters, digits and host punctuation only).
-    static func landing(secureURL: String, offersAuthority: Bool) -> String {
+    static func landing(secureURL: String, offersAuthority: Bool, interception: Interception? = nil) -> String {
         let install = offersAuthority ? """
         <h2>First time on this device: trust SimTool's certificate</h2>
         <p><a class="button" href="\(authorityPath)">Download the certificate</a></p>
@@ -24,12 +33,22 @@ enum NetworkPages {
         </ul>
         <p class="note">Before turning its trust on, check that the device shows the SHA-256 fingerprint <code>simtool serve</code> printed and the viewer on that Mac shows under <b>Network</b>. The certificate can vouch only for local names (<code>.local</code>) and private addresses, and only that Mac holds its key.</p>
         """ : ""
+        let decrypt = interception.map { interception in
+            """
+            <h2>On a test device: let SimTool read your app's traffic</h2>
+            <p>SimTool's proxy decrypts what the app it launches sends to \(interception.hosts.map { "<code>\($0)</code>" }.joined(separator: ", ")) — for its Network tab and mocks — with a second authority of its own.</p>
+            <p><a class="button" href="\(interceptionAuthorityPath)">Download the interception authority</a></p>
+            <p>Install it as above, then turn on <i>SimTool interception CA</i> in Certificate Trust Settings. Its fingerprint: <code>\(interception.fingerprint ?? "—")</code>.</p>
+            <p class="note"><b>Test devices only.</b> Trusted, it holds for every app on the device, a release build of the same app included: whoever had that Mac's key could read their traffic to those hosts. It can vouch for those hosts alone. Remove it in Settings → General → VPN &amp; Device Management.</p>
+            """
+        } ?? ""
         return page(title: "SimTool", body: """
         <h1>SimTool opens over HTTPS</h1>
         <p>The simulator's stream needs a secure page. Open</p>
         <p><a class="button" href="\(secureURL)">\(secureURL)</a></p>
         <p>— or scan the QR code under <b>Network</b> in the viewer on the Mac that runs SimTool.</p>
         \(install)
+        \(decrypt)
         """)
     }
 

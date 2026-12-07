@@ -88,7 +88,7 @@ move and what the device settings change: [what the tools do](tools.md).
 | --- | --- |
 | `project_status` | The project at a glance: config (simulator, app, launch profiles, deeplinks, server port), YAML tests, the project's running server, the simulator's state, this session's jobs. The first call to make. |
 | `project_init` | Write a starter `.simtool/config.yml`, detecting the workspace and scheme; `skill` (`local`, `global`) installs the `simtool-test` skill, `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
-| `doctor` | Tooling checks: simctl, AXe, the developer frameworks, foldable simulators, paired devices, the app's network logger. `device` adds AXe's readiness check of a physical device. |
+| `doctor` | Tooling checks: simctl, AXe, the developer frameworks, foldable simulators, paired devices, the app's network logger, and in proxy mode the proxy and its protobuf schemas. `device` adds AXe's readiness check of a physical device. |
 | `devices`, `sessions` | Simulators and physical devices; running SimTool servers. |
 | `app_build` | Build the project's app with the checksum cache ([building apps](app-build.md)). A job when it runs long. |
 | `app_launch` | Build if needed, install and launch; `profile` picks a launch profile, `vars` fills its `${VAR}`s, `launchArguments` and `env` add to it. With the project's server running, the app's network and state loggers are armed to report to it (`server: ""` launches without them). |
@@ -98,8 +98,9 @@ move and what the device settings change: [what the tools do](tools.md).
 | `input_tap`, `input_long_press`, `input_swipe`, `input_scroll`, `input_type`, `input_paste`, `input_button`, `input_keyboard` | Drive the screen — by accessibility `id` or `label` where the tool takes one, else by point in screen points. |
 | `tap_and_wait` | A tap and the wait for what it should bring, in one call; what matched before the tap does not count. |
 | `logs_tail`, `logs_follow` | A few seconds of the simulator's log, scoped to the app; and log lines the project's server captures, read on from a cursor. |
-| `network_events` | The app's calls, from the project's server or the app's own container: one line of facts a call (`brief`) unless `brief: false`; `method` picks the calls of one gRPC method or HTTP path. |
-| `mock_set`, `mock_list`, `mock_remove`, `mock_clear` | Mock rules on the project's server. |
+| `network_events` | The app's calls, from the project's server — its proxy's or the app's logger's — or the app's own container: one line of facts a call (`brief`) unless `brief: false`; `method` picks the calls of one gRPC method or HTTP path. |
+| `mock_set`, `mock_list`, `mock_remove`, `mock_clear` | Mock rules on the project's server; in proxy mode HTTP answers, bytes, an error's trailers, the backend's own answer held back and a cut-off request too ([SimTool's proxy](proxy.md#mocks)). |
+| `network_stream` | The gRPC streams and WebSockets open through SimTool's proxy, and a message put into one, an end with a status, a cut-off; a close, a drop or a Centrifugo publication on a socket ([SimTool's proxy](proxy.md#grpc-streams)). |
 | `test_run`, `test_list` | Run a YAML test and read its `verdict`; list the recorded sessions ([tests](tests.md)). |
 | `server_start`, `server_stop` | The project's SimTool server — viewer, mocks, loggers, log capture — started in the background on the first free port from the configured one, or the one already running; it outlives the session. `server_stop` stops it. |
 | `job_wait`, `job_cancel` | The answer of a call that outlived its wait; stopping it. |
@@ -115,6 +116,7 @@ the agent tokens in every tool list:
 | `input_fling`, `input_drag`, `input_rotate`, `input_pose` | A flick lifted in motion, a long-press-and-drag, the device's orientation, an iPhone Duo's fold. |
 | `app_test`, `app_install`, `app_info`, `app_cache_prune` | `xcodebuild test`; install a `.app`, `.ipa` or `.tar`; an installed app's card; prune the managed DerivedData. |
 | `network_snapshot`, `network_condition` | Network lines of the system log; a bad network (3G, Edge, 100% loss, …) for the apps SimTool launches. |
+| `proxy` | What SimTool's proxy decrypts, the hosts it saw and gave up on, its protobuf schemas; a host decrypted again, the schemas rebuilt, its interception authorities ([SimTool's proxy](proxy.md)). |
 | `ui`, `debug`, `biometrics`, `push`, `status_bar`, `location`, `settings`, `permissions`, `keychain`, `camera` | The simulator's settings and switches ([device settings](tools.md#device-settings)), the camera ([camera](tools.md#the-camera-and-the-network)). |
 | `device_slim` | Turn off the background services an app under test does not need ([a slim simulator](tools.md#a-slim-simulator)). |
 | `ps`, `kill`, `reap` | SimTool's processes and the orphans among them, stopping one, and a sweep of the simulators it holds ([processes](usage.md#simtool-processes)). |
@@ -139,7 +141,7 @@ From `.simtool/config.yml` ([project config](project-config.md)), read on every
 - the tests under `.simtool/tests` are listed in `test_run`'s description;
 - the project's running server (`server.port`) is where `mock_*` and
   `network_events` go, and what `app_launch` arms the app's loggers to report
-  to, without being told.
+  to, without being told — in proxy mode, whose proxy the app goes through.
 
 ## Long calls
 

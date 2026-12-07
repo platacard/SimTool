@@ -49,6 +49,8 @@ GET /api/v1/logs/simtool?since=<cursor>&limit=500
 GET /api/v1/network?seconds=2&limit=200
 POST /api/v1/network/events
 GET /api/v1/network/events?protocol=<name>&session=<id>&since=<iso8601>&limit=200
+GET /api/v1/network/events/<id>/image?side=response|request
+GET /api/v1/network/image?url=<link>
 DELETE /api/v1/network/launches/<launch id>
 POST /api/v1/state/events
 GET /api/v1/state/events?since=<cursor>&limit=500
@@ -57,6 +59,19 @@ GET /api/v1/mocks?since=<generation>
 DELETE /api/v1/mocks
 DELETE /api/v1/mocks/<id>
 GET /api/v1/mocks/ack
+GET /api/v1/proxy
+POST /api/v1/proxy/reset
+POST /api/v1/proxy/launch
+POST /api/v1/proxy/protobuf/refresh
+GET /api/v1/network/streams
+POST /api/v1/network/streams/<session>/inject
+POST /api/v1/network/streams/<session>/end
+POST /api/v1/network/streams/<session>/reset
+POST /api/v1/network/streams/<session>/send
+POST /api/v1/network/streams/<session>/close
+POST /api/v1/network/streams/<session>/drop
+POST /api/v1/network/streams/<session>/centrifugo/publish
+POST /api/v1/network/streams/<session>/centrifugo/disconnect
 GET /api/v1/activity?since=<revision>&limit=200
 POST /api/v1/activity
 GET /api/v1/tests/definitions
@@ -629,3 +644,86 @@ socket also carries a reader's own stream's `got` and `pace`
 (`/stream.avcc?sid=` above).
 
 `SimToolClient` exposes these routes as typed async Swift calls.
+
+## SimTool's proxy
+
+`GET /api/v1/proxy` answers what the server's proxy does ([SimTool's
+proxy](proxy.md)): `active`, `intercepting` (proxy mode: it decrypts the
+project's hosts), its loopback `port`, the `intercept` list, the interception
+`authority` (`certificate` path, `fingerprint`, name `constraints`), every
+`hosts` entry it saw with its `mode` (`mitm`, `blind`, `degraded` with a
+`reason` and `since`) and `connections`, the last `launches` it was given
+(`bundleId`, `pid`, `connections`), and `warnings` — an app that never went
+through it since its launch, a host it gave up decrypting. The `network`
+topic of `GET /api/v1/events` carries the same as `proxy` when it changes.
+
+`POST /api/v1/proxy/reset` with `{"host": "api.example.com"}` puts a host the
+proxy gave up on back on decryption; without `host`, every one. It answers the
+hosts reset.
+
+`POST /api/v1/proxy/launch` with `{"bundleId": "…", "udid": "…"}` answers the
+variables a launch of that app made outside the server (a test run, a script)
+adds in proxy mode — `{"intercepting": true, "environment": {"SIMTOOL_PROXY_URL": …,
+"SIMTOOL_NETWORK_LOGGER": "0"}}` — after giving the server's simulator the
+interception authority; `intercepting: false` and no variables otherwise, with
+a `reason` when proxy mode is on but this launch cannot go through it (a
+`udid` of another device, a simulator that could not take the authority).
+Without `udid` the launch is taken to be on the server's simulator.
+Telling the server of the launch afterwards (`POST /api/v1/app/launched`, with
+those variables and the pid) lets it attribute the app's calls to its launch.
+
+`POST /api/v1/proxy/protobuf/refresh` builds the project's protobuf schemas
+again with `network.protobuf.generate`, whatever the cache key says, and
+answers their state: `{state, key, reason, messages, methods, warnings}` —
+`ready`, `stale` (an earlier set in use, the last build failed), `building`,
+`failed` (none: messages show as numbered fields). `GET /api/v1/proxy` carries
+the same as `schemas`.
+
+In proxy mode `POST /api/v1/mocks` checks a rule as it arrives: a gRPC rule
+with a JSON `body` (or `matchBody`) needs the schemas, and the body is written
+into the response type of every method its `method` glob matches — 400 with
+the method and the path to the bad field when it does not fit. The answer
+carries `warnings` (a `host` the proxy does not decrypt). `GET /api/v1/mocks`
+carries `hits`, how many times each rule answered; an app's own poller (a
+request with `since` or `loggerVersion`) is not given the rules only the proxy
+can give (`passthrough`, `reset`, `bodyBase64`, an HTTP status or headers). The
+rule model's proxy-only fields: `match.host`, `match.protocol`,
+`match.httpMethod`, `response.bodyBase64`, `response.httpStatus`,
+`response.headers`, `response.passthrough`, `response.reset`.
+
+A picture a call carried — told by its bytes, whatever its `Content-Type`:
+PNG, JPEG, GIF, WebP, AVIF, HEIC, BMP, ICO or SVG — is kept whole beside the
+log, which holds only its start; `rawMetadata.images` names the sides it was
+kept for. `GET /api/v1/network/events/<id>/image?side=response` (or
+`request`) answers it as itself, while it is among the pictures of the latest
+calls (64 MB of them), else `404`. `GET /api/v1/network/image?url=<link>`
+fetches the picture an http or https link points to from the Mac — at most
+10 MB, without the Mac's cookies, and only when the bytes are a picture
+(`415` otherwise, `502` when the link answers an error); it is open on the Mac
+itself only, never over the network. Both answer as an attachment that runs
+nothing, so a picture opened on its own is never a page.
+
+`GET /api/v1/network/streams` lists the gRPC streams open through the proxy:
+`session` (the `stream.sessionId` of their events), `path`, `host`,
+`mockRuleId` when a rule answers it, `since`. On one of them:
+
+- `POST …/streams/<session>/inject` with `{"message": {…}}` (or the JSON as a
+  string) or `{"bodyBase64": "…"}` puts a message into the app's side, between
+  the backend's messages;
+- `POST …/end` with `{"status": "unavailable", "message": "…", "trailers":
+  {…}}` ends the app's side with that status and cancels the backend's;
+- `POST …/reset` cuts the stream off.
+
+A session that has ended answers an error saying so. A rule's `stream` steps:
+`[{message | bodyBase64, delayMs, end: {grpcStatus, message, trailers}, hold}]`.
+
+A WebSocket session (`kind: websocket`, with its `subprotocol`) takes instead:
+
+- `POST …/send` with `{"direction": "in"|"out", "text": "…"}` or
+  `"bodyBase64"` — a message to the app (`in`) or to the backend (`out`);
+- `POST …/close` (or `…/centrifugo/disconnect`) with `{"code": 3005,
+  "reason": "…"}` — a close frame to the app, the backend's side closed;
+- `POST …/drop` — both connections dropped without a close frame;
+- `POST …/centrifugo/publish` with `{"channel": "…", "data": {…} | "text",
+  "tags": {…}}` — a publication into a Centrifugo channel, to the app, without
+  an offset.

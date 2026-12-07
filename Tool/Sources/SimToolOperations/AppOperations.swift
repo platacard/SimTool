@@ -1,4 +1,5 @@
 import Foundation
+import SimToolClient
 import SimToolCore
 
 /// A launch, asked for: the app built from the project (or from a named
@@ -90,7 +91,7 @@ public enum AppOperations {
         let selection = try request.build.selection(project: context.project)
         let cache = buildCache(context)
         let device = try await resolveDeviceToDrive(request.device, context: context)
-        let launchEnvironment = try launchEnvironment(
+        var launchEnvironment = try launchEnvironment(
             given: given,
             server: request.loggerServer,
             physicalDevice: device.isPhysical,
@@ -104,14 +105,25 @@ public enum AppOperations {
         let relay = ProgressStatusRelay(prefix: stage, update: context.progress)
         context.progress("Launching on \(device.name)…")
         let arguments = request.effectiveArguments
-        let payload = try await SimulatorAppLifecycleClient.launch(
-            selection: selection,
+        let built = try await SimulatorAppLifecycleClient.build(
+            selection: selection.targeting(device),
+            force: request.build.force,
+            cache: cache,
+            progress: { relay.send($0) }
+        )
+        // In proxy mode the server's proxy logs and mocks the app's calls: the
+        // launch goes through it, the app's own network logger off — as a test
+        // run's and the viewer's launches do.
+        let proxyAnswer = device.isPhysical ? nil : await proxyLaunch(bundleId: built.bundleIdentifier, udid: device.udid, server: request.loggerServer)
+        let proxy = proxyAnswer?.intercepting == true ? proxyAnswer?.environment : nil
+        launchEnvironment.merge(proxy ?? [:]) { _, proxy in proxy }
+        let payload = try await SimulatorAppLifecycleClient.installAndLaunch(
+            build: built,
             device: device,
             launchEnvironment: launchEnvironment,
             launchArguments: arguments,
             force: request.build.force,
             cache: cache,
-            buildProgress: { relay.send($0) },
             progress: { context.progress($0) }
         )
         let bundleId = payload.build.bundleIdentifier
@@ -139,6 +151,11 @@ public enum AppOperations {
                 .filter { launchEnvironment[$0.1] == "1" }.map(\.0)
             context.note("Loggers: \(armed.isEmpty ? "none" : armed.joined(separator: ", ")) → \(reportsTo)")
         }
+        if proxy != nil {
+            context.note("SimTool's proxy logs and mocks the app's calls (proxy mode): its own network logger is off.")
+        } else if let reason = proxyAnswer?.reason {
+            context.note("Launched without SimTool's proxy: \(reason). Only the app's own network logger, if it has one, reports its calls, and the proxy's mocks do not answer them.")
+        }
         if let deeplink = request.deeplinkAfterLaunch {
             await openProfileDeeplink(deeplink, profile: request.profile?.profile, device: device, context: context)
         }
@@ -155,6 +172,17 @@ public enum AppOperations {
         } catch {
             context.note("The profile's deeplink \(url) did not open: \((error as? SimToolError)?.message ?? error.localizedDescription)")
         }
+    }
+
+    /// What a launch of `bundleId` on `udid` gets from the proxy of the
+    /// server at `server` in proxy mode — its `SIMTOOL_PROXY_URL`, the network
+    /// logger off — once the server gave its simulator the interception
+    /// authority; a launch on another device, or on one that could not be
+    /// given it, gets nothing and why. Nil without a server, or when it does
+    /// not answer.
+    static func proxyLaunch(bundleId: String, udid: String, server: String?) async -> ProxyLaunchEnvironmentPayload? {
+        guard let server, !server.isEmpty, let url = URL(string: server) else { return nil }
+        return try? await SimToolClient(baseURL: url).proxyLaunchEnvironment(app: bundleId, udid: udid)
     }
 
     /// The variables an app is launched with: what the call gave over the

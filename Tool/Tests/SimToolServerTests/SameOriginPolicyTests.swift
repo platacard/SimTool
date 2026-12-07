@@ -206,6 +206,7 @@ final class MacOnlyRouteTests: XCTestCase {
         for (method, path, headers) in [
             ("POST", "/api/v1/processes/123/kill", host), ("POST", "/api/v1/processes/kill-orphans", host), ("DELETE", "/api/v1/processes", host),
             ("POST", "/api/v1/camera/webcam", host), ("POST", "/api/v1/app/reveal", host), ("POST", "/api/v1/app/install", json),
+            ("GET", "/api/v1/network/image", host),
         ] {
             let reason = policy.rejection(method: method, path: path, headers: headers, door: .network)
             XCTAssertTrue(reason?.contains("open on the Mac itself") == true, "\(method) \(path): \(reason ?? "let through")")
@@ -219,6 +220,8 @@ final class MacOnlyRouteTests: XCTestCase {
         XCTAssertNil(policy.rejection(method: "POST", path: "/api/v1/app/install", headers: host.merging(["content-type": "application/octet-stream"]) { $1 }, door: .network))
         XCTAssertNil(policy.rejection(method: "POST", path: "/api/v1/camera", headers: host, door: .network))
         XCTAssertNil(policy.rejection(method: "POST", path: "/api/v1/device", headers: host, door: .network))
+        // A picture a call carried is the log's, not the Mac's network.
+        XCTAssertNil(policy.rejection(method: "GET", path: "/api/v1/network/events/abc/image", headers: host, door: .network))
     }
 }
 

@@ -9,7 +9,8 @@ enum SimulatorNetworkConditionerSource {
     // SIMTOOL_NETCOND_DIR:
     //
     //   condition.json   {"active": true, "downKbps": 780, "upKbps": 330,
-    //                     "downDelayMs": 100, "upDelayMs": 100, "downLoss": 0, "upLoss": 0}
+    //                     "downDelayMs": 100, "upDelayMs": 100, "downLoss": 0, "upLoss": 0,
+    //                     "loopbackPorts": [52011]}
     //                    read again whenever it changes (looked at every 0.5 s)
     //   clients/<pid>.json  this app, rewritten every 2 s: it has the conditioner
     //
@@ -35,7 +36,9 @@ enum SimulatorNetworkConditionerSource {
     // connection on one queue, and a wait there would stall them all. Changes
     // reach connections already open. QUIC (UDP 443) is refused, so HTTP/3
     // falls back to TCP, which is held to the condition; loopback (SimTool's
-    // loggers), other UDP and blocking sockets pass untouched.
+    // loggers), other UDP and blocking sockets pass untouched — but for the
+    // loopback ports the condition names (SimTool's proxy, which carries all
+    // of an app's traffic in proxy mode), which are held like the network.
 
     #include <CoreFoundation/CoreFoundation.h>
     #include <arpa/inet.h>
@@ -58,8 +61,12 @@ enum SimulatorNetworkConditionerSource {
     #define LANE_CAP (512 * 1024)
     #define GIVE_UP 60.0
 
+    #define MAX_PORTS 8
+
     typedef struct {
         int active;
+        int ports[MAX_PORTS];           // loopback ports held to the condition
+        int port_count;
         double down_bps, up_bps;        // bytes per second, 0 = any
         double down_delay, up_delay;    // seconds
         double down_loss, up_loss;      // 0…1
@@ -141,9 +148,17 @@ enum SimulatorNetworkConditionerSource {
 
     // ---- the call ----
 
+    static int conditioned(const struct sockaddr *address) {
+        if (!loopback(address)) return 1;
+        int port = port_of(address);
+        condition_t now = current();
+        for (int i = 0; i < now.port_count; i++) if (now.ports[i] == port) return 1;
+        return 0;
+    }
+
     int simtool_connect(int s, const struct sockaddr *address, socklen_t length) {
         if (atomic_load(&relay_ready) && address && (address->sa_family == AF_INET || address->sa_family == AF_INET6)
-            && !loopback(address) && length <= sizeof(struct sockaddr_storage)) {
+            && conditioned(address) && length <= sizeof(struct sockaddr_storage)) {
             int type = 0;
             socklen_t typelen = sizeof(type);
             if (getsockopt(s, SOL_SOCKET, SO_TYPE, &type, &typelen) == 0) {
@@ -542,6 +557,15 @@ enum SimulatorNetworkConditionerSource {
             next.up_delay = number(json, "upDelayMs") / 1000;
             next.down_loss = number(json, "downLoss") / 100;
             next.up_loss = number(json, "upLoss") / 100;
+            const char *ports = strstr(json, "\"loopbackPorts\"");
+            ports = ports ? strchr(ports, '[') : NULL;
+            while (ports && next.port_count < MAX_PORTS) {
+                char *end;
+                long port = strtol(ports + 1, &end, 10);
+                if (end == ports + 1) break;
+                if (port > 0 && port < 65536) next.ports[next.port_count++] = (int)port;
+                ports = (*end == ',') ? end : NULL;
+            }
         }
         pthread_mutex_lock(&cond_lock);
         cond = next;

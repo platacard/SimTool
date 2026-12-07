@@ -52,6 +52,8 @@ public struct NetworkBriefEvent: Codable, Equatable, Sendable {
     public var mockRuleId: String?
     public var error: String?
     public var launchId: Int?
+    /// A stream's or a socket's session: what `network_stream` acts on.
+    public var session: String?
 }
 
 public struct NetworkBriefPayload: Codable, Equatable, Sendable {
@@ -83,7 +85,11 @@ public enum NetworkOperations {
     /// from the app's own container on the simulator, which needs `app`.
     public static func events(_ request: NetworkEventsRequest, server: URL?, context: OperationContext) async throws -> NetworkEventsAnswer {
         let networkProtocol = request.networkProtocol.map { NetworkLoggerProtocol($0) }
-        let fetchLimit = request.method == nil ? request.limit : everyEvent
+        // SimTool's proxy logs every connection it lets through to a host it
+        // does not decrypt — analytics, ads, CDNs — as a `tunnel` row; among
+        // the app's calls they are noise, so only `protocol: tunnel` asks for them.
+        let hidesTunnels = networkProtocol == nil
+        let fetchLimit = request.method == nil && !hidesTunnels ? request.limit : everyEvent
         var payload: NetworkLoggerEventsPayload
         if let server {
             payload = try await SimToolClient(baseURL: server).networkLoggerEvents(
@@ -104,17 +110,21 @@ public enum NetworkOperations {
                 filter: NetworkLoggerEventFilter(networkProtocol: networkProtocol, session: request.session, since: request.since, limit: fetchLimit)
             )
         }
-        if let method = request.method {
-            payload = filter(payload, method: method, limit: request.limit)
+        if request.method != nil || hidesTunnels {
+            payload = filter(payload, method: request.method, hidingTunnels: hidesTunnels, limit: request.limit)
         }
         return request.brief ? .brief(brief(payload)) : .events(payload)
     }
 
     /// The latest `limit` events whose request — as the viewer shows it: a
-    /// gRPC method, an HTTP method and URL, a stream's channel — contains `method`.
-    public static func filter(_ payload: NetworkLoggerEventsPayload, method: String, limit: Int) -> NetworkLoggerEventsPayload {
+    /// gRPC method, an HTTP method and URL, a stream's channel — contains
+    /// `method` (any, without one); `hidingTunnels` leaves out the proxy's
+    /// `tunnel` rows.
+    public static func filter(_ payload: NetworkLoggerEventsPayload, method: String?, hidingTunnels: Bool = false, limit: Int) -> NetworkLoggerEventsPayload {
         let matching = payload.events.filter { event in
-            [event.displayRequest, event.request.path, event.request.url]
+            if hidingTunnels, event.networkProtocol.rawValue == "tunnel" { return false }
+            guard let method else { return true }
+            return [event.displayRequest, event.request.path, event.request.url]
                 .contains { $0?.localizedCaseInsensitiveContains(method) == true }
         }
         return NetworkLoggerEventsPayload(events: Array(matching.suffix(max(0, limit))), warnings: payload.warnings)
@@ -138,7 +148,8 @@ public enum NetworkOperations {
                     mocked: event.mocked,
                     mockRuleId: event.mockRuleId,
                     error: event.error?.message,
-                    launchId: event.launchId
+                    launchId: event.launchId,
+                    session: event.stream?.sessionId
                 )
             },
             warnings: payload.warnings

@@ -1,4 +1,5 @@
 import SimToolCore
+import SimToolNetworkLogger
 import XCTest
 
 final class TestDefinitionParserTests: XCTestCase {
@@ -730,7 +731,96 @@ final class TestDefinitionParserTests: XCTestCase {
         steps:
           - wait: 1
         """)) { error in
-            XCTAssertTrue("\(error)".contains("exactly one of `body` or `error`"))
+            XCTAssertTrue("\(error)".contains("exactly one of `body`, `error`"), "\(error)")
+        }
+    }
+
+    // SimTool's proxy answers more than a JSON body or a gRPC error.
+    func testParsesProxyMocks() throws {
+        let test = try TestDefinitionParser.parse("""
+        mocks:
+          - method: "/v1/profile"
+            host: "api.example.com"
+            status: 503
+            headers: { Retry-After: "5" }
+            body: { error: maintenance }
+          - method: "*/GetFeed"
+            passthrough: true
+            delay: 3000
+          - method: "*/GetBalance"
+            reset: true
+            times: 1
+          - method: "*/GetAvatar"
+            bodyBase64: "CgVoZWxsbw=="
+            trailers: { x-cache: hit }
+          - method: "/v1/orders"
+            protocol: http
+            httpMethod: post
+            status: 204
+        steps:
+          - wait: 1
+        """)
+        let http = test.mocks[0].draft
+        XCTAssertEqual(http.match.host, "api.example.com")
+        XCTAssertEqual(http.response.httpStatus, 503)
+        XCTAssertEqual(http.response.headers, ["Retry-After": "5"])
+        XCTAssertEqual(http.response.bodyJSON, "{\"error\":\"maintenance\"}")
+        XCTAssertEqual(test.mocks[1].draft.response.passthrough, true)
+        XCTAssertEqual(test.mocks[1].draft.delayMs, 3000)
+        XCTAssertEqual(test.mocks[2].draft.response.reset, true)
+        XCTAssertEqual(test.mocks[3].draft.response.bodyBase64, "CgVoZWxsbw==")
+        XCTAssertEqual(test.mocks[3].draft.response.trailers, ["x-cache": "hit"])
+        XCTAssertEqual(test.mocks[4].draft.match.networkProtocol, "http")
+        XCTAssertEqual(test.mocks[4].draft.match.httpMethod, "POST")
+        XCTAssertEqual(test.mocks[4].draft.response.httpStatus, 204)
+        XCTAssertTrue(test.mocks.allSatisfy { $0.draft.response.kind == .success })
+
+        // A rule of before reads as it did: nothing of the proxy's is set.
+        let old = try TestDefinitionParser.parse("""
+        mocks:
+          - method: "*/GetPromo"
+            body: { items: [] }
+        steps:
+          - wait: 1
+        """).mocks[0].draft
+        XCTAssertEqual(old, MockRuleDraft(match: MockMatch(method: "*/GetPromo"), response: MockResponse(kind: .success, bodyJSON: "{\"items\":[]}")))
+    }
+
+    func testParsesStreamMocks() throws {
+        let test = try TestDefinitionParser.parse("""
+        mocks:
+          - method: "*/Watch"
+            stream:
+              - message: { name: one }
+                delay: 500
+              - bodyBase64: "CgVoZWxsbw=="
+              - end: { status: unavailable, message: gone, trailers: { x-a: b } }
+          - method: "*/Events"
+            stream:
+              - message: '{"id":"1"}'
+              - hold: true
+        steps:
+          - wait: 1
+        """)
+        let steps = try XCTUnwrap(test.mocks[0].draft.response.stream)
+        XCTAssertEqual(steps[0], MockStreamStep(message: "{\"name\":\"one\"}", delayMs: 500))
+        XCTAssertEqual(steps[1].bodyBase64, "CgVoZWxsbw==")
+        XCTAssertEqual(steps[2].end, MockStreamEnd(grpcStatus: "unavailable", message: "gone", trailers: ["x-a": "b"]))
+        XCTAssertEqual(test.mocks[1].draft.response.stream?.last?.hold, true)
+        XCTAssertThrowsError(try TestDefinitionParser.parse("mocks:\n  - method: \"*/X\"\n    stream:\n      - end: exploded\nsteps:\n  - wait: 1\n"))
+        XCTAssertThrowsError(try TestDefinitionParser.parse("mocks:\n  - method: \"*/X\"\n    stream:\n      - sing: true\nsteps:\n  - wait: 1\n"))
+    }
+
+    func testRejectsBrokenProxyMocks() {
+        for (rule, says) in [
+            ("bodyBase64: \"not base64!\"", "not base64"),
+            ("status: 999\n    body: {}", "HTTP status"),
+            ("protocol: smtp\n    body: {}", "grpc or http"),
+            ("passthrough: true\n    reset: true", "exactly one of"),
+        ] {
+            XCTAssertThrowsError(try TestDefinitionParser.parse("mocks:\n  - method: \"*/X\"\n    \(rule)\nsteps:\n  - wait: 1\n"), rule) { error in
+                XCTAssertTrue("\(error)".contains(says), "\(rule): \(error)")
+            }
         }
     }
 

@@ -48,6 +48,11 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-argument-parser", .upToNextMajor(from: "1.8.1")),
         .package(url: "https://github.com/httpswift/swifter.git", from: "1.5.0"),
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.0.0"),
+        // The proxy's MITM: TLS on bytes that arrived through a CONNECT, HTTP/2
+        // ended on both sides, HTTP/1.1 and WebSocket frames.
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.65.0"),
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.27.0"),
+        .package(url: "https://github.com/apple/swift-nio-http2.git", from: "1.33.0"),
     ],
     targets: [
         .target(
@@ -84,6 +89,21 @@ let package = Package(
             dependencies: []
         ),
         .target(
+            name: "SimToolProxy",
+            dependencies: [
+                "SimToolCore",
+                .product(name: "SimToolNetworkLogger", package: "SimTool"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOWebSocket", package: "swift-nio"),
+                .product(name: "NIOTLS", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "NIOHTTP2", package: "swift-nio-http2"),
+                .product(name: "NIOHPACK", package: "swift-nio-http2"),
+            ]
+        ),
+        .target(
             name: "SimToolServer",
             dependencies: [
                 "SimToolCore",
@@ -92,6 +112,7 @@ let package = Package(
                 .product(name: "SimToolStateLogger", package: "SimTool"),
                 "SimToolStream",
                 "SimToolWeb",
+                "SimToolProxy",
                 .product(name: "Swifter", package: "swifter"),
             ]
         ),
@@ -134,6 +155,7 @@ let package = Package(
                 "SimToolStream",
                 .product(name: "SimToolNetworkLogger", package: "SimTool"),
                 "SimToolServer",
+                "SimToolProxy",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
@@ -162,6 +184,21 @@ let package = Package(
                 .product(name: "SimToolStateLogger", package: "SimTool"),
                 "SimToolServer",
             ]
+        ),
+        .testTarget(
+            name: "SimToolProxyTests",
+            dependencies: [
+                "SimToolProxy",
+                "SimToolCore",
+                .product(name: "SimToolNetworkLogger", package: "SimTool"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOWebSocket", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "NIOHTTP2", package: "swift-nio-http2"),
+            ],
+            exclude: ["Protobuf/Fixtures"]
         ),
         .testTarget(
             name: "SimToolOperationsTests",

@@ -53,8 +53,9 @@ struct SameOriginPolicy: Sendable {
     /// Why a route that acts on the Mac itself — not on the simulator — is
     /// refused from the network: stopping SimTool's processes (other servers
     /// among them), the Mac's camera, its Finder, and fetching a URL from the
-    /// Mac's own network — unless builds may come from somewhere, and then
-    /// only from there (`remoteInstallRejection`). Nil when the route is open
+    /// Mac's own network: a picture a link in a call names, and a build —
+    /// unless builds may come from somewhere, and then only from there
+    /// (`remoteInstallRejection`). Nil when the route is open
     /// to the network — reading the process list and what the Mac's memory
     /// and CPU go to is.
     func macOnly(method: String, path: String, headers: [String: String]) -> String? {
@@ -68,6 +69,8 @@ struct SameOriginPolicy: Sendable {
             what = "Showing files in the Mac's Finder"
         } else if method == "POST", path == "/api/v1/app/install", Self.isJSON(headers), installSources.isEmpty {
             return Self.installFromURLOnTheMac
+        } else if method == "GET" || method == "HEAD", path == "/api/v1/network/image" {
+            what = "Fetching a picture from a link on the Mac's network"
         } else {
             what = nil
         }
