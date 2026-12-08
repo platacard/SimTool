@@ -769,15 +769,17 @@ final class ProjectConfigLoaderTests: XCTestCase {
         let detected = ProjectConfigTemplate.Detected(workspace: "MyApp.xcworkspace", project: nil, scheme: "MyApp")
         let yaml = ProjectConfigTemplate.render(detected)
 
-        XCTAssertTrue(yaml.contains("simulator: booted"), yaml)
         XCTAssertTrue(yaml.contains("workspace: MyApp.xcworkspace"), yaml)
         XCTAssertTrue(yaml.contains("scheme: MyApp"), yaml)
-        XCTAssertTrue(yaml.contains("# idleTimeout: 15m"), "the idle timeout is there to change: \(yaml)")
+        let local = ProjectConfigTemplate.renderLocal()
+        XCTAssertTrue(local.contains("simulator: booted"), local)
+        XCTAssertTrue(local.contains("# idleTimeout: 15m"), "the idle timeout is there to change: \(local)")
 
-        // The rendered starter config is structurally valid: it decodes and
-        // passes loader validation (placeholders are non-empty).
+        // The rendered starter configs are structurally valid: they decode
+        // (placeholders are non-empty), the simulator in the personal one.
         let raw = try YAMLDecoder().decode(RawProjectConfig.self, from: yaml)
-        XCTAssertEqual(raw.simulator?.trimmingCharacters(in: .whitespaces), "booted")
+        XCTAssertNil(raw.simulator, "the shared config names no machine's simulator")
+        XCTAssertEqual(try YAMLDecoder().decode(RawProjectConfig.self, from: local).simulator, "booted")
         XCTAssertEqual(raw.build?.scheme, "MyApp")
         XCTAssertEqual(raw.build?.workspace, "MyApp.xcworkspace")
         XCTAssertNil(raw.build?.project)
@@ -787,7 +789,7 @@ final class ProjectConfigLoaderTests: XCTestCase {
         let yaml = ProjectConfigTemplate.render(ProjectConfigTemplate.Detected())
         // Still valid YAML that decodes with a scheme placeholder present.
         let raw = try YAMLDecoder().decode(RawProjectConfig.self, from: yaml)
-        XCTAssertEqual(raw.simulator?.trimmingCharacters(in: .whitespaces), "booted")
+        XCTAssertNotNil(raw.bundleId)
         XCTAssertNotNil(raw.build?.scheme)
         XCTAssertFalse((raw.build?.scheme ?? "").isEmpty)
     }

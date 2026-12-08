@@ -104,6 +104,7 @@ public enum DiagnosticsOperations {
         if let mine = context.project.server, let url = URL(string: mine.api) {
             proxy = await ProxyOperations.status(server: url)
         }
+        checks.append(projectConfigCheck(context.project))
         checks.append(networkLoggerCheck(await networkLoggerReport(context.project), proxyMode: proxy?.intercepting == true))
         if let proxy {
             checks += proxyChecks(proxy)
@@ -112,6 +113,30 @@ public enum DiagnosticsOperations {
             checks.append(await deviceReadiness(device))
         }
         return DoctorReport(checks: checks)
+    }
+
+    /// The project's config: which files were read, in which format, what
+    /// the personal file changes — or why it could not be read.
+    public static func projectConfigCheck(_ project: ProjectContext) -> ToolCheck {
+        let name = "project config"
+        if let error = project.configError {
+            return ToolCheck(name: name, available: false, detail: error, status: "error")
+        }
+        guard let config = project.config else {
+            return ToolCheck(name: name, available: true, detail: "No \(ProjectConfigLoader.displayPath) or \(SimToolDirectory.localConfigFileName) here or above: tools take `device`, and project_init writes both.", status: "none")
+        }
+        let files = config.files
+        var detail = [files.summary]
+        if let local = files.local.map({ ($0 as NSString).lastPathComponent }), files.shared != nil {
+            let overlay = files.overlay
+            var changes: [String] = []
+            if !overlay.overrides.isEmpty { changes.append("overrides \(overlay.overrides.joined(separator: ", "))") }
+            if !overlay.removes.isEmpty { changes.append("removes \(overlay.removes.joined(separator: ", "))") }
+            if !overlay.adds.isEmpty { changes.append("adds \(overlay.adds.joined(separator: ", "))") }
+            if !changes.isEmpty { detail.append("\(local) \(changes.joined(separator: "; "))") }
+        }
+        detail += files.hints
+        return ToolCheck(name: name, available: true, detail: detail.joined(separator: ". "), status: "loaded")
     }
 
     /// AXe's own readiness check of one physical device, and what to do if it is not ready.

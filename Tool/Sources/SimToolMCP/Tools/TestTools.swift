@@ -153,7 +153,7 @@ enum TestTools {
             .flag("noSession", "Run the test without recording a session."),
             .choice("evidence", "Evidence to collect alongside the run: none, failure or full.", TestEvidenceLevel.allCases.map(\.rawValue), default: TestEvidenceLevel.failure.rawValue),
             .integer("repeat", "Run the test this many times; the report says how many runs held the claim.", default: 1),
-            .string("config", "Path to .simtool/config.yml, for launch profiles and the default app, in place of this project's own."),
+            .string("config", "Path to .simtool/config.yml (its config.local.yml beside it is read over it), for launch profiles and the default app, in place of this project's own."),
             .strings("var", "Override a ${VAR} as NAME=value. Wins over the test's `variables:` and over the environment; a list."),
             .flag("stopServer", "Stop a server this run started once it finishes. Off by default: the viewer is served by it, and the run is what you want to look at."),
             .flag("noBuild", "Skip the build: judge whatever is installed on the device. By default the run rebuilds and reinstalls when the sources changed, before it records anything."),
@@ -194,7 +194,7 @@ enum TestTools {
         summary: "List recorded test sessions of this project's server.",
         annotations: .reads,
         parameters: [
-            .string("config", "Path to .simtool/config.yml, naming the project whose sessions to list."),
+            .string("config", "Path to .simtool/config.yml (or config.local.yml beside it), naming the project whose sessions to list."),
             .server,
         ],
         run: { arguments, context in

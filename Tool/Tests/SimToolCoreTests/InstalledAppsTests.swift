@@ -133,7 +133,7 @@ final class InstalledAppsTests: XCTestCase {
         let history = AppLaunchHistory(simtoolDirectory: simtool, deviceUDID: "00008150-000A1B2C3D4E5F60")
         XCTAssertEqual(history.file.path, simtool.appendingPathComponent("launch-history/00008150-000A1B2C3D4E5F60.json").path)
         history.record(.init(bundleId: "com.example.app", environment: ["TOKEN": "x"], by: .agent))
-        XCTAssertEqual(try String(contentsOf: simtool.appendingPathComponent(".gitignore"), encoding: .utf8), "*\n",
+        XCTAssertEqual(try String(contentsOf: simtool.appendingPathComponent(".gitignore"), encoding: .utf8), SimToolDirectory.gitignoreContents,
                        "the environment it keeps never reaches git")
         XCTAssertEqual(history.entries.first?.by, .agent)
     }

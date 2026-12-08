@@ -754,6 +754,10 @@ public enum SimulatorAppBuildFingerprinter {
             let path = root + "/" + relativePath
             if isUnder(path, anyOf: excludedRoots) { return }
             if !tracked, isExcluded(relativePath: relativePath) { return }
+            // SimTool's own folder holds no input of the app even when a
+            // project commits it: its shared config and its tests change
+            // what SimTool does, not what the build makes.
+            if isInSimToolDirectory(relativePath: relativePath) { return }
             if ignored, !isIgnoredBuildInput(relativePath: relativePath) { return }
             // Directories (submodules) and stale index entries (deleted or
             // renamed files) have no regular file to hash.
@@ -854,6 +858,11 @@ public enum SimulatorAppBuildFingerprinter {
     /// path is relative to.
     private static func isExcluded(relativePath: String) -> Bool {
         relativePath.split(separator: "/").contains { excludedDirectoryNames.contains(String($0)) }
+    }
+
+    /// Whether a path lies in a `.simtool` folder.
+    private static func isInSimToolDirectory(relativePath: String) -> Bool {
+        relativePath.split(separator: "/").dropLast().contains { $0 == SimToolDirectory.directoryName }
     }
 
     /// Whether the file at `relativePath` (relative to the project root, or

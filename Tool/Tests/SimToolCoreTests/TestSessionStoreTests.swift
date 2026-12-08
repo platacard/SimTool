@@ -113,7 +113,7 @@ final class TestSessionStoreTests: XCTestCase {
 
         XCTAssertEqual(
             try String(contentsOf: simtoolDir.appendingPathComponent(".gitignore"), encoding: .utf8),
-            "*\n"
+            SimToolDirectory.gitignoreContents
         )
     }
 

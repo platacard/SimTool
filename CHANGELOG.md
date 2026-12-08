@@ -1,0 +1,41 @@
+# Changelog
+
+What changes between releases, newest first. A release copies its section into
+the GitHub Release notes ([release distribution](docs/release-distribution.md)).
+
+## Unreleased
+
+### The project config in two files: shared `config.yml`, personal `config.local.yml`
+
+- `.simtool/config.yml` is the project's config and can be committed;
+  `.simtool/config.local.yml` beside it is each person's own, never committed,
+  and read over it. Mappings merge key by key, lists are replaced whole, `null`
+  in the personal file removes a shared key; `build.workspace`/`build.project`
+  are one choice, and `network.redact.keys`/`sensitiveOptions` add up. Either
+  file may be missing: a single `config.yml` works as before.
+- `--config <path>` reads the file's `.local` pair beside it too
+  (`foo.yml` → `foo.local.yml`).
+- `version:` names the config format (1; absent is 1). A newer format than this
+  SimTool reads is a config error that says to update SimTool; the two files must
+  not disagree.
+- A new `.simtool/.gitignore` keeps everything but `config.yml` (and itself) out
+  of git. An existing one is not rewritten — an older SimTool's `*` ignores
+  `config.yml` too: replace it to commit the config.
+- `project_init` writes both files, whichever is missing: the shared one with
+  `version: 1`, the app and its build; the personal one with the simulator. In a
+  project that commits `config.yml`, it writes only this checkout's
+  `config.local.yml`.
+- `project_status` and `doctor` say which files were read, their format, what
+  the personal file overrides, removes or adds, and which of its lines repeat
+  the shared file. Config errors name the file the value is in.
+- A committed `.simtool/` no longer counts in the app's build fingerprint:
+  editing the shared config or a YAML test does not rebuild the app.
+
+**Moving a project to a shared `config.yml`.** Where everybody has a personal,
+git-ignored `.simtool/config.yml`, the pull that brings a committed one replaces
+it without a word. Before pulling it, rename yours:
+`mv .simtool/config.yml .simtool/config.local.yml`. This SimTool also copies an
+untracked `config.yml` into `config.local.yml` the first time it reads it in a
+git work tree (only when there is no `config.local.yml`), and says so — but only
+in a checkout where it runs before the pull. See [project
+config](docs/project-config.md#moving-to-a-shared-configyml).

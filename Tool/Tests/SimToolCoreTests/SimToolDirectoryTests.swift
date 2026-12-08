@@ -49,7 +49,38 @@ final class SimToolDirectoryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: simtool.path, isDirectory: &isDirectory))
         XCTAssertTrue(isDirectory.boolValue)
         let gitignore = simtool.appendingPathComponent(".gitignore")
-        XCTAssertEqual(try String(contentsOf: gitignore, encoding: .utf8), "*\n")
+        XCTAssertEqual(try String(contentsOf: gitignore, encoding: .utf8), SimToolDirectory.gitignoreContents)
+    }
+
+    // What git makes of the new folder's .gitignore: the shared config and
+    // the .gitignore itself can be committed, nothing else in the folder can.
+    func testTheGitignoreLetsOnlyTheSharedConfigIntoGit() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/git"), "git not available")
+        let simtool = root.appendingPathComponent(".simtool", isDirectory: true)
+        try SimToolDirectory.ensure(simtool)
+        XCTAssertEqual(git(["init", "-q"]), 0)
+        func ignored(_ path: String) -> Bool { git(["check-ignore", "-q", "--no-index", path]) == 0 }
+        XCTAssertFalse(ignored(".simtool/config.yml"))
+        XCTAssertFalse(ignored(".simtool/.gitignore"))
+        for path in [".simtool/config.local.yml", ".simtool/build/input-hashes.tsv", ".simtool/test-sessions/s1/report.json",
+                     ".simtool/launch-history/A.json", ".simtool/tests/smoke.yml", ".simtool/tests/config.yml"] {
+            XCTAssertTrue(ignored(path), path)
+        }
+        XCTAssertFalse(SimToolDirectory.hasLegacyGitignore(simtool))
+        try Data(SimToolDirectory.legacyGitignoreContents.utf8).write(to: simtool.appendingPathComponent(".gitignore"))
+        XCTAssertTrue(SimToolDirectory.hasLegacyGitignore(simtool))
+    }
+
+    private func git(_ arguments: [String]) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", root.path] + arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.environment = ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "HOME": root.path]
+        do { try process.run() } catch { return -1 }
+        process.waitUntilExit()
+        return process.terminationStatus
     }
 
     func testEnsureKeepsExistingGitignore() throws {
@@ -67,7 +98,7 @@ final class SimToolDirectoryTests: XCTestCase {
         try SimToolDirectory.ensureEnclosing(nested)
 
         let gitignore = root.appendingPathComponent(".simtool/.gitignore")
-        XCTAssertEqual(try String(contentsOf: gitignore, encoding: .utf8), "*\n")
+        XCTAssertEqual(try String(contentsOf: gitignore, encoding: .utf8), SimToolDirectory.gitignoreContents)
     }
 
     func testEnsureEnclosingIsNoOpOutsideSimtool() throws {

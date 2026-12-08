@@ -219,7 +219,7 @@ public enum AppOperations {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         config: ProjectConfig?
     ) throws -> ResolvedLaunch {
-        guard let config else { throw SimToolError("No .simtool/config.yml here, so no launch profiles.") }
+        guard let config else { throw SimToolError("No .simtool/config.yml or config.local.yml here, so no launch profiles.") }
         let profile = try config.profile(named: name)
         let values = environment.merging(variables) { _, own in own }
         return try ResolvedLaunch(profile: profile.name, arguments: profile.arguments, environment: profile.environment, deeplink: profile.deeplink)

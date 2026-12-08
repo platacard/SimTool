@@ -155,11 +155,13 @@ struct RawProjectNetworkConfig: Decodable {
         var decoder: String?
     }
 
-    func validated(fileName: String, resolve: (String) -> String?) throws -> ProjectNetworkConfig {
+    /// The section validated. `fileName` names the file a key under `network`
+    /// came from (`["intercept"]`), for the message.
+    func validated(fileName: ([String]) -> String, resolve: (String) -> String?) throws -> ProjectNetworkConfig {
         var intercept: [String] = []
         for entry in self.intercept ?? [] {
             if let problem = ProjectNetworkConfig.problem(with: entry) {
-                throw SimToolError("`network.intercept` entry '\(entry)' in \(fileName): \(problem).")
+                throw SimToolError("`network.intercept` entry '\(entry)' in \(fileName(["intercept"])): \(problem).")
             }
             let normalized = entry.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if !intercept.contains(normalized) { intercept.append(normalized) }
@@ -168,7 +170,7 @@ struct RawProjectNetworkConfig: Decodable {
         if let raw = self.protobuf {
             let generate = raw.generate?.trimmingCharacters(in: .whitespacesAndNewlines)
             if let generate, !generate.isEmpty, !generate.contains("{output}") {
-                throw SimToolError("`network.protobuf.generate` in \(fileName) must write the set to {output}.")
+                throw SimToolError("`network.protobuf.generate` in \(fileName(["protobuf", "generate"])) must write the set to {output}.")
             }
             protobuf = ProjectNetworkConfig.Protobuf(
                 generate: generate?.isEmpty == false ? generate : nil,
@@ -177,13 +179,13 @@ struct RawProjectNetworkConfig: Decodable {
             )
         }
         if let preview = previewBytes, preview < 256 || preview > 4 * 1_048_576 {
-            throw SimToolError("`network.previewBytes` in \(fileName) must be between 256 and 4194304.")
+            throw SimToolError("`network.previewBytes` in \(fileName(["previewBytes"])) must be between 256 and 4194304.")
         }
         var websocket: [ProjectNetworkConfig.WebSocketDecoder] = []
         for (index, raw) in (self.websocket ?? []).enumerated() {
             guard let path = raw.path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty,
                   let decoder = raw.decoder?.trimmingCharacters(in: .whitespacesAndNewlines), !decoder.isEmpty else {
-                throw SimToolError("`network.websocket[\(index)]` in \(fileName) needs `path` and `decoder`.")
+                throw SimToolError("`network.websocket[\(index)]` in \(fileName(["websocket"])) needs `path` and `decoder`.")
             }
             websocket.append(.init(path: path, decoder: decoder.lowercased()))
         }

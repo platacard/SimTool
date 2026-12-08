@@ -31,35 +31,56 @@ public struct ProjectInitRequest: Sendable, Equatable {
 
 /// What `project_init` answers.
 public struct ProjectInitResult: Encodable, Sendable {
+    /// The shared `config.yml`.
     public var configPath: String
+    /// The personal `config.local.yml` beside it.
+    public var localConfigPath: String
     public var workspace: String?
     public var project: String?
     public var scheme: String?
+    /// Whether the shared `config.yml` is new.
     public var created: Bool
+    /// Whether the personal `config.local.yml` is new.
+    public var localCreated: Bool
     public var skills: [AgentSkillInstaller.Installation]
 }
 
 public enum ProjectOperations {
-    /// Scaffolds a starter `.simtool/config.yml` in the project's directory,
-    /// detecting the workspace and scheme where possible, and installs the agent
-    /// skill when asked to.
+    /// Scaffolds a starter config in the project's directory — the shared
+    /// `.simtool/config.yml` and the personal `config.local.yml` beside it,
+    /// whichever is missing — detecting the workspace and scheme where
+    /// possible, and installs the agent skill when asked to.
     public static func initialize(_ request: ProjectInitRequest, context: OperationContext) throws -> ProjectInitResult {
         let directory = context.project.directory
         let simtoolDirectory = directory.appendingPathComponent(SimToolDirectory.directoryName, isDirectory: true)
         let configURL = simtoolDirectory.appendingPathComponent(SimToolDirectory.configFileName)
-        let alreadyExists = FileManager.default.fileExists(atPath: configURL.path)
-        // Running it again just to install the skill is legitimate, so an
-        // existing config only stops the call when there is nothing else to do.
-        let writesConfig = !alreadyExists || request.force
-        if !writesConfig, request.skill == .none {
-            throw SimToolError("\(ProjectConfigLoader.displayPath) already exists. Edit it, pass `force` to overwrite, or pass `skill` (local or global) to just install the agent skill.")
+        let localURL = simtoolDirectory.appendingPathComponent(SimToolDirectory.localConfigFileName)
+        let sharedExists = FileManager.default.fileExists(atPath: configURL.path)
+        let localExists = FileManager.default.fileExists(atPath: localURL.path)
+        // A project that commits its config.yml leaves the personal file to
+        // each checkout: init writes what is missing. Running it again just
+        // to install the skill is legitimate, so existing files only stop the
+        // call when there is nothing else to do.
+        let writesShared = !sharedExists || request.force
+        let writesLocal = !localExists || request.force
+        if !writesShared, !writesLocal, request.skill == .none {
+            throw SimToolError("\(ProjectConfigLoader.displayPath) and \(SimToolDirectory.localConfigFileName) already exist. Edit them, pass `force` to overwrite both, or pass `skill` (local or global) to just install the agent skill.")
         }
 
         let detected = ProjectConfigTemplate.detect(in: directory)
-        if writesConfig {
-            // Creates `.simtool/` and its self-ignoring `.gitignore` (never clobbered).
+        let legacyGitignore = SimToolDirectory.hasLegacyGitignore(simtoolDirectory)
+        if writesShared || writesLocal {
+            // Creates `.simtool/` and its `.gitignore` (never clobbered).
             try SimToolDirectory.ensure(simtoolDirectory)
+        }
+        if writesShared {
             try Data(ProjectConfigTemplate.render(detected).utf8).write(to: configURL, options: [.atomic])
+        }
+        if writesLocal {
+            // A simulator the project's config.yml names stays its own: a
+            // line in the personal file would replace it.
+            let sharedSetsSimulator = !writesShared && ProjectConfigTemplate.namesSimulator(configURL)
+            try Data(ProjectConfigTemplate.renderLocal(sharedSetsSimulator: sharedSetsSimulator).utf8).write(to: localURL, options: [.atomic])
         }
 
         let installations = try AgentSkillInstaller.install(
@@ -68,12 +89,18 @@ public enum ProjectOperations {
             projectDirectory: directory,
             force: request.force
         )
-        if writesConfig {
+        if writesShared {
             context.note("Set `bundleId` in \(ProjectConfigLoader.displayPath) to the app's bundle identifier.")
             if detected.scheme == nil { context.note("Set `build.scheme` to the app scheme.") }
             if detected.workspace == nil && detected.project == nil {
                 context.note("Set `build.workspace` or `build.project`.")
             }
+            context.note("Commit \(ProjectConfigLoader.displayPath) (and .simtool/.gitignore) to share it; \(ProjectConfigLoader.localDisplayPath) is this machine's and stays out of git.")
+        } else if writesLocal {
+            context.note("Wrote \(ProjectConfigLoader.localDisplayPath) for this machine; the project's \(ProjectConfigLoader.displayPath) was left as it is.")
+        }
+        if legacyGitignore {
+            context.note("\(SimToolDirectory.directoryName)/.gitignore is an older SimTool's and keeps config.yml out of git too; to commit config.yml, replace its `*` with:\n\(SimToolDirectory.gitignoreContents)")
         }
         if installations.contains(where: { $0.outcome == .conflict }) {
             context.note("A skill you edited was kept as it is: pass `force` to replace it.")
@@ -82,10 +109,12 @@ public enum ProjectOperations {
             // Normalized the same way the skill paths are, so one list does
             // not hold `/tmp/x` next to `/private/tmp/y`.
             configPath: FilePathDisplay.normalized(configURL),
+            localConfigPath: FilePathDisplay.normalized(localURL),
             workspace: detected.workspace,
             project: detected.project,
             scheme: detected.scheme,
-            created: writesConfig && !alreadyExists,
+            created: writesShared && !sharedExists,
+            localCreated: writesLocal && !localExists,
             skills: installations
         )
     }

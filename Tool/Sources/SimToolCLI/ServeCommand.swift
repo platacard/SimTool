@@ -32,7 +32,7 @@ struct Serve: AsyncParsableCommand {
     @Flag(help: "Open the server to the local network: an iPhone, an iPad or another Mac opens the viewer over HTTPS at the address printed on start; this Mac keeps plain HTTP on 127.0.0.1. Defaults to `server.network` from .simtool/config.yml.")
     var network = false
 
-    @Option(help: "Path to the project config supplying the defaults above. Defaults to .simtool/config.yml discovered from the working directory upward; serve also works without one.")
+    @Option(help: "Path to the project config supplying the defaults above; its .local pair beside it (foo.yml → foo.local.yml) is read over it. Defaults to .simtool/config.yml and config.local.yml discovered from the working directory upward; serve also works without one.")
     var config: String?
 
     @Flag(help: "Start in the background and print session details.")
