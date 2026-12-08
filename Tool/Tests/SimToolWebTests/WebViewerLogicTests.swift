@@ -128,6 +128,29 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "formatMediaDuration(Infinity)"), "", "a live stream has no length")
     }
 
+    // The viewer lets go of the lines a mute covers as the server does: the
+    // subsystem and the category whole, the text anywhere, all without case.
+    func testAMuteCoversTheLinesTheServerLeavesOut() throws {
+        let context = try makeContext()
+        let line = "{subsystem: 'com.example.app', category: 'Network', message: 'Stream received message: Prices'}"
+        for rule in ["{category: 'network'}", "{subsystem: 'COM.EXAMPLE.APP'}", "{contains: 'STREAM RECEIVED'}", "{category: 'Network', contains: 'Prices'}"] {
+            XCTAssertEqual(value(context, "String(logMuteMatches(\(rule), \(line)))"), "true", rule)
+        }
+        for rule in ["{category: 'Net'}", "{subsystem: 'com.example'}", "{category: 'Network', contains: 'Orders'}", "{}", "{contains: ''}", "null"] {
+            XCTAssertEqual(value(context, "String(logMuteMatches(\(rule), \(line)))"), "false", rule)
+        }
+        XCTAssertEqual(value(context, "String(logMuteMatches({category: 'Network'}, {message: 'no category'}))"), "false")
+        XCTAssertEqual(value(context, "logMuteLabel({subsystem: 'com.example.app', category: 'Network', contains: 'Stream received'})"), "com.example.app · Network · “Stream received”")
+        XCTAssertEqual(value(context, "logMutesYaml([{id: 'm1', category: 'Network', contains: 'Stream \"received\"', source: 'server'}, {subsystem: 'com.example.analytics'}])"), """
+        logs:
+          mute:
+            - category: "Network"
+              contains: "Stream \\"received\\""
+            - subsystem: "com.example.analytics"
+
+        """)
+    }
+
     // An eye goes after a link straight to a picture, not after any link.
     func testALinkToAPictureIsOneWhosePathEndsInAPicturesExtension() throws {
         let context = try makeContext()

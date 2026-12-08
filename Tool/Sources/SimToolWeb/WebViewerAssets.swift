@@ -6987,6 +6987,38 @@ enum WebViewerAssets {
           const pad = (number) => String(number).padStart(2, "0");
           return hours ? hours + ":" + pad(minutes) + ":" + pad(rest) : minutes + ":" + pad(rest);
         }
+
+        // ---- Lines the capture does not keep ----
+
+        // Whether a mute covers a log line, as the server decides it: `subsystem` and
+        // `category` whole, `contains` anywhere in the message, all without regard to
+        // case. A rule that names nothing covers nothing.
+        function logMuteMatches(rule, entry) {
+          if (!rule || !(rule.subsystem || rule.category || rule.contains)) return false;
+          const same = (value, wanted) => String(value || "").toLowerCase() === String(wanted).toLowerCase();
+          if (rule.subsystem && !same(entry.subsystem, rule.subsystem)) return false;
+          if (rule.category && !same(entry.category, rule.category)) return false;
+          if (rule.contains && String(entry.message || "").toLowerCase().indexOf(String(rule.contains).toLowerCase()) === -1) return false;
+          return true;
+        }
+
+        // A mute as a menu reads it: `com.example.app · Network · “Stream received”`.
+        function logMuteLabel(rule) {
+          const parts = [rule.subsystem, rule.category].filter(Boolean);
+          if (rule.contains) parts.push("“" + (rule.contains.length > 40 ? rule.contains.slice(0, 39) + "…" : rule.contains) + "”");
+          return parts.join(" · ");
+        }
+
+        // The mutes as `logs.mute` of a project's config — to paste into
+        // config.local.yml, where they stay past the server.
+        function logMutesYaml(rules) {
+          const lines = ["logs:", "  mute:"];
+          for (const rule of rules) {
+            ["subsystem", "category", "contains"].filter((key) => rule[key])
+              .forEach((key, index) => lines.push((index ? "      " : "    - ") + key + ": " + JSON.stringify(rule[key])));
+          }
+          return lines.join("\n") + "\n";
+        }
         """#
 
     static let jsLogsJs = #"""
@@ -7002,6 +7034,8 @@ enum WebViewerAssets {
           cursor: null,
           captureStarted: false,
           dropped: 0,
+          muted: 0,            // lines the server's mutes kept out of the capture
+          mutes: [],           // those mutes, as the server last said them
           levels: Object.assign({ Debug: true, Info: true, Default: true, Error: true, Fault: true }, stored("logs.levels", {})),
           follow: true,
           unseen: 0,
@@ -7032,6 +7066,13 @@ enum WebViewerAssets {
           listLabel: "Log lines",
           toolbar: [logsSources, logsFilter.field, logsLevels, el("span", { class: "ptool-spacer" }), logsFilter.help, logsFollow, logsClear]
         });
+        // The status line is drawn again with every line; its button for the lines not
+        // captured stays the same element, so a click lands and its menu has an anchor.
+        const logsGuideText = el("span", { class: "guide-part" });
+        const logsMutedButton = el("button", { type: "button", hidden: true, title: "Lines the capture does not keep — capture them again, or copy the rules for the config" });
+        const logsGuideLive = el("span", { class: "guide-part" });
+        logsView.guide.append(logsGuideText, logsMutedButton, logsGuideLive);
+
         logsView.listWrap.append(logsNew);
 
         // Columns a person moves, sizes, shows and hides; the layout is kept (see createColumnHeader).
@@ -7197,14 +7238,16 @@ enum WebViewerAssets {
           renderLogsSources();
           const times = rows.length ? [rows[0].timestamp, rows[rows.length - 1].timestamp] : null;
           const own = ownSource();
-          logsView.guide.innerHTML = guideHTML([
+          logsGuideText.innerHTML = guideHTML([
             times ? "<b>" + escapeHTML(formatClock(times[0], true)) + " → " + escapeHTML(formatClock(times[1], true)) + "</b>" : "",
             formatCount(rows.length) + " shown",
             own ? (ownLogs.entries.length >= OWN_LOGS_MAX ? "newest " + formatCount(OWN_LOGS_MAX) + " kept" : "")
               : !reviewActive() && logs.entries.length >= LOGS_MAX ? "newest " + formatCount(LOGS_MAX) + " kept" : "",
-            !own && !reviewActive() && logs.dropped ? '<span title="The capture fell behind and skipped lines">' + plural(logs.dropped, "line dropped by the capture", "lines dropped by the capture") + "</span>" : "",
-            own ? "SimTool's own log" : inspector.attachedApp ? escapeHTML(inspector.attachedApp) : ""
-          ], liveTag(logs.follow ? "following" : "capturing"));
+            !own && !reviewActive() && logs.dropped ? '<span title="The capture fell behind and skipped lines">' + plural(logs.dropped, "line dropped by the capture", "lines dropped by the capture") + "</span>" : ""
+          ]);
+          logsMutedButton.hidden = own || reviewActive() || !(logs.muted || logs.mutes.length);
+          logsMutedButton.textContent = plural(logs.muted, "line not captured", "lines not captured");
+          logsGuideLive.innerHTML = guideHTML([own ? "SimTool's own log" : inspector.attachedApp ? escapeHTML(inspector.attachedApp) : ""], liveTag(logs.follow ? "following" : "capturing"));
         }
 
         // Follow keeps the newest line in view while the list sits at its end. Scrolling
@@ -7255,8 +7298,89 @@ enum WebViewerAssets {
               { icon: "filter", label: "Show only " + entry.subsystem, run: () => logsFilter.addChip("include", entry.subsystem.toLowerCase(), "subsystem") },
               { icon: "close", label: "Hide " + entry.subsystem, run: () => logsFilter.addChip("exclude", entry.subsystem.toLowerCase(), "subsystem") });
           }
+          // Hiding keeps the lines; not capturing them leaves the buffers to the rest.
+          if (!ownSource() && !reviewActive() && entry.source !== "simtool") {
+            const mutes = [];
+            if (selection) mutes.push({ contains: selection });
+            if (entry.category) mutes.push({ subsystem: entry.subsystem || undefined, category: entry.category });
+            if (entry.subsystem) mutes.push({ subsystem: entry.subsystem });
+            if (mutes.length) {
+              items.push("-");
+              for (const rule of mutes) items.push({ icon: "stop", label: "Don't capture " + (rule.contains ? "lines with " : "") + logMuteLabel(rule), run: () => muteLogs(rule) });
+            }
+          }
           return items;
         }
+
+        // ---- Lines the capture does not keep ----
+
+        // Stops capturing lines like `rule`: the server leaves them out as they come
+        // and lets go of the ones it holds, so the buffers keep the rest.
+        async function muteLogs(rule) {
+          try {
+            const mute = await apiJSON("api/v1/logs/mutes", { method: "POST", body: JSON.stringify(rule), headers: { "X-SimTool-Source": "viewer" } });
+            if (!logs.mutes.some((known) => known.id === mute.id)) logs.mutes.push(mute);
+            forgetMutedLines([mute]);
+            toast("Lines like these are no longer captured", { icon: "stop", duration: 6000, action: { label: "Capture again", run: () => unmuteLogs(mute) } });
+          } catch (error) {
+            toast("Could not stop capturing them: " + error.message, { error: true });
+          }
+        }
+
+        async function unmuteLogs(mute) {
+          try {
+            const payload = await apiJSON("api/v1/logs/mutes/" + encodeURIComponent(mute.id), { method: "DELETE", headers: { "X-SimTool-Source": "viewer" } });
+            logs.mutes = payload.mutes;
+            logs.muted = payload.mutedCount;
+            renderLogs();
+            toast("Captured again from now on", { icon: "play" });
+          } catch (error) {
+            toast("Could not capture them again: " + error.message, { error: true });
+          }
+        }
+
+        // The lines a mute covers leave the list: the server no longer has them either.
+        function forgetMutedLines(mutes) {
+          if (!mutes.length) return;
+          const muted = (entry) => mutes.some((mute) => logMuteMatches(mute, entry));
+          const before = logs.entries.length;
+          logs.entries = logs.entries.filter((entry) => !muted(entry));
+          if (logs.selected && muted(logs.selected)) logsList.select(null);
+          // The new lines waiting below were mostly the ones that went.
+          logs.unseen = Math.max(0, logs.unseen - (before - logs.entries.length));
+          if (!logs.unseen) logsNew.hidden = true;
+          else logsNew.innerHTML = icon("follow", "ic-sm") + plural(logs.unseen, "new line", "new lines");
+          renderSoon(renderLogs);
+        }
+
+        // The mutes, each with what it kept out: one set here is taken back from the
+        // menu; the config's stay while the config has them.
+        async function openLogMutesMenu(button) {
+          let payload;
+          try {
+            payload = await apiJSON("api/v1/logs/mutes");
+          } catch (error) {
+            toast("Could not read the mutes: " + error.message, { error: true });
+            return;
+          }
+          logs.mutes = payload.mutes;
+          logs.muted = payload.mutedCount;
+          renderLogs();
+          // The count goes first: a long rule is cut at the menu's edge.
+          const items = [{ caption: "Not captured — pick one to capture it again" }];
+          for (const mute of payload.mutes) {
+            const label = formatCount(mute.mutedCount) + " · " + logMuteLabel(mute);
+            items.push(mute.source === "config"
+              ? { icon: "note", label: label + " (in the config)", disabled: true }
+              : { icon: "play", label, run: () => unmuteLogs(mute) });
+          }
+          if (payload.mutes.length) {
+            items.push("-", { icon: "copy", label: "Copy as config", run: () => copyText(logMutesYaml(payload.mutes), "Copied — paste it into .simtool/config.local.yml") });
+          }
+          openMenuAt(button, items);
+        }
+
+        logsMutedButton.addEventListener("click", () => openLogMutesMenu(logsMutedButton));
 
         function renderLogDetail() {
           const entry = logs.selected;
@@ -7331,6 +7455,8 @@ enum WebViewerAssets {
           if (reset) logs.cursor = null;
           if (payload.removedLaunch != null) logs.entries = logs.entries.filter((entry) => String(entry.launchId) !== String(payload.removedLaunch));
           if (payload.droppedCount != null) logs.dropped = payload.droppedCount;
+          if (payload.mutedCount != null) logs.muted = payload.mutedCount;
+          if (payload.mutes) { logs.mutes = payload.mutes; forgetMutedLines(payload.mutes); }
           if (payload.entries) takeLogLines(payload.entries);
           renderSoon(renderLogs);
         }
@@ -7342,6 +7468,7 @@ enum WebViewerAssets {
           const since = logs.cursor == null ? "" : "&since=" + logs.cursor;
           const payload = await apiJSON("api/v1/logs/capture?limit=500" + since);
           logs.dropped = payload.droppedCount || 0;
+          logs.muted = payload.mutedCount || 0;
           const added = takeLogLines(payload.entries || []);
           if (payload.cursor != null) logs.cursor = Math.max(logs.cursor ?? -1, payload.cursor);
           if (added || inspector.tab === "logs") renderLogs();
@@ -13731,6 +13858,8 @@ enum WebViewerAssets {
         .guide .stale { color: var(--warn); }
         .guide .rec { color: var(--course); }
         .guide button { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+        /* A part drawn again on its own: its spans sit in the line like the others. */
+        .guide .guide-part { display: contents; }
 
         /* Lists: keyed rows, roving focus. */
         .list { position: relative; flex: 1 1 auto; min-height: 60px; overflow: auto; overscroll-behavior: contain; outline: none; }

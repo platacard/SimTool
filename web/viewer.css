@@ -440,6 +440,8 @@ code { font: var(--fs-11)/1.4 var(--font-mono); }
 .guide .stale { color: var(--warn); }
 .guide .rec { color: var(--course); }
 .guide button { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+/* A part drawn again on its own: its spans sit in the line like the others. */
+.guide .guide-part { display: contents; }
 
 /* Lists: keyed rows, roving focus. */
 .list { position: relative; flex: 1 1 auto; min-height: 60px; overflow: auto; overscroll-behavior: contain; outline: none; }

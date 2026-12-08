@@ -46,6 +46,9 @@ GET /api/v1/logs/capture?since=<cursor>&limit=500
 POST /api/v1/logs/capture/stop
 DELETE /api/v1/logs/launches/<launch id>
 GET /api/v1/logs/simtool?since=<cursor>&limit=500
+GET /api/v1/logs/mutes
+POST /api/v1/logs/mutes
+DELETE /api/v1/logs/mutes/<id>
 GET /api/v1/network?seconds=2&limit=200
 POST /api/v1/network/events
 GET /api/v1/network/events?protocol=<name>&session=<id>&since=<iso8601>&limit=200
@@ -440,6 +443,16 @@ stdout/`print`) into a bounded buffer that clients poll incrementally by cursor;
 SimTool's own log in the same shape (`source` `simtool`, `level` `Debug`,
 `Info` or `Error`, the area in `subsystem`) — the server's newest 2,000 lines,
 numbered apart from the app's.
+
+`logs/mutes` are the lines the capture does not keep: the project config's
+`logs.mute` (`source` `config`) and rules set on the running server (`source`
+`server`), each with its `id` and `mutedCount`, the lines it kept out. `POST`
+takes `{"subsystem", "category", "contains"}` — one of them at least —, answers
+the rule (the same rule twice is the one already there) and lets go of the
+held lines it covers; `DELETE` removes a server rule and refuses a config one,
+which goes when the config drops it. The capture's poll and the stream's `logs`
+topic carry `mutedCount`; the topic also sends `mutes` when they change, and a
+viewer drops the lines they cover.
 
 `/api/v1/events` pushes what the viewer's inspector shows as it changes — one
 Server-Sent Events stream per page, with the topics `network`, `logs`,

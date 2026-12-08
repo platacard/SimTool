@@ -33,6 +33,7 @@ in both files alike.
 | `profiles` and `deeplinks` the team uses | `idleTimeout` |
 | `network`: `intercept`, `protobuf`, `redact`, `websocket` | `build.configuration` when you build another one (say, Beta) |
 | `networkLogger`, `stateLogger` | profiles and deeplinks of your own; paths to your own clones |
+| `logs.mute`: log noise everyone gets | `logs.mute`: noise only you mind |
 
 Nothing enforces the split: any key may be in either file.
 
@@ -49,13 +50,15 @@ Nothing enforces the split: any key may be in either file.
 - `null` (or `~`, or nothing after the colon) in `config.local.yml` removes the
   key from `config.yml`: `idleTimeout: null`, `profiles: { team: null }`.
 
-Two keys depart from that on purpose:
+These keys depart from that on purpose:
 
 - `build.workspace` and `build.project` are one choice: naming either in
   `config.local.yml` drops the other one of `config.yml`.
 - `network.redact.keys` and `network.redact.sensitiveOptions` add up instead of
   replacing: a key of your own does not unhide what the project hides, and a key
   the project adds later still reaches you. `null` drops the project's list.
+- `logs.mute` adds up the same way: the noise the team mutes stays muted beside
+  rules of your own. `null` drops the team's.
 
 ```yaml
 # .simtool/config.yml                    # .simtool/config.local.yml
@@ -226,6 +229,10 @@ server:                             # optional viewer settings
 #   previewBytes: 16384             # how much of a rendered body a call keeps
 #   websocket:                      # sockets read with a protocol's decoder (Centrifugo's protobuf one is found by itself)
 #     - { path: "*/connection/websocket", decoder: centrifugo }
+# logs:
+#   mute:                           # optional: log lines the capture does not keep (below)
+#     - { category: Network, contains: "Stream received message:" }
+#     - subsystem: com.example.analytics
 deeplinks:
   - name: Details
     url: myapp://items/42
@@ -355,6 +362,32 @@ next time.
 with `xcode-mcp`) and reinstalls the app. Use it when a dependency the fingerprint cannot see
 changed — e.g. a local package outside the project root, or a Tuist binary
 cache that went stale (then regenerate with `tuist generate` first).
+
+## Log lines not captured
+
+`logs.mute` lists log lines the server's capture does not keep — noise such as
+a stream's every message, which would otherwise push the rest out of its buffer
+(the newest 5,000 lines). A rule names a `subsystem`, a `category`, text the
+message `contains`, or several of them, and a line is left out when everything
+the rule names matches it: the subsystem and the category whole, the text
+anywhere in the message, all without regard to case. A rule that names nothing
+is an error: it would leave out every line.
+
+```yaml
+logs:
+  mute:
+    - category: Network
+      contains: "Stream received message:"   # this category's stream messages only
+    - subsystem: com.example.analytics      # everything an SDK logs
+```
+
+The server reads the config again while it runs — every few seconds as lines
+come, and whenever a viewer lists the rules — so an edit applies without a
+restart, and the lines a new rule covers leave the capture. `logs_tail` with
+`stdout` leaves them out too and says how many in `mutedCount`. The viewer's
+Logs tab sets rules of its own from a line's menu (**Don't capture …**); they
+last as long as the server, and **Copy as config** in the status line's list
+writes them out as this key ([the Logs tab](usage.md#the-network-and-logs-tabs)).
 
 ## Deeplinks
 

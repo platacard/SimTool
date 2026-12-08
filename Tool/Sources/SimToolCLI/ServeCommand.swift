@@ -201,7 +201,13 @@ struct Serve: AsyncParsableCommand {
             installSources: installSources,
             streamSettings: streamSettings,
             appLoggers: armedLoggers(config: projectConfig),
-            intercept: !noIntercept
+            intercept: !noIntercept,
+            // `logs.mute` applies while the server runs: an edit of the config
+            // is read again. No config means no mutes; one that does not read
+            // keeps the rules it had.
+            logMuteSource: { [config] in
+                do { return try ProjectConfigLoader.loadIfPresent(explicitPath: config)?.logMutes ?? [] } catch { return nil }
+            }
         )
     }
 

@@ -246,6 +246,8 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     public var idleTimeout: TimeInterval?
     /// What SimTool's proxy decrypts and logs (`network:`); empty without it.
     public var network: ProjectNetworkConfig
+    /// Log lines the server's capture does not keep (`logs.mute`).
+    public var logMutes: [LogMuteRule] = []
     /// Absolute path of the loaded config file — the shared one, or the
     /// personal one when it is alone. Populated by the loader; not part of the
     /// YAML schema. Passing it as `--config` loads the same config again: its
@@ -748,7 +750,16 @@ public enum ProjectConfigLoader {
             tls: tls
         )
 
-        return ProjectConfig(
+        var logMutes: [LogMuteRule] = []
+        for (index, rawMute) in (raw.logs?.mute ?? []).enumerated() {
+            let rule = LogMuteRule(subsystem: rawMute.subsystem?.text, category: rawMute.category?.text, contains: rawMute.contains?.text)
+            guard !rule.isEmpty else {
+                throw SimToolError("Mute \(index + 1) of `logs.mute` in \(files.file(["logs", "mute"])) names nothing: give it a `subsystem`, a `category` or text the message `contains`.")
+            }
+            logMutes.append(rule)
+        }
+
+        var config = ProjectConfig(
             simulator: simulator,
             bundleId: bundleId,
             build: build,
@@ -767,6 +778,8 @@ public enum ProjectConfigLoader {
             network: try raw.network?.validated(fileName: { files.file(["network"] + $0) }) { resolvePath($0, relativeTo: projectRoot) } ?? ProjectNetworkConfig(),
             sourcePath: files.primary.path
         )
+        config.logMutes = logMutes
+        return config
     }
 
     private static func resolvePath(_ value: String?, relativeTo base: URL) -> String? {
@@ -791,6 +804,17 @@ struct RawProjectConfig: Decodable {
     /// `900`, `15m`, `off`: text, so a unit can follow the number.
     var idleTimeout: YAMLScalarText?
     var network: RawProjectNetworkConfig?
+    var logs: RawLogs?
+
+    struct RawLogs: Decodable {
+        var mute: [RawLogMute]?
+    }
+
+    struct RawLogMute: Decodable {
+        var subsystem: YAMLScalarText?
+        var category: YAMLScalarText?
+        var contains: YAMLScalarText?
+    }
 
     struct RawBuild: Decodable {
         var workspace: String?

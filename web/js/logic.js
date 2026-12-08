@@ -2505,3 +2505,35 @@ function formatMediaDuration(seconds) {
   const pad = (number) => String(number).padStart(2, "0");
   return hours ? hours + ":" + pad(minutes) + ":" + pad(rest) : minutes + ":" + pad(rest);
 }
+
+// ---- Lines the capture does not keep ----
+
+// Whether a mute covers a log line, as the server decides it: `subsystem` and
+// `category` whole, `contains` anywhere in the message, all without regard to
+// case. A rule that names nothing covers nothing.
+function logMuteMatches(rule, entry) {
+  if (!rule || !(rule.subsystem || rule.category || rule.contains)) return false;
+  const same = (value, wanted) => String(value || "").toLowerCase() === String(wanted).toLowerCase();
+  if (rule.subsystem && !same(entry.subsystem, rule.subsystem)) return false;
+  if (rule.category && !same(entry.category, rule.category)) return false;
+  if (rule.contains && String(entry.message || "").toLowerCase().indexOf(String(rule.contains).toLowerCase()) === -1) return false;
+  return true;
+}
+
+// A mute as a menu reads it: `com.example.app · Network · “Stream received”`.
+function logMuteLabel(rule) {
+  const parts = [rule.subsystem, rule.category].filter(Boolean);
+  if (rule.contains) parts.push("“" + (rule.contains.length > 40 ? rule.contains.slice(0, 39) + "…" : rule.contains) + "”");
+  return parts.join(" · ");
+}
+
+// The mutes as `logs.mute` of a project's config — to paste into
+// config.local.yml, where they stay past the server.
+function logMutesYaml(rules) {
+  const lines = ["logs:", "  mute:"];
+  for (const rule of rules) {
+    ["subsystem", "category", "contains"].filter((key) => rule[key])
+      .forEach((key, index) => lines.push((index ? "      " : "    - ") + key + ": " + JSON.stringify(rule[key])));
+  }
+  return lines.join("\n") + "\n";
+}

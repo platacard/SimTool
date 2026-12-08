@@ -84,7 +84,7 @@ public enum ProjectConfigFormat {
 /// Reads the shared and the personal config file and merges them: the
 /// personal file wins; mappings merge key by key, at every depth; a list or a
 /// scalar is replaced whole; `null` in the personal file removes the shared
-/// key. Two keys depart from that, on purpose:
+/// key. Some keys depart from that, on purpose:
 ///
 /// - `build.workspace` and `build.project` are one choice: naming either in
 ///   the personal file drops the other from the shared one, or the two files
@@ -92,6 +92,8 @@ public enum ProjectConfigFormat {
 /// - `network.redact.keys` and `network.redact.sensitiveOptions` add up: what
 ///   the team hides stays hidden when someone adds a key of their own, and a
 ///   key the team adds later reaches everyone. Only `null` drops them.
+/// - `logs.mute` adds up the same way: the noise the team mutes stays muted
+///   beside a person's own rules.
 ///
 /// Merging is done on YAML nodes, before anything is decoded, so a value keeps
 /// its literal text (`15.0` stays `15.0`) and every key merges the same way
@@ -117,6 +119,7 @@ enum ProjectConfigLayers {
     static let additiveLists: Set<[String]> = [
         ["network", "redact", "keys"],
         ["network", "redact", "sensitiveOptions"],
+        ["logs", "mute"],
     ]
 
     /// Keys that are one choice between alternatives.

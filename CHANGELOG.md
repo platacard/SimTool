@@ -50,3 +50,16 @@ config](docs/project-config.md#moving-to-a-shared-configyml).
 - What the log holds too little of — a picture, sound or video in a GET's
   response — is fetched again from the call's own link.
 - A binary body shows two lines of its base64, not three.
+
+### Log lines the capture does not keep
+
+- **Don't capture** in a log line's menu — its category, its subsystem or the
+  selected text: the server leaves such lines out as they come and lets go of
+  the ones it holds, so a stream's every message no longer pushes the rest out
+  of the buffer. Unlike **Hide**, which only filters the list.
+- `logs.mute` in the project config keeps the same rules for good; it adds up
+  across `config.yml` and `config.local.yml`, and an edit applies while the
+  server runs. The Logs status line counts the lines left out, lists the rules,
+  captures a rule's lines again and copies them as config.
+- `GET`/`POST /api/v1/logs/mutes`, `DELETE /api/v1/logs/mutes/<id>`;
+  `mutedCount` in the capture's poll, the `logs` topic and `logs_tail`.

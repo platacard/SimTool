@@ -532,6 +532,18 @@ captures both the app's OSLog and its `print`/stdout output (via
 `--console-pty`), polling the capture endpoint incrementally by cursor; no app
 instrumentation is required.
 
+A stream's every message or a poll's every tick can fill the capture (the
+server keeps the newest 5,000 lines, the viewer 3,000) and push out what you
+are looking for. Right-click such a line: **Don't capture** offers its category
+(with its subsystem), its subsystem, or the text you selected. The server then
+leaves such lines out as they come and lets go of the ones it holds, in every
+viewer — **Hide** only filters the list, and a hidden line still takes its
+place in the buffer. The status line counts the lines left out; a click on it
+lists the rules with what each kept out, captures a rule's lines again, and
+**Copy as config** writes them out as `logs.mute` for `config.local.yml`, where
+they outlast the server ([project config](project-config.md#log-lines-not-captured)).
+A rule set in the viewer lasts as long as the server.
+
 Both inspectors group entries by **app launch**: the server detects each launch
 of the inspected app from the OSLog process id (and from network-logger
 batches), and the logs and network lists draw an `App launch · <time> · pid <n>`
