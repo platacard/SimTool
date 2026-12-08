@@ -206,7 +206,7 @@ final class MacOnlyRouteTests: XCTestCase {
         for (method, path, headers) in [
             ("POST", "/api/v1/processes/123/kill", host), ("POST", "/api/v1/processes/kill-orphans", host), ("DELETE", "/api/v1/processes", host),
             ("POST", "/api/v1/camera/webcam", host), ("POST", "/api/v1/app/reveal", host), ("POST", "/api/v1/app/install", json),
-            ("GET", "/api/v1/network/image", host),
+            ("GET", "/api/v1/network/image", host), ("GET", "/api/v1/network/media", host),
         ] {
             let reason = policy.rejection(method: method, path: path, headers: headers, door: .network)
             XCTAssertTrue(reason?.contains("open on the Mac itself") == true, "\(method) \(path): \(reason ?? "let through")")

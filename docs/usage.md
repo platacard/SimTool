@@ -490,10 +490,17 @@ gRPC service and method, its query parameters, then the body, then the headers
 or metadata; the response's errors first, then its body and headers. A body is
 a tree that folds — JSON, or the protobuf text format gRPC loggers print — or
 **Raw** text; a preview the app's logger cut short says so and reads as far as
-it goes. A body that is a picture (by its bytes: PNG, JPEG, GIF, WebP, AVIF,
-HEIC, BMP, ICO, SVG) has an eye beside Copy, and so has a link in a body that
-points straight to one: it opens the picture over a checkerboard, with its
-format, size in pixels and bytes ([SimTool's proxy](proxy.md#in-the-log)).
+it goes. Bytes that are not text show as the first two lines of their base64,
+fading out; Copy takes all of it. A body that is a picture (by its bytes: PNG,
+JPEG, GIF, WebP, AVIF, HEIC, BMP, ICO, SVG) has an eye beside Copy, and so has
+a link in a body that points straight to one: it opens the picture over a
+checkerboard, with its format, size in pixels and bytes ([SimTool's
+proxy](proxy.md#in-the-log)). A body that is sound or video (MP4, QuickTime,
+WebM, MP3, M4A, AAC, WAV, Ogg, FLAC) has the eye too, and so has a link
+straight to such a file: it plays in the same dialog, with its format, length
+and size. Whatever the log does not hold of a GET's picture, sound or video is
+fetched again from the call's own link, through the Mac — a viewer on the Mac
+only, like any link.
 **Copy as cURL** / **grpcurl** and **Copy as YAML mock** (a `mocks:` entry
 that answers the call the same way in a test) sit beside it.
 

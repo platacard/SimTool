@@ -1769,6 +1769,24 @@ public final class StreamServer: @unchecked Sendable {
                 return self.errorResponse(error, statusCode: 502, reason: "Bad Gateway")
             }
         }
+        // The sound or video a link points to, played through this Mac — on
+        // its network, so only for a viewer on the Mac itself, like a
+        // picture. The player's ranges go to the link as it asks for them.
+        server.GET["/api/v1/network/media"] = { request in
+            let raw = request.queryValue("url") ?? ""
+            let link = raw.contains("://") ? raw : (raw.removingPercentEncoding ?? raw)
+            do {
+                let (head, relay) = try LinkedMedia.open(link, range: request.headers["range"], hint: request.decodedQueryValue("type"))
+                return .raw(head.status, head.reason, head.headers) { writer in
+                    defer { relay.stop() }
+                    while let chunk = relay.next() { try writer.write(chunk) }
+                }
+            } catch let error as LinkedMedia.Failure {
+                return self.errorResponse(error, statusCode: error.status, reason: error.reason)
+            } catch {
+                return self.errorResponse(error, statusCode: 502, reason: "Bad Gateway")
+            }
+        }
         server.GET["/api/v1/network/events"] = { request in
             do {
                 let filter = try self.networkLoggerFilter(from: request)

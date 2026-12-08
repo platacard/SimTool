@@ -39,3 +39,14 @@ untracked `config.yml` into `config.local.yml` the first time it reads it in a
 git work tree (only when there is no `config.local.yml`), and says so — but only
 in a checkout where it runs before the pull. See [project
 config](docs/project-config.md#moving-to-a-shared-configyml).
+
+### Sound and video in the Network tab
+
+- A body that is sound or video (MP4, QuickTime, WebM, MP3, M4A, AAC, WAV,
+  Ogg, FLAC — told by its bytes), and a link in a body straight to such a file,
+  get the eye a picture has: it plays in the same dialog, with its format,
+  length and size. `GET /api/v1/network/media?url=` passes the player's ranges
+  on to the link from the Mac, so a long video starts at once and seeks.
+- What the log holds too little of — a picture, sound or video in a GET's
+  response — is fetched again from the call's own link.
+- A binary body shows two lines of its base64, not three.
