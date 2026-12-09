@@ -46,11 +46,15 @@ GET /api/v1/logs/capture?since=<cursor>&limit=500
 POST /api/v1/logs/capture/stop
 DELETE /api/v1/logs/launches/<launch id>
 GET /api/v1/logs/simtool?since=<cursor>&limit=500
+GET /api/v1/logs/mutes
+POST /api/v1/logs/mutes
+DELETE /api/v1/logs/mutes/<id>
 GET /api/v1/network?seconds=2&limit=200
 POST /api/v1/network/events
 GET /api/v1/network/events?protocol=<name>&session=<id>&since=<iso8601>&limit=200
 GET /api/v1/network/events/<id>/image?side=response|request
 GET /api/v1/network/image?url=<link>
+GET /api/v1/network/media?url=<link>&type=<audio or video type>
 DELETE /api/v1/network/launches/<launch id>
 POST /api/v1/state/events
 GET /api/v1/state/events?since=<cursor>&limit=500
@@ -440,6 +444,16 @@ SimTool's own log in the same shape (`source` `simtool`, `level` `Debug`,
 `Info` or `Error`, the area in `subsystem`) — the server's newest 2,000 lines,
 numbered apart from the app's.
 
+`logs/mutes` are the lines the capture does not keep: the project config's
+`logs.mute` (`source` `config`) and rules set on the running server (`source`
+`server`), each with its `id` and `mutedCount`, the lines it kept out. `POST`
+takes `{"subsystem", "category", "contains"}` — one of them at least —, answers
+the rule (the same rule twice is the one already there) and lets go of the
+held lines it covers; `DELETE` removes a server rule and refuses a config one,
+which goes when the config drops it. The capture's poll and the stream's `logs`
+topic carry `mutedCount`; the topic also sends `mutes` when they change, and a
+viewer drops the lines they cover.
+
 `/api/v1/events` pushes what the viewer's inspector shows as it changes — one
 Server-Sent Events stream per page, with the topics `network`, `logs`,
 `simtoolLogs` (SimTool's own lines, as `logs`), `state`,
@@ -702,6 +716,19 @@ fetches the picture an http or https link points to from the Mac — at most
 (`415` otherwise, `502` when the link answers an error); it is open on the Mac
 itself only, never over the network. Both answer as an attachment that runs
 nothing, so a picture opened on its own is never a page.
+
+`GET /api/v1/network/media?url=<link>` plays the sound or video an http or
+https link points to through the Mac: the request's `Range` goes to the link
+and its bytes come back as they arrive, with the link's status (`200`, `206`),
+length and `Content-Range`, so a player seeks. The answer's type is the link's
+own when it says `audio/*` or `video/*`; when the link says nothing in
+particular (`application/octet-stream`, `binary/octet-stream`, none), it is
+`type` — what the viewer read in the call's bytes — when that is sound or video,
+else the link's extension (mp4, m4v, mov, webm, mp3, m4a, aac, wav, ogg, oga,
+opus, flac). Anything else is `415`, as is a link that says it is a page,
+JSON or a picture; `502` when the link answers an error, `504` when it does not
+answer in 20 s. No cookies; open on the Mac itself only, never over the
+network; an attachment that runs nothing, like a picture.
 
 `GET /api/v1/network/streams` lists the gRPC streams open through the proxy:
 `session` (the `stream.sessionId` of their events), `path`, `host`,

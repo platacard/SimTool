@@ -37,12 +37,50 @@ final class ProjectOperationsTests: XCTestCase {
         XCTAssertFalse(notes.lines.contains { $0.contains("build.scheme") }, "the scheme was detected")
     }
 
+    func testInitWritesTheSharedConfigAndThePersonalOneBesideIt() throws {
+        let root = try makeDirectory(workspace: true)
+        let notes = NoteBox()
+        let result = try ProjectOperations.initialize(ProjectInitRequest(), context: context(root, notes: notes))
+        XCTAssertTrue(result.created)
+        XCTAssertTrue(result.localCreated)
+        let shared = try String(contentsOf: root.appendingPathComponent(".simtool/config.yml"), encoding: .utf8)
+        let local = try String(contentsOf: root.appendingPathComponent(".simtool/config.local.yml"), encoding: .utf8)
+        XCTAssertTrue(shared.contains("\nversion: 1"), shared)
+        XCTAssertFalse(shared.contains("\nsimulator:"), "nothing of this machine goes into the shared file")
+        XCTAssertTrue(local.contains("\nsimulator: booted"), local)
+        XCTAssertTrue(notes.lines.contains { $0.contains("Commit .simtool/config.yml") }, "\(notes.lines)")
+        let config = try ProjectConfigLoader.load(startDirectory: root)
+        XCTAssertEqual(config.simulator, "booted")
+        XCTAssertEqual(config.build.scheme, "Demo")
+    }
+
+    // A project that commits its config.yml: init writes this checkout's
+    // personal file and leaves the project's alone — no `force` needed.
+    func testInitBesideACommittedConfigWritesOnlyThePersonalOne() throws {
+        let root = try makeDirectory()
+        let simtool = root.appendingPathComponent(".simtool")
+        try FileManager.default.createDirectory(at: simtool, withIntermediateDirectories: true)
+        let shared = "simulator: iPhone 16 Pro\nbundleId: com.example.team\n"
+        try shared.write(to: simtool.appendingPathComponent("config.yml"), atomically: true, encoding: .utf8)
+        try SimToolDirectory.legacyGitignoreContents.write(to: simtool.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+
+        let notes = NoteBox()
+        let result = try ProjectOperations.initialize(ProjectInitRequest(), context: context(root, notes: notes))
+        XCTAssertFalse(result.created)
+        XCTAssertTrue(result.localCreated)
+        XCTAssertEqual(try String(contentsOf: simtool.appendingPathComponent("config.yml"), encoding: .utf8), shared)
+        let local = try String(contentsOf: simtool.appendingPathComponent("config.local.yml"), encoding: .utf8)
+        XCTAssertTrue(local.contains("\n# simulator: booted"), "the project's simulator is not replaced: \(local)")
+        XCTAssertTrue(notes.lines.contains { $0.contains("config.local.yml for this machine") }, "\(notes.lines)")
+        XCTAssertTrue(notes.lines.contains { $0.contains("older SimTool") && $0.contains("!/config.yml") }, "the old `*` is named: \(notes.lines)")
+    }
+
     func testInitAnswersWithTheOldKeys() throws {
         let root = try makeDirectory()
         let result = try ProjectOperations.initialize(ProjectInitRequest(), context: context(root))
         let data = try JSON.compactEncoder.encode(result)
         let keys = Set(try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys)
-        XCTAssertTrue(keys.isSuperset(of: ["configPath", "created", "skills"]), "\(keys)")
+        XCTAssertTrue(keys.isSuperset(of: ["configPath", "created", "skills", "localConfigPath", "localCreated"]), "\(keys)")
     }
 
     func testAnExistingConfigIsKeptUnlessForced() throws {

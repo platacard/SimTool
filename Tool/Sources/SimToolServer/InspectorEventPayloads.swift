@@ -59,6 +59,10 @@ struct LogsTopicPayload: Encodable {
     var droppedCount: Int?
     var removedLaunch: Int?
     var cleared: Bool?
+    /// Lines the mutes kept out of the capture so far.
+    var mutedCount: Int?
+    /// The mutes, when they changed: a viewer lets the lines they cover go.
+    var mutes: [LogMute]?
 }
 
 /// `state`: model snapshots in cursor order.

@@ -104,4 +104,4 @@ project's root:
 Codex and the options are in [SimTool for coding agents](mcp.md). The agent's
 first calls are `doctor`, which checks the tooling — simctl, AXe, the developer
 frameworks, paired devices — and `project_init`, which writes the project's
-`.simtool/config.yml`.
+`.simtool/config.yml` and this machine's `config.local.yml`.

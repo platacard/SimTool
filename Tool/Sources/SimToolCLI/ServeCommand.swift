@@ -32,7 +32,7 @@ struct Serve: AsyncParsableCommand {
     @Flag(help: "Open the server to the local network: an iPhone, an iPad or another Mac opens the viewer over HTTPS at the address printed on start; this Mac keeps plain HTTP on 127.0.0.1. Defaults to `server.network` from .simtool/config.yml.")
     var network = false
 
-    @Option(help: "Path to the project config supplying the defaults above. Defaults to .simtool/config.yml discovered from the working directory upward; serve also works without one.")
+    @Option(help: "Path to the project config supplying the defaults above; its .local pair beside it (foo.yml → foo.local.yml) is read over it. Defaults to .simtool/config.yml and config.local.yml discovered from the working directory upward; serve also works without one.")
     var config: String?
 
     @Flag(help: "Start in the background and print session details.")
@@ -201,7 +201,13 @@ struct Serve: AsyncParsableCommand {
             installSources: installSources,
             streamSettings: streamSettings,
             appLoggers: armedLoggers(config: projectConfig),
-            intercept: !noIntercept
+            intercept: !noIntercept,
+            // `logs.mute` applies while the server runs: an edit of the config
+            // is read again. No config means no mutes; one that does not read
+            // keeps the rules it had.
+            logMuteSource: { [config] in
+                do { return try ProjectConfigLoader.loadIfPresent(explicitPath: config)?.logMutes ?? [] } catch { return nil }
+            }
         )
     }
 

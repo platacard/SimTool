@@ -81,7 +81,7 @@ final class SimulatorAppInputHashCacheTests: XCTestCase {
         cache.record("/p/With\tTab/File.swift", status: status, hash: "h1")
         cache.writtenAt = Date(timeIntervalSince1970: 1_800_000_000.5)
         cache.write(to: url)
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(".simtool/.gitignore"), encoding: .utf8), "*\n")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(".simtool/.gitignore"), encoding: .utf8), SimToolDirectory.gitignoreContents)
 
         let loaded = SimulatorAppInputHashCache.load(from: url)
         XCTAssertEqual(loaded.writtenAt, cache.writtenAt)

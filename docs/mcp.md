@@ -10,9 +10,12 @@ the Mac it runs on. To reach a simulator on another Mac, or to watch one, there
 is [`simtool serve`](usage.md) and its [HTTP API](http-api.md).
 
 It serves the project it is started in: the `.simtool/config.yml` found from
-its working directory upward (or the one `--config` names). Every tool runs in
-that project's directory with that config. The config is only read, except by
-`project_init`, which writes it.
+its working directory upward, with the personal `config.local.yml` beside it
+over it (or the file `--config` names, with its `.local` pair). Every tool runs
+in that project's directory with that config. The config is only read, except
+by `project_init`, which writes it — and the one-time copy of a personal,
+untracked `config.yml` into `config.local.yml` ([project
+config](project-config.md#moving-to-a-shared-configyml)).
 
 ## Connecting
 
@@ -67,7 +70,7 @@ the project has and which simulator it will use. `doctor` checks the tooling.
 
 | Option | |
 | --- | --- |
-| `--config <path>` | The project config; by default `.simtool/config.yml` found from the working directory upward. |
+| `--config <path>` | The project config, with its `.local` pair beside it (`foo.yml` → `foo.local.yml`) over it; by default `.simtool/config.yml` and `config.local.yml` found from the working directory upward. |
 | `--wait <seconds>` | How long a call waits for its answer before it answers with a job (default 45). Keep it under the client's tool timeout. |
 | `--all-tools` | Offer every tool, not only the most used ones. |
 | `--list-tools` | Print the tools as `tools/list` would answer, then exit — to see what an agent gets. From a checkout: `swift run --package-path Tool simtool mcp --list-tools`. |
@@ -86,9 +89,9 @@ move and what the device settings change: [what the tools do](tools.md).
 
 | | |
 | --- | --- |
-| `project_status` | The project at a glance: config (simulator, app, launch profiles, deeplinks, server port), YAML tests, the project's running server, the simulator's state, this session's jobs. The first call to make. |
-| `project_init` | Write a starter `.simtool/config.yml`, detecting the workspace and scheme; `skill` (`local`, `global`) installs the `simtool-test` skill, `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
-| `doctor` | Tooling checks: simctl, AXe, the developer frameworks, foldable simulators, paired devices, the app's network logger, and in proxy mode the proxy and its protobuf schemas. `device` adds AXe's readiness check of a physical device. |
+| `project_status` | The project at a glance: config (simulator, app, launch profiles, deeplinks, server port; which files, their format version, what `config.local.yml` overrides), YAML tests, the project's running server, the simulator's state, this session's jobs. The first call to make. |
+| `project_init` | Write a starter `.simtool/config.yml` (shared) and `config.local.yml` (this machine's), whichever is missing, detecting the workspace and scheme; `skill` (`local`, `global`) installs the `simtool-test` skill, `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
+| `doctor` | Tooling checks: simctl, AXe, the developer frameworks, foldable simulators, paired devices, the project's config files, the app's network logger, and in proxy mode the proxy and its protobuf schemas. `device` adds AXe's readiness check of a physical device. |
 | `devices`, `sessions` | Simulators and physical devices; running SimTool servers. |
 | `app_build` | Build the project's app with the checksum cache ([building apps](app-build.md)). A job when it runs long. |
 | `app_launch` | Build if needed, install and launch; `profile` picks a launch profile, `vars` fills its `${VAR}`s, `launchArguments` and `env` add to it. With the project's server running, the app's network and state loggers are armed to report to it (`server: ""` launches without them). |
@@ -129,8 +132,10 @@ iPad](physical-devices.md).
 
 ## The project's data
 
-From `.simtool/config.yml` ([project config](project-config.md)), read on every
-`tools/list` and every call:
+From `.simtool/config.yml` and `config.local.yml` over it ([project
+config](project-config.md)), read on every `tools/list` and every call
+(`project_status` says which files, their format, and what the personal one
+overrides):
 
 - `simulator` is every tool's default `device`, `bundleId` the default app of
   `logs_tail`, `logs_follow` and `network_events`;

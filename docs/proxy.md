@@ -152,6 +152,11 @@ went through as it is is a `tunnel` row; an app refusing the certificate, a
   A link in a body that points straight to a picture has the eye too: the
   server fetches it from the Mac, so it is there for a viewer on the Mac
   only.
+- **Sound and video**: a body that is sound or video, or a link in one
+  straight to such a file, has the eye as well, and it plays in the same
+  dialog. A GET's body the log holds only the start of plays from the call's
+  own link, the server passing the player's ranges on to it from the Mac — a
+  viewer on the Mac only, like a picture's link.
 - **What the app answers itself** — a mock of its own, a cache, a request it
   never sends — never reaches the proxy and is not in the Network tab; the
   app's OSLog in the Logs tab is where it shows.

@@ -68,6 +68,12 @@ public struct StreamServerConfig: Sendable {
     /// (`network:` in the project config). Nil or without hosts: nothing —
     /// an app on a physical device still reaches the Mac's network through it.
     public var proxy: ProxySettings?
+    /// Log lines the capture does not keep (`logs.mute` of the project's
+    /// config), as the server starts.
+    public var logMutes: [LogMuteRule]
+    /// The config's `logs.mute` as it says now — read again while the server
+    /// runs, so an edit applies; nil when it cannot be read (the rules stay).
+    public var logMuteSource: (@Sendable () -> [LogMuteRule]?)?
 
     public init(
         host: String = "127.0.0.1",
@@ -87,9 +93,13 @@ public struct StreamServerConfig: Sendable {
         streamSettings: StreamSettings = .standard,
         macName: String? = MacNetworkAddresses.currentName(),
         appLoggers: AppLoggers = AppLoggers(),
-        proxy: ProxySettings? = nil
+        proxy: ProxySettings? = nil,
+        logMutes: [LogMuteRule] = [],
+        logMuteSource: (@Sendable () -> [LogMuteRule]?)? = nil
     ) {
         self.proxy = proxy
+        self.logMutes = logMutes
+        self.logMuteSource = logMuteSource
         self.appLoggers = appLoggers
         self.macName = macName
         self.installSources = installSources
@@ -194,6 +204,11 @@ public final class StreamServer: @unchecked Sendable {
     private let loggerPeer = NetworkLoggerPeer()
     private let stateLoggerEvents = StateLoggerEventStore()
     private let logEntries = LogEntryStore(capacity: 5_000)
+    /// The lines the capture does not keep, and how many it kept out.
+    private let logMutes = LogMutes()
+    /// When the config's `logs.mute` was last read again.
+    private var logMutesReadAt = Date.distantPast
+    private let logMutesReadLock = NSLock()
     /// SimTool's own log (`DebugLog`) while the server runs: shown in the
     /// viewer's Logs tab apart from the app's, never mixed into the app's lines.
     private let ownLog = LogEntryStore(capacity: 2_000)
@@ -1143,11 +1158,13 @@ public final class StreamServer: @unchecked Sendable {
     }
 
     /// A line the app on the device printed, as a simulator's stdout line.
-    private func recordConsoleLine(_ text: String, app: String) {
+    /// Internal, not private: tests feed lines to the capture through it.
+    func recordConsoleLine(_ text: String, app: String) {
+        let draft = DeviceConsoleLine.draft(text, app: app)
+        guard !mutesLogLine(draft) else { return }
         inspectorEvents.publish { changes in
-            let draft = DeviceConsoleLine.draft(text, app: app)
             let entry = self.logEntries.append(draft, launchId: self.launches.currentLaunchId())
-            changes.emit(.logs, LogsTopicPayload(entries: [entry], droppedCount: self.logEntries.droppedCount()))
+            changes.emit(.logs, LogsTopicPayload(entries: [entry], droppedCount: self.logEntries.droppedCount(), mutedCount: self.logMutes.mutedCount()))
         }
     }
 
@@ -1769,6 +1786,24 @@ public final class StreamServer: @unchecked Sendable {
                 return self.errorResponse(error, statusCode: 502, reason: "Bad Gateway")
             }
         }
+        // The sound or video a link points to, played through this Mac — on
+        // its network, so only for a viewer on the Mac itself, like a
+        // picture. The player's ranges go to the link as it asks for them.
+        server.GET["/api/v1/network/media"] = { request in
+            let raw = request.queryValue("url") ?? ""
+            let link = raw.contains("://") ? raw : (raw.removingPercentEncoding ?? raw)
+            do {
+                let (head, relay) = try LinkedMedia.open(link, range: request.headers["range"], hint: request.decodedQueryValue("type"))
+                return .raw(head.status, head.reason, head.headers) { writer in
+                    defer { relay.stop() }
+                    while let chunk = relay.next() { try writer.write(chunk) }
+                }
+            } catch let error as LinkedMedia.Failure {
+                return self.errorResponse(error, statusCode: error.status, reason: error.reason)
+            } catch {
+                return self.errorResponse(error, statusCode: 502, reason: "Bad Gateway")
+            }
+        }
         server.GET["/api/v1/network/events"] = { request in
             do {
                 let filter = try self.networkLoggerFilter(from: request)
@@ -1924,6 +1959,46 @@ public final class StreamServer: @unchecked Sendable {
                 return try self.jsonEncodedResponse(self.logCaptureEntries(since: since, limit: limit))
             } catch {
                 return self.errorResponse(error)
+            }
+        }
+
+        // The lines the capture does not keep: the config's `logs.mute`, and
+        // rules set here while the server runs — from the viewer's Logs tab.
+        server.GET["/api/v1/logs/mutes"] = { _ in
+            self.refreshConfigLogMutes(force: true)
+            do {
+                return try self.jsonEncodedResponse(self.logMutes.payload())
+            } catch {
+                return self.errorResponse(error)
+            }
+        }
+        server.POST["/api/v1/logs/mutes"] = { request in
+            do {
+                let rule = try self.decodeJSON(LogMuteRule.self, from: request)
+                let mute = try self.logMutes.add(LogMuteRule(subsystem: rule.subsystem, category: rule.category, contains: rule.contains))
+                self.forgetMutedLogLines()
+                let (actor, via) = self.activityActor(of: request)
+                self.activity.record(actor: actor, via: via, kind: "logs", title: "Logs muted", detail: mute.rule.summary)
+                return try self.jsonEncodedResponse(mute)
+            } catch {
+                return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
+            }
+        }
+        server.DELETE["/api/v1/logs/mutes/:id"] = { request in
+            do {
+                let id = request.params[":id"] ?? ""
+                let rule = self.logMutes.payload().mutes.first { $0.id == id }?.rule
+                try self.logMutes.remove(id: id)
+                if let rule {
+                    let (actor, via) = self.activityActor(of: request)
+                    self.activity.record(actor: actor, via: via, kind: "logs", title: "Logs captured again", detail: rule.summary)
+                }
+                self.inspectorEvents.publish { changes in
+                    changes.emit(.logs, LogsTopicPayload(mutedCount: self.logMutes.mutedCount(), mutes: self.logMutes.payload().mutes))
+                }
+                return try self.jsonEncodedResponse(self.logMutes.payload())
+            } catch {
+                return self.errorResponse(error, statusCode: 400, reason: "Bad Request")
             }
         }
 
@@ -3218,6 +3293,8 @@ public final class StreamServer: @unchecked Sendable {
             )
         ) { [weak self] draft in
             guard let self else { return }
+            // A muted line is not kept and does not count for a launch: it is not there.
+            guard !self.mutesLogLine(draft) else { return }
             self.inspectorEvents.publish { changes in
                 // OSLog lines carry a process id, so they drive launch detection; stdout/print has no
                 // per-line pid and adopts the current launch.
@@ -3233,7 +3310,7 @@ public final class StreamServer: @unchecked Sendable {
                     return launchId
                 }
                 let entry = self.logEntries.append(draft, launchId: launchId)
-                changes.emit(.logs, LogsTopicPayload(entries: [entry], droppedCount: self.logEntries.droppedCount()))
+                changes.emit(.logs, LogsTopicPayload(entries: [entry], droppedCount: self.logEntries.droppedCount(), mutedCount: self.logMutes.mutedCount()))
             }
         }
         do {
@@ -3258,7 +3335,38 @@ public final class StreamServer: @unchecked Sendable {
         logLock.lock()
         logLastPollAt = Date()
         logLock.unlock()
-        return logEntries.query(since: since, limit: limit)
+        var payload = logEntries.query(since: since, limit: limit)
+        let muted = logMutes.mutedCount()
+        payload.mutedCount = muted > 0 ? muted : nil
+        return payload
+    }
+
+    /// Whether the capture leaves `draft` out. The config's `logs.mute` is
+    /// read again at most every few seconds, so an edit applies while the
+    /// server runs.
+    private func mutesLogLine(_ draft: LogEntryDraft) -> Bool {
+        refreshConfigLogMutes()
+        return logMutes.mutes(draft)
+    }
+
+    private func refreshConfigLogMutes(force: Bool = false) {
+        guard let source = config.logMuteSource else { return }
+        logMutesReadLock.lock()
+        let due = force || Date().timeIntervalSince(logMutesReadAt) >= 3
+        if due { logMutesReadAt = Date() }
+        logMutesReadLock.unlock()
+        guard due, let rules = source(), logMutes.setConfig(rules) else { return }
+        forgetMutedLogLines()
+    }
+
+    /// Lets the lines a new rule covers go from the capture and from every
+    /// viewer, so the buffer holds what is left.
+    private func forgetMutedLogLines() {
+        let rules = logMutes.rules
+        inspectorEvents.publish { changes in
+            self.logEntries.deleteEntries { entry in rules.contains { $0.matches(entry) } }
+            changes.emit(.logs, LogsTopicPayload(mutedCount: self.logMutes.mutedCount(), mutes: self.logMutes.payload().mutes))
+        }
     }
 
     @discardableResult

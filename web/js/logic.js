@@ -2434,3 +2434,106 @@ function isImageLink(value) {
 function imageFormatName(type) {
   return { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP", "image/avif": "AVIF", "image/heic": "HEIC", "image/bmp": "BMP", "image/x-icon": "ICO", "image/svg+xml": "SVG" }[type] || type || "Picture";
 }
+
+// ---- Sound and video in calls ----
+
+// What a body's first bytes say it is when it is sound or video a browser
+// plays: its media type, else "". Pictures in the same containers (AVIF,
+// HEIC) stay pictures.
+function mediaTypeOfBytes(bytes) {
+  const starts = (magic, at) => magic.every((byte, index) => bytes[(at || 0) + index] === (typeof byte === "string" ? byte.charCodeAt(0) : byte));
+  if (starts(["f", "t", "y", "p"], 4)) {
+    if (imageTypeOfBytes(bytes)) return "";
+    const brand = String.fromCharCode(...bytes.slice(8, 12));
+    if (brand === "qt  ") return "video/quicktime";
+    if (["M4A ", "M4B ", "M4P "].includes(brand)) return "audio/mp4";
+    if (brand.startsWith("3g")) return "video/3gpp";
+    return "video/mp4";
+  }
+  if (starts([0x1a, 0x45, 0xdf, 0xa3])) return "video/webm";
+  if (starts(["O", "g", "g", "S"])) return "audio/ogg";
+  if (starts(["R", "I", "F", "F"]) && starts(["W", "A", "V", "E"], 8)) return "audio/wav";
+  if (starts(["f", "L", "a", "C"])) return "audio/flac";
+  if (starts(["I", "D", "3"])) return "audio/mpeg";
+  if (bytes.length >= 4 && bytes[0] === 0xff) {
+    // ADTS: twelve bits of sync, layer 00.
+    if ((bytes[1] & 0xf6) === 0xf0) return "audio/aac";
+    // An MPEG audio frame: eleven bits of sync, a layer, a bitrate and a
+    // sample rate that are not the reserved ones.
+    if ((bytes[1] & 0xe0) === 0xe0 && (bytes[1] & 0x06) !== 0 && (bytes[2] & 0xf0) !== 0xf0 && (bytes[2] & 0x0c) !== 0x0c) return "audio/mpeg";
+  }
+  return "";
+}
+
+function mediaTypeOfBase64(text) {
+  return mediaTypeOfBytes(base64Head(text, 16));
+}
+
+const MEDIA_EXTENSION_TYPES = {
+  mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", wav: "audio/wav", oga: "audio/ogg", ogg: "audio/ogg", opus: "audio/ogg", flac: "audio/flac",
+  mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm",
+};
+
+// The type of the sound or video a link points straight to — http or https,
+// its path ending in such a file's extension, not a template the app fills
+// in (`…/{id}/a.mp4`) — else "".
+function mediaLinkType(value) {
+  if (typeof value !== "string") return "";
+  const match = /^https?:\/\/[^\s/?#{}]+\/[^\s?#{}]*\.([a-z0-9]+)(?:[?#]\S*)?$/i.exec(value.trim());
+  return match ? MEDIA_EXTENSION_TYPES[match[1].toLowerCase()] || "" : "";
+}
+
+function isVideoType(type) {
+  return /^video\//.test(type || "");
+}
+
+function mediaFormatName(type) {
+  return { "audio/mpeg": "MP3", "audio/mp4": "M4A", "audio/aac": "AAC", "audio/wav": "WAV", "audio/ogg": "Ogg", "audio/flac": "FLAC", "video/mp4": "MP4", "video/quicktime": "QuickTime", "video/webm": "WebM", "video/3gpp": "3GP" }[type] || type || "Media";
+}
+
+// What the eye says it does with sound or video.
+function mediaLabel(type, fromLink) {
+  const what = isVideoType(type) ? "video" : "sound";
+  return fromLink ? "Play the " + what + " this link points to" : "Play the " + mediaFormatName(type) + " " + what;
+}
+
+// A length of sound or video as a player writes it: 0:07, 3:25, 1:02:03.
+function formatMediaDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "";
+  const whole = Math.round(seconds);
+  const hours = Math.floor(whole / 3600), minutes = Math.floor(whole % 3600 / 60), rest = whole % 60;
+  const pad = (number) => String(number).padStart(2, "0");
+  return hours ? hours + ":" + pad(minutes) + ":" + pad(rest) : minutes + ":" + pad(rest);
+}
+
+// ---- Lines the capture does not keep ----
+
+// Whether a mute covers a log line, as the server decides it: `subsystem` and
+// `category` whole, `contains` anywhere in the message, all without regard to
+// case. A rule that names nothing covers nothing.
+function logMuteMatches(rule, entry) {
+  if (!rule || !(rule.subsystem || rule.category || rule.contains)) return false;
+  const same = (value, wanted) => String(value || "").toLowerCase() === String(wanted).toLowerCase();
+  if (rule.subsystem && !same(entry.subsystem, rule.subsystem)) return false;
+  if (rule.category && !same(entry.category, rule.category)) return false;
+  if (rule.contains && String(entry.message || "").toLowerCase().indexOf(String(rule.contains).toLowerCase()) === -1) return false;
+  return true;
+}
+
+// A mute as a menu reads it: `com.example.app · Network · “Stream received”`.
+function logMuteLabel(rule) {
+  const parts = [rule.subsystem, rule.category].filter(Boolean);
+  if (rule.contains) parts.push("“" + (rule.contains.length > 40 ? rule.contains.slice(0, 39) + "…" : rule.contains) + "”");
+  return parts.join(" · ");
+}
+
+// The mutes as `logs.mute` of a project's config — to paste into
+// config.local.yml, where they stay past the server.
+function logMutesYaml(rules) {
+  const lines = ["logs:", "  mute:"];
+  for (const rule of rules) {
+    ["subsystem", "category", "contains"].filter((key) => rule[key])
+      .forEach((key, index) => lines.push((index ? "      " : "    - ") + key + ": " + JSON.stringify(rule[key])));
+  }
+  return lines.join("\n") + "\n";
+}

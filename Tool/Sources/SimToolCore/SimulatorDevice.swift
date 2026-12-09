@@ -140,7 +140,7 @@ public enum SimulatorDeviceClient {
             let names = booted.map { "\($0.name) (\($0.udid))" }.joined(separator: ", ")
             throw SimToolError("""
             Several simulators are booted and none was selected: \(names). \
-            Pass --device <udid-or-name>, set `simulator:` in \(ProjectConfigLoader.displayPath), \
+            Pass --device <udid-or-name>, set `simulator:` in \(ProjectConfigLoader.localDisplayPath), \
             or pass --device booted to accept whichever is first.
             """)
         }

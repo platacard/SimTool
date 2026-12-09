@@ -9,7 +9,7 @@ enum DiagnosticsTools {
     static let doctor = MCPToolDefinition(
         name: "doctor",
         title: "Check the simulator tooling",
-        summary: "Check local simulator tooling: simctl, AXe, the developer frameworks, foldable simulators, paired devices, and the app's network logger.",
+        summary: "Check local simulator tooling: simctl, AXe, the developer frameworks, foldable simulators, paired devices, the project's config files (which were read, their format, what config.local.yml overrides), and the app's network logger.",
         details: "Pass `device` — a paired iPhone or iPad's id or name — to add AXe's own readiness check of that device: whether it is ready to be driven, and what to do if not.",
         annotations: .reads,
         parameters: [

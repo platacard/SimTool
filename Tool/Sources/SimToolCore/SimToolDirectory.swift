@@ -3,10 +3,38 @@ import Foundation
 /// The per-project `.simtool/` directory: the project config, build checksum
 /// metadata, and test sessions all live here. Discovered by walking up from
 /// the invocation directory; created lazily on first write, together with a
-/// self-ignoring `.gitignore` so the whole folder stays out of git.
+/// `.gitignore` that keeps all of it out of git but the shared `config.yml`.
 public enum SimToolDirectory {
     public static let directoryName = ".simtool"
+    /// The project's config, shared: the file a project commits.
     public static let configFileName = "config.yml"
+    /// The personal config beside it, read over the shared one; never committed.
+    public static let localConfigFileName = "config.local.yml"
+
+    /// What a new `.simtool` folder's `.gitignore` says: nothing in it goes
+    /// into git but the shared config and this file — not the personal
+    /// config, the build cache, test sessions or launch history.
+    public static let gitignoreContents = """
+        # Written by SimTool. Only the shared config.yml (and this file) belong in git;
+        # config.local.yml, caches, test sessions and launch history stay on this Mac.
+        *
+        !/.gitignore
+        !/config.yml
+
+        """
+
+    /// The `.gitignore` an older SimTool wrote, which ignores the shared config too.
+    public static let legacyGitignoreContents = "*\n"
+
+    /// The personal file paired with a config file: `config.local.yml` beside
+    /// `config.yml`, `foo.local.yml` beside `foo.yml`.
+    public static func localConfig(pairedWith config: URL) -> URL {
+        let name = config.lastPathComponent
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension
+        let paired = ext.isEmpty ? "\(name).local" : "\(base).local.\(ext)"
+        return config.deletingLastPathComponent().appendingPathComponent(paired)
+    }
 
     /// First existing `.simtool` directory walking up from `startDirectory`.
     ///
@@ -41,15 +69,22 @@ public enum SimToolDirectory {
             ?? startDirectory.standardizedFileURL.appendingPathComponent(directoryName, isDirectory: true)
     }
 
-    /// Creates the directory (with intermediates) and a `.gitignore`
-    /// containing `*` so git ignores the whole folder. An existing
-    /// `.gitignore` is never overwritten — user edits win.
+    /// Creates the directory (with intermediates) and a `.gitignore` that
+    /// ignores everything in it but the shared `config.yml` and itself. An
+    /// existing `.gitignore` is never overwritten — user edits win.
     public static func ensure(_ directory: URL) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let gitignore = directory.appendingPathComponent(".gitignore")
         if !FileManager.default.fileExists(atPath: gitignore.path) {
-            try Data("*\n".utf8).write(to: gitignore, options: [.atomic])
+            try Data(gitignoreContents.utf8).write(to: gitignore, options: [.atomic])
         }
+    }
+
+    /// Whether the folder's `.gitignore` is the one an older SimTool wrote,
+    /// which keeps the shared `config.yml` out of git as well.
+    public static func hasLegacyGitignore(_ directory: URL) -> Bool {
+        let gitignore = directory.appendingPathComponent(".gitignore")
+        return (try? String(contentsOf: gitignore, encoding: .utf8)) == legacyGitignoreContents
     }
 
     /// Ensures the nearest `.simtool` ancestor of `path` (including `path`

@@ -440,6 +440,8 @@ code { font: var(--fs-11)/1.4 var(--font-mono); }
 .guide .stale { color: var(--warn); }
 .guide .rec { color: var(--course); }
 .guide button { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+/* A part drawn again on its own: its spans sit in the line like the others. */
+.guide .guide-part { display: contents; }
 
 /* Lists: keyed rows, roving focus. */
 .list { position: relative; flex: 1 1 auto; min-height: 60px; overflow: auto; overscroll-behavior: contain; outline: none; }
@@ -535,9 +537,10 @@ code { font: var(--fs-11)/1.4 var(--font-mono); }
 .sec { display: flex; align-items: center; gap: 6px; margin: var(--sp-3) 0 var(--sp-1); color: var(--ink2); font-size: var(--fs-11); font-weight: 600; }
 .sec:first-child { margin-top: 2px; }
 pre.code { margin: 0; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-hair); border-radius: var(--r-2); background: var(--g0); font: var(--fs-11)/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* A binary body: three lines of its base64, fading out — Copy takes all of it. */
-pre.code-binary { max-height: calc(3 * 1.55em + 2 * var(--sp-2)); overflow: hidden; color: var(--ink3); }
-pre.code-binary.cut { -webkit-mask-image: linear-gradient(to bottom, var(--ink1) 40%, transparent); mask-image: linear-gradient(to bottom, var(--ink1) 40%, transparent); }
+/* A binary body: two lines of its base64, the second fading out — Copy takes all of it. */
+pre.code-binary { max-height: calc(2 * 1.55em + 2 * var(--sp-2)); overflow: hidden; color: var(--ink3); }
+/* Cut: it ends on the second line's edge, so no third peeks through the padding. */
+pre.code-binary.cut { max-height: calc(2 * 1.55em + var(--sp-2) + 2px); padding-bottom: 0; -webkit-mask-image: linear-gradient(to bottom, var(--ink1) 50%, transparent); mask-image: linear-gradient(to bottom, var(--ink1) 50%, transparent); }
 .j-key { color: var(--ink2); } .j-str { color: var(--json-str); } .j-num { color: var(--json-num); } .j-lit { color: var(--json-lit); }
 .callout { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0 0 var(--sp-3); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); }
 .callout .ic { margin-top: 1px; }
@@ -1072,6 +1075,11 @@ select.input { padding-right: 2px; }
   background: repeating-conic-gradient(var(--g3) 0% 25%, var(--g1) 0% 50%) 50% / 16px 16px;
 }
 .picture-stage img { display: block; max-width: 100%; max-height: calc(82vh - 120px); object-fit: contain; }
+/* Sound or video from a call: a player on a plain stage — a checkerboard
+   says "transparent", which a player is not. */
+.picture-stage.media { background: var(--g1); }
+.picture-stage video { display: block; max-width: 100%; max-height: calc(82vh - 120px); background: var(--screen-black); }
+.picture-stage audio { display: block; width: min(480px, calc(100vw - 96px)); }
 .picture-stage p { margin: 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); background: var(--g2); }
 .picture-error { color: var(--err); }
 .network-body { display: flex; gap: var(--sp-4); padding: var(--sp-4); align-items: flex-start; }

@@ -84,6 +84,73 @@ final class WebViewerLogicTests: XCTestCase {
         XCTAssertEqual(value(context, "isSVGText('<svgx>', '')"), "false")
     }
 
+    // MARK: - Sound and video
+
+    // A body is sound or video by its bytes, as a picture is; a picture in the
+    // same container (AVIF, HEIC) stays a picture.
+    func testSoundAndVideoAreToldByTheStartOfTheirBase64() throws {
+        let context = try makeContext()
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('AAAAIGZ0eXBpc29tAAACAGlzb21pc28y')"), "video/mp4")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('AAAAFGZ0eXBxdCAgAAAAAHF0ICA=')"), "video/quicktime")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('AAAAHGZ0eXBNNEEgAAAAAE00QSA=')"), "audio/mp4")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('GkXfo59ChoEBQveBAULygQRC84EI')"), "video/webm")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('SUQzBAAAAAAAI1RTU0UAAAAPAAAD')"), "audio/mpeg")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('//uQZAAAAAAA')"), "audio/mpeg", "an MP3 frame without a tag")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('//FQgAA/')"), "audio/aac")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('UklGRiQAAABXQVZFZm10IBAAAAAB')"), "audio/wav")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('T2dnUwACAAAAAAAAAAA=')"), "audio/ogg")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('ZkxhQwAAACIQABAA')"), "audio/flac")
+        // Pictures and text are neither.
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('AAAAHGZ0eXBhdmlmAAAAAGF2aWY=')"), "")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('UklGRqACAABXRUJQVlA4WAoAAAAQ')"), "")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('/9j/4AAQSkZJRgABAQ')"), "")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('eyJuYW1lIjoiQk1XIn0=')"), "")
+        XCTAssertEqual(value(context, "mediaTypeOfBase64('')"), "")
+    }
+
+    // The eye after a link plays it only when the link is straight to a sound
+    // or a video, and says which.
+    func testALinkToSoundOrVideoIsOneWhosePathEndsInSuchAnExtension() throws {
+        let context = try makeContext()
+        for (link, type) in [("https://cdn.example/clips/intro.mp4", "video/mp4"), ("http://cdn.example/a/b.MOV?sig=1", "video/quicktime"), ("https://cdn.example/x.webm#t=3", "video/webm"),
+                             ("https://cdn.example/tones/ping.mp3", "audio/mpeg"), ("https://cdn.example/a.m4a", "audio/mp4"), ("https://cdn.example/a.wav", "audio/wav")] {
+            XCTAssertEqual(value(context, "mediaLinkType('\(link)')"), type, link)
+        }
+        for other in ["https://cdn.example/x.mp4.html", "https://cdn.example/", "ftp://cdn.example/a.mp3", "intro.mp4", "https://cdn.example/a.mp4 and more", "https://cdn.example/mp4", "https://cdn.example/clips/{id}/a.mp4", "https://cdn.example/a.webp"] {
+            XCTAssertEqual(value(context, "mediaLinkType('\(other)')"), "", other)
+        }
+        XCTAssertEqual(value(context, "mediaLabel('video/mp4')"), "Play the MP4 video")
+        XCTAssertEqual(value(context, "mediaLabel('audio/mpeg')"), "Play the MP3 sound")
+        XCTAssertEqual(value(context, "mediaLabel('audio/mpeg', true)"), "Play the sound this link points to")
+        XCTAssertEqual(value(context, "formatMediaDuration(7.4)"), "0:07")
+        XCTAssertEqual(value(context, "formatMediaDuration(205)"), "3:25")
+        XCTAssertEqual(value(context, "formatMediaDuration(3723)"), "1:02:03")
+        XCTAssertEqual(value(context, "formatMediaDuration(Infinity)"), "", "a live stream has no length")
+    }
+
+    // The viewer lets go of the lines a mute covers as the server does: the
+    // subsystem and the category whole, the text anywhere, all without case.
+    func testAMuteCoversTheLinesTheServerLeavesOut() throws {
+        let context = try makeContext()
+        let line = "{subsystem: 'com.example.app', category: 'Network', message: 'Stream received message: Prices'}"
+        for rule in ["{category: 'network'}", "{subsystem: 'COM.EXAMPLE.APP'}", "{contains: 'STREAM RECEIVED'}", "{category: 'Network', contains: 'Prices'}"] {
+            XCTAssertEqual(value(context, "String(logMuteMatches(\(rule), \(line)))"), "true", rule)
+        }
+        for rule in ["{category: 'Net'}", "{subsystem: 'com.example'}", "{category: 'Network', contains: 'Orders'}", "{}", "{contains: ''}", "null"] {
+            XCTAssertEqual(value(context, "String(logMuteMatches(\(rule), \(line)))"), "false", rule)
+        }
+        XCTAssertEqual(value(context, "String(logMuteMatches({category: 'Network'}, {message: 'no category'}))"), "false")
+        XCTAssertEqual(value(context, "logMuteLabel({subsystem: 'com.example.app', category: 'Network', contains: 'Stream received'})"), "com.example.app · Network · “Stream received”")
+        XCTAssertEqual(value(context, "logMutesYaml([{id: 'm1', category: 'Network', contains: 'Stream \"received\"', source: 'server'}, {subsystem: 'com.example.analytics'}])"), """
+        logs:
+          mute:
+            - category: "Network"
+              contains: "Stream \\"received\\""
+            - subsystem: "com.example.analytics"
+
+        """)
+    }
+
     // An eye goes after a link straight to a picture, not after any link.
     func testALinkToAPictureIsOneWhosePathEndsInAPicturesExtension() throws {
         let context = try makeContext()

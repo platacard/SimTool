@@ -6916,6 +6916,109 @@ enum WebViewerAssets {
         function imageFormatName(type) {
           return { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP", "image/avif": "AVIF", "image/heic": "HEIC", "image/bmp": "BMP", "image/x-icon": "ICO", "image/svg+xml": "SVG" }[type] || type || "Picture";
         }
+
+        // ---- Sound and video in calls ----
+
+        // What a body's first bytes say it is when it is sound or video a browser
+        // plays: its media type, else "". Pictures in the same containers (AVIF,
+        // HEIC) stay pictures.
+        function mediaTypeOfBytes(bytes) {
+          const starts = (magic, at) => magic.every((byte, index) => bytes[(at || 0) + index] === (typeof byte === "string" ? byte.charCodeAt(0) : byte));
+          if (starts(["f", "t", "y", "p"], 4)) {
+            if (imageTypeOfBytes(bytes)) return "";
+            const brand = String.fromCharCode(...bytes.slice(8, 12));
+            if (brand === "qt  ") return "video/quicktime";
+            if (["M4A ", "M4B ", "M4P "].includes(brand)) return "audio/mp4";
+            if (brand.startsWith("3g")) return "video/3gpp";
+            return "video/mp4";
+          }
+          if (starts([0x1a, 0x45, 0xdf, 0xa3])) return "video/webm";
+          if (starts(["O", "g", "g", "S"])) return "audio/ogg";
+          if (starts(["R", "I", "F", "F"]) && starts(["W", "A", "V", "E"], 8)) return "audio/wav";
+          if (starts(["f", "L", "a", "C"])) return "audio/flac";
+          if (starts(["I", "D", "3"])) return "audio/mpeg";
+          if (bytes.length >= 4 && bytes[0] === 0xff) {
+            // ADTS: twelve bits of sync, layer 00.
+            if ((bytes[1] & 0xf6) === 0xf0) return "audio/aac";
+            // An MPEG audio frame: eleven bits of sync, a layer, a bitrate and a
+            // sample rate that are not the reserved ones.
+            if ((bytes[1] & 0xe0) === 0xe0 && (bytes[1] & 0x06) !== 0 && (bytes[2] & 0xf0) !== 0xf0 && (bytes[2] & 0x0c) !== 0x0c) return "audio/mpeg";
+          }
+          return "";
+        }
+
+        function mediaTypeOfBase64(text) {
+          return mediaTypeOfBytes(base64Head(text, 16));
+        }
+
+        const MEDIA_EXTENSION_TYPES = {
+          mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", wav: "audio/wav", oga: "audio/ogg", ogg: "audio/ogg", opus: "audio/ogg", flac: "audio/flac",
+          mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm",
+        };
+
+        // The type of the sound or video a link points straight to — http or https,
+        // its path ending in such a file's extension, not a template the app fills
+        // in (`…/{id}/a.mp4`) — else "".
+        function mediaLinkType(value) {
+          if (typeof value !== "string") return "";
+          const match = /^https?:\/\/[^\s/?#{}]+\/[^\s?#{}]*\.([a-z0-9]+)(?:[?#]\S*)?$/i.exec(value.trim());
+          return match ? MEDIA_EXTENSION_TYPES[match[1].toLowerCase()] || "" : "";
+        }
+
+        function isVideoType(type) {
+          return /^video\//.test(type || "");
+        }
+
+        function mediaFormatName(type) {
+          return { "audio/mpeg": "MP3", "audio/mp4": "M4A", "audio/aac": "AAC", "audio/wav": "WAV", "audio/ogg": "Ogg", "audio/flac": "FLAC", "video/mp4": "MP4", "video/quicktime": "QuickTime", "video/webm": "WebM", "video/3gpp": "3GP" }[type] || type || "Media";
+        }
+
+        // What the eye says it does with sound or video.
+        function mediaLabel(type, fromLink) {
+          const what = isVideoType(type) ? "video" : "sound";
+          return fromLink ? "Play the " + what + " this link points to" : "Play the " + mediaFormatName(type) + " " + what;
+        }
+
+        // A length of sound or video as a player writes it: 0:07, 3:25, 1:02:03.
+        function formatMediaDuration(seconds) {
+          if (!Number.isFinite(seconds) || seconds < 0) return "";
+          const whole = Math.round(seconds);
+          const hours = Math.floor(whole / 3600), minutes = Math.floor(whole % 3600 / 60), rest = whole % 60;
+          const pad = (number) => String(number).padStart(2, "0");
+          return hours ? hours + ":" + pad(minutes) + ":" + pad(rest) : minutes + ":" + pad(rest);
+        }
+
+        // ---- Lines the capture does not keep ----
+
+        // Whether a mute covers a log line, as the server decides it: `subsystem` and
+        // `category` whole, `contains` anywhere in the message, all without regard to
+        // case. A rule that names nothing covers nothing.
+        function logMuteMatches(rule, entry) {
+          if (!rule || !(rule.subsystem || rule.category || rule.contains)) return false;
+          const same = (value, wanted) => String(value || "").toLowerCase() === String(wanted).toLowerCase();
+          if (rule.subsystem && !same(entry.subsystem, rule.subsystem)) return false;
+          if (rule.category && !same(entry.category, rule.category)) return false;
+          if (rule.contains && String(entry.message || "").toLowerCase().indexOf(String(rule.contains).toLowerCase()) === -1) return false;
+          return true;
+        }
+
+        // A mute as a menu reads it: `com.example.app · Network · “Stream received”`.
+        function logMuteLabel(rule) {
+          const parts = [rule.subsystem, rule.category].filter(Boolean);
+          if (rule.contains) parts.push("“" + (rule.contains.length > 40 ? rule.contains.slice(0, 39) + "…" : rule.contains) + "”");
+          return parts.join(" · ");
+        }
+
+        // The mutes as `logs.mute` of a project's config — to paste into
+        // config.local.yml, where they stay past the server.
+        function logMutesYaml(rules) {
+          const lines = ["logs:", "  mute:"];
+          for (const rule of rules) {
+            ["subsystem", "category", "contains"].filter((key) => rule[key])
+              .forEach((key, index) => lines.push((index ? "      " : "    - ") + key + ": " + JSON.stringify(rule[key])));
+          }
+          return lines.join("\n") + "\n";
+        }
         """#
 
     static let jsLogsJs = #"""
@@ -6931,6 +7034,8 @@ enum WebViewerAssets {
           cursor: null,
           captureStarted: false,
           dropped: 0,
+          muted: 0,            // lines the server's mutes kept out of the capture
+          mutes: [],           // those mutes, as the server last said them
           levels: Object.assign({ Debug: true, Info: true, Default: true, Error: true, Fault: true }, stored("logs.levels", {})),
           follow: true,
           unseen: 0,
@@ -6961,6 +7066,13 @@ enum WebViewerAssets {
           listLabel: "Log lines",
           toolbar: [logsSources, logsFilter.field, logsLevels, el("span", { class: "ptool-spacer" }), logsFilter.help, logsFollow, logsClear]
         });
+        // The status line is drawn again with every line; its button for the lines not
+        // captured stays the same element, so a click lands and its menu has an anchor.
+        const logsGuideText = el("span", { class: "guide-part" });
+        const logsMutedButton = el("button", { type: "button", hidden: true, title: "Lines the capture does not keep — capture them again, or copy the rules for the config" });
+        const logsGuideLive = el("span", { class: "guide-part" });
+        logsView.guide.append(logsGuideText, logsMutedButton, logsGuideLive);
+
         logsView.listWrap.append(logsNew);
 
         // Columns a person moves, sizes, shows and hides; the layout is kept (see createColumnHeader).
@@ -7126,14 +7238,16 @@ enum WebViewerAssets {
           renderLogsSources();
           const times = rows.length ? [rows[0].timestamp, rows[rows.length - 1].timestamp] : null;
           const own = ownSource();
-          logsView.guide.innerHTML = guideHTML([
+          logsGuideText.innerHTML = guideHTML([
             times ? "<b>" + escapeHTML(formatClock(times[0], true)) + " → " + escapeHTML(formatClock(times[1], true)) + "</b>" : "",
             formatCount(rows.length) + " shown",
             own ? (ownLogs.entries.length >= OWN_LOGS_MAX ? "newest " + formatCount(OWN_LOGS_MAX) + " kept" : "")
               : !reviewActive() && logs.entries.length >= LOGS_MAX ? "newest " + formatCount(LOGS_MAX) + " kept" : "",
-            !own && !reviewActive() && logs.dropped ? '<span title="The capture fell behind and skipped lines">' + plural(logs.dropped, "line dropped by the capture", "lines dropped by the capture") + "</span>" : "",
-            own ? "SimTool's own log" : inspector.attachedApp ? escapeHTML(inspector.attachedApp) : ""
-          ], liveTag(logs.follow ? "following" : "capturing"));
+            !own && !reviewActive() && logs.dropped ? '<span title="The capture fell behind and skipped lines">' + plural(logs.dropped, "line dropped by the capture", "lines dropped by the capture") + "</span>" : ""
+          ]);
+          logsMutedButton.hidden = own || reviewActive() || !(logs.muted || logs.mutes.length);
+          logsMutedButton.textContent = plural(logs.muted, "line not captured", "lines not captured");
+          logsGuideLive.innerHTML = guideHTML([own ? "SimTool's own log" : inspector.attachedApp ? escapeHTML(inspector.attachedApp) : ""], liveTag(logs.follow ? "following" : "capturing"));
         }
 
         // Follow keeps the newest line in view while the list sits at its end. Scrolling
@@ -7184,8 +7298,89 @@ enum WebViewerAssets {
               { icon: "filter", label: "Show only " + entry.subsystem, run: () => logsFilter.addChip("include", entry.subsystem.toLowerCase(), "subsystem") },
               { icon: "close", label: "Hide " + entry.subsystem, run: () => logsFilter.addChip("exclude", entry.subsystem.toLowerCase(), "subsystem") });
           }
+          // Hiding keeps the lines; not capturing them leaves the buffers to the rest.
+          if (!ownSource() && !reviewActive() && entry.source !== "simtool") {
+            const mutes = [];
+            if (selection) mutes.push({ contains: selection });
+            if (entry.category) mutes.push({ subsystem: entry.subsystem || undefined, category: entry.category });
+            if (entry.subsystem) mutes.push({ subsystem: entry.subsystem });
+            if (mutes.length) {
+              items.push("-");
+              for (const rule of mutes) items.push({ icon: "stop", label: "Don't capture " + (rule.contains ? "lines with " : "") + logMuteLabel(rule), run: () => muteLogs(rule) });
+            }
+          }
           return items;
         }
+
+        // ---- Lines the capture does not keep ----
+
+        // Stops capturing lines like `rule`: the server leaves them out as they come
+        // and lets go of the ones it holds, so the buffers keep the rest.
+        async function muteLogs(rule) {
+          try {
+            const mute = await apiJSON("api/v1/logs/mutes", { method: "POST", body: JSON.stringify(rule), headers: { "X-SimTool-Source": "viewer" } });
+            if (!logs.mutes.some((known) => known.id === mute.id)) logs.mutes.push(mute);
+            forgetMutedLines([mute]);
+            toast("Lines like these are no longer captured", { icon: "stop", duration: 6000, action: { label: "Capture again", run: () => unmuteLogs(mute) } });
+          } catch (error) {
+            toast("Could not stop capturing them: " + error.message, { error: true });
+          }
+        }
+
+        async function unmuteLogs(mute) {
+          try {
+            const payload = await apiJSON("api/v1/logs/mutes/" + encodeURIComponent(mute.id), { method: "DELETE", headers: { "X-SimTool-Source": "viewer" } });
+            logs.mutes = payload.mutes;
+            logs.muted = payload.mutedCount;
+            renderLogs();
+            toast("Captured again from now on", { icon: "play" });
+          } catch (error) {
+            toast("Could not capture them again: " + error.message, { error: true });
+          }
+        }
+
+        // The lines a mute covers leave the list: the server no longer has them either.
+        function forgetMutedLines(mutes) {
+          if (!mutes.length) return;
+          const muted = (entry) => mutes.some((mute) => logMuteMatches(mute, entry));
+          const before = logs.entries.length;
+          logs.entries = logs.entries.filter((entry) => !muted(entry));
+          if (logs.selected && muted(logs.selected)) logsList.select(null);
+          // The new lines waiting below were mostly the ones that went.
+          logs.unseen = Math.max(0, logs.unseen - (before - logs.entries.length));
+          if (!logs.unseen) logsNew.hidden = true;
+          else logsNew.innerHTML = icon("follow", "ic-sm") + plural(logs.unseen, "new line", "new lines");
+          renderSoon(renderLogs);
+        }
+
+        // The mutes, each with what it kept out: one set here is taken back from the
+        // menu; the config's stay while the config has them.
+        async function openLogMutesMenu(button) {
+          let payload;
+          try {
+            payload = await apiJSON("api/v1/logs/mutes");
+          } catch (error) {
+            toast("Could not read the mutes: " + error.message, { error: true });
+            return;
+          }
+          logs.mutes = payload.mutes;
+          logs.muted = payload.mutedCount;
+          renderLogs();
+          // The count goes first: a long rule is cut at the menu's edge.
+          const items = [{ caption: "Not captured — pick one to capture it again" }];
+          for (const mute of payload.mutes) {
+            const label = formatCount(mute.mutedCount) + " · " + logMuteLabel(mute);
+            items.push(mute.source === "config"
+              ? { icon: "note", label: label + " (in the config)", disabled: true }
+              : { icon: "play", label, run: () => unmuteLogs(mute) });
+          }
+          if (payload.mutes.length) {
+            items.push("-", { icon: "copy", label: "Copy as config", run: () => copyText(logMutesYaml(payload.mutes), "Copied — paste it into .simtool/config.local.yml") });
+          }
+          openMenuAt(button, items);
+        }
+
+        logsMutedButton.addEventListener("click", () => openLogMutesMenu(logsMutedButton));
 
         function renderLogDetail() {
           const entry = logs.selected;
@@ -7260,6 +7455,8 @@ enum WebViewerAssets {
           if (reset) logs.cursor = null;
           if (payload.removedLaunch != null) logs.entries = logs.entries.filter((entry) => String(entry.launchId) !== String(payload.removedLaunch));
           if (payload.droppedCount != null) logs.dropped = payload.droppedCount;
+          if (payload.mutedCount != null) logs.muted = payload.mutedCount;
+          if (payload.mutes) { logs.mutes = payload.mutes; forgetMutedLines(payload.mutes); }
           if (payload.entries) takeLogLines(payload.entries);
           renderSoon(renderLogs);
         }
@@ -7271,6 +7468,7 @@ enum WebViewerAssets {
           const since = logs.cursor == null ? "" : "&since=" + logs.cursor;
           const payload = await apiJSON("api/v1/logs/capture?limit=500" + since);
           logs.dropped = payload.droppedCount || 0;
+          logs.muted = payload.mutedCount || 0;
           const added = takeLogLines(payload.entries || []);
           if (payload.cursor != null) logs.cursor = Math.max(logs.cursor ?? -1, payload.cursor);
           if (added || inspector.tab === "logs") renderLogs();
@@ -8143,10 +8341,12 @@ enum WebViewerAssets {
           if (encoding === "base64") {
             const meta = ["Binary, as base64", byteCount != null ? formatBytes(byteCount) : "", byteCount != null && byteCount > Math.floor(text.length * 3 / 4) ? "preview — cut off by the app's logger" : ""].filter(Boolean).join(" · ");
             const picture = imageTypeOfBase64(text);
+            const media = picture ? "" : mediaTypeOfBase64(text);
             // Base64 tells a person nothing: a glimpse of it, faded out; Copy takes all of it.
             const glimpse = text.length > BINARY_GLIMPSE ? text.slice(0, BINARY_GLIMPSE) : text;
             return '<div class="body-bar"><span class="body-meta">' + escapeHTML(meta) + '</span><span class="body-actions">' +
               (picture ? pictureButtonHTML('data-act="view-image" data-side="' + side + '"', "Show the " + imageFormatName(picture) + " picture") : "") +
+              (media ? pictureButtonHTML('data-act="play-media" data-side="' + side + '"', mediaLabel(media)) : "") +
               '<button class="btn btn-sm" type="button" data-act="copy-body" data-side="' + side + '">' + icon("copy", "ic-sm") + "Copy</button></span></div>" +
               '<div class="body-view" data-side="' + side + '"><pre class="code code-binary" translate="no">' + markHTML(glimpse, needle) + "</pre></div>";
           }
@@ -8188,7 +8388,9 @@ enum WebViewerAssets {
         function treeNodeHTML(node, path, depth, context) {
           const key = node.key == null ? "" : '<span class="jt-key">' + markHTML(node.key, context.needle) + '</span><span class="jt-colon">' + (node.kind === "message" ? " " : ": ") + "</span>";
           if (node.kind === "value") {
-            const link = node.type === "str" && isImageLink(node.value) ? pictureButtonHTML('data-act="view-image-url" data-url="' + escapeHTML(node.value.trim()) + '"', "Show the picture this link points to", "jt-eye") : "";
+            const mediaType = node.type === "str" && !isImageLink(node.value) ? mediaLinkType(node.value) : "";
+            const link = node.type === "str" && isImageLink(node.value) ? pictureButtonHTML('data-act="view-image-url" data-url="' + escapeHTML(node.value.trim()) + '"', "Show the picture this link points to", "jt-eye")
+              : mediaType ? pictureButtonHTML('data-act="play-media-url" data-url="' + escapeHTML(node.value.trim()) + '" data-type="' + mediaType + '"', mediaLabel(mediaType, true), "jt-eye") : "";
             return '<div class="jt-row">' + key + '<span class="j-' + node.type + '">' + markHTML(node.text, context.needle) + "</span>" + link + "</div>";
           }
           const children = node.children || [];
@@ -8241,11 +8443,33 @@ enum WebViewerAssets {
           return part.bodyPreviewEncoding === "base64" ? text : prettyBody(parseBodyTree(text), text);
         }
 
-        // ---- Pictures ----
-        // A body that is a picture, or a link in one that points to a picture, opens
-        // in a dialog beside the bytes; the bytes stay where they were.
+        // ---- Pictures, sound and video ----
+        // A body that is a picture, a sound or a video, or a link in one that points
+        // to such a file, opens in a dialog beside the bytes — shown or played; the
+        // bytes stay where they were.
 
         const picture = { opener: null, objectURL: "", token: 0 };
+
+        // The link a response body can be fetched again from when the log holds too
+        // little of it: the call's own, when it was a plain GET over http or https
+        // the backend answered — a mock's bytes are not what the link gives.
+        function bodyLink(event, side) {
+          const request = event.request || {};
+          if (side !== "response" || event.protocol !== "http" || event.mocked || (request.method || "GET").toUpperCase() !== "GET") return "";
+          const url = request.url || "";
+          return /^https?:\/\/[^\s/?#]+/i.test(url) ? url : "";
+        }
+
+        // A body's bytes as the log holds them, and how many the call carried.
+        function loggedBody(event, side) {
+          if (side === "frame") {
+            const frame = selectedFrame(event);
+            const stream = frame ? frame.stream : {};
+            return { text: stream.payloadPreview || "", encoding: stream.payloadEncoding || "", byteCount: stream.payloadByteCount };
+          }
+          const part = (side === "request" ? event.request : event.response) || {};
+          return { text: part.bodyPreview || "", encoding: part.bodyPreviewEncoding || "", byteCount: part.bodyByteCount };
+        }
 
         function pictureButtonHTML(attributes, label, extraClass) {
           return '<button class="btn btn-sm btn-icon' + (extraClass ? " " + extraClass : "") + '" type="button" ' + attributes + ' aria-label="' + escapeHTML(label) + '" data-tip="' + escapeHTML(label) + '">' + icon("eye", "ic-sm") + "</button>";
@@ -8254,33 +8478,52 @@ enum WebViewerAssets {
         // Where the picture a body carried comes from: the server, whose proxy kept
         // it whole, else the log when it holds all of it.
         function bodyPicture(event, side) {
-          let text = "", encoding = "", byteCount = null;
-          if (side === "frame") {
-            const frame = selectedFrame(event);
-            const stream = frame ? frame.stream : {};
-            text = stream.payloadPreview || "";
-            encoding = stream.payloadEncoding || "";
-            byteCount = stream.payloadByteCount;
-          } else {
-            const part = (side === "request" ? event.request : event.response) || {};
-            text = part.bodyPreview || "";
-            encoding = part.bodyPreviewEncoding || "";
-            byteCount = part.bodyByteCount;
-          }
+          const { text, encoding, byteCount } = loggedBody(event, side);
           const binary = encoding === "base64";
           const type = binary ? imageTypeOfBase64(text) : "image/svg+xml";
           const logged = binary ? base64Length(text) : new TextEncoder().encode(text).length;
           const whole = byteCount == null || logged >= byteCount;
           const kept = side !== "frame" && ((event.rawMetadata || {}).images || []).includes(side);
+          // Neither the proxy nor the log has all of it: the call's link, fetched again from the Mac.
+          const link = !kept && !whole ? bodyLink(event, side) : "";
           return {
             title: { request: "Request body", response: "Response body", frame: "Payload" }[side],
             subtitle: requestPath(event),
             type,
             byteCount,
-            path: kept ? "api/v1/network/events/" + encodeURIComponent(event.id) + "/image?side=" + side : "",
+            path: kept ? "api/v1/network/events/" + encodeURIComponent(event.id) + "/image?side=" + side : link ? "api/v1/network/image?url=" + encodeURIComponent(link) : "",
             src: whole ? (binary ? "data:" + type + ";base64," + text : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text)) : "",
             missing: "Only the first " + formatBytes(logged) + " of this picture were logged — too little to show it.",
           };
+        }
+
+        // Where the sound or video a body carried plays from: the log when it holds
+        // all of it, else the call's own link, played through the Mac.
+        function bodyMedia(event, side) {
+          const { text, byteCount } = loggedBody(event, side);
+          const type = mediaTypeOfBase64(text);
+          const logged = base64Length(text);
+          const whole = byteCount == null || logged >= byteCount;
+          const link = whole ? "" : bodyLink(event, side);
+          return {
+            title: { request: "Request body", response: "Response body", frame: "Payload" }[side],
+            subtitle: requestPath(event),
+            type,
+            byteCount,
+            bytes: whole ? text : "",
+            path: link ? mediaPath(link, type) : "",
+            missing: "Only the first " + formatBytes(logged) + " of this " + (isVideoType(type) ? "video" : "sound") + " were logged — too little to play it" +
+              (side === "response" ? ", and the call is not a GET the Mac can make again." : "."),
+          };
+        }
+
+        // A link's sound or video plays through the server, fetched from the Mac.
+        function linkMedia(url, type) {
+          return { title: lastPathSegment(url) || "Media", subtitle: url, type, byteCount: null, bytes: "", path: mediaPath(url, type), missing: "" };
+        }
+
+        function mediaPath(url, type) {
+          return "api/v1/network/media?url=" + encodeURIComponent(url) + (type ? "&type=" + encodeURIComponent(type) : "");
         }
 
         // A link's picture comes through the server, fetched from the Mac.
@@ -8329,10 +8572,85 @@ enum WebViewerAssets {
           stage.replaceChildren(image);
         }
 
+        function mediaMeta(type, element, byteCount) {
+          const duration = element ? formatMediaDuration(element.duration) : "";
+          const size = element && element.videoWidth && element.videoHeight ? element.videoWidth + " × " + element.videoHeight : "";
+          return [type ? mediaFormatName(type) : "", duration, size, byteCount != null ? formatBytes(byteCount) : ""].filter(Boolean).join(" · ");
+        }
+
+        // The bytes base64 `text` holds, as a Blob: the page may play blob: and its
+        // own server, nothing else.
+        function base64Blob(text, type) {
+          const binary = atob(String(text).replace(/-/g, "+").replace(/_/g, "/").replace(/[^A-Za-z0-9+/=]/g, ""));
+          const bytes = new Uint8Array(binary.length);
+          for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+          return new Blob([bytes], { type });
+        }
+
+        // Why a player could not play `path`: the server says, in its own words,
+        // else the browser cannot play the format.
+        async function mediaFailure(source) {
+          if (source.path) {
+            try {
+              const response = await api(source.path, { headers: { Range: "bytes=0-0" } });
+              if (response.body) response.body.cancel().catch(() => {});
+            } catch (failure) {
+              return failure.message;
+            }
+          }
+          return "This browser cannot play " + mediaFormatName(source.type) + (isVideoType(source.type) ? " video." : " sound.");
+        }
+
+        function openMedia(source, opener) {
+          closePicture(false);
+          const token = ++picture.token;
+          picture.opener = opener || document.activeElement;
+          $("pictureTitle").textContent = source.title;
+          $("pictureSource").textContent = source.subtitle || "";
+          $("pictureMeta").textContent = mediaMeta(source.type, null, source.byteCount);
+          const stage = $("pictureStage");
+          stage.classList.add("media");
+          $("pictureScrim").hidden = false;
+          $("pictureClose").focus();
+          let src = "";
+          if (source.bytes) {
+            picture.objectURL = URL.createObjectURL(base64Blob(source.bytes, source.type));
+            src = picture.objectURL;
+          } else if (source.path) {
+            src = source.path;
+          }
+          if (!src) {
+            stage.replaceChildren(el("p", { class: "picture-error", text: source.missing || "Nothing to play." }));
+            return;
+          }
+          // Sound plays in a bar; video, and what may be either (WebM, Ogg), on a screen.
+          const player = el(isVideoType(source.type) ? "video" : "audio", { controls: "", autoplay: "", preload: "metadata" });
+          player.setAttribute("playsinline", "");
+          player.addEventListener("loadedmetadata", () => { if (token === picture.token) $("pictureMeta").textContent = mediaMeta(source.type, player, source.byteCount); });
+          player.addEventListener("error", async () => {
+            if (token !== picture.token) return;
+            const reason = await mediaFailure(source);
+            if (token === picture.token) stage.replaceChildren(el("p", { class: "picture-error", text: reason }));
+          });
+          player.src = src;
+          stage.replaceChildren(player);
+        }
+
+        // A player taken off the page stops and lets its link go.
+        function stopMedia(stage) {
+          for (const player of stage.querySelectorAll("video, audio")) {
+            player.pause();
+            player.removeAttribute("src");
+            player.load();
+          }
+        }
+
         function closePicture(restore) {
           if ($("pictureScrim").hidden) return false;
           picture.token++;
           $("pictureScrim").hidden = true;
+          stopMedia($("pictureStage"));
+          $("pictureStage").classList.remove("media");
           $("pictureStage").replaceChildren();
           if (picture.objectURL) { URL.revokeObjectURL(picture.objectURL); picture.objectURL = ""; }
           if (restore !== false && picture.opener && picture.opener.isConnected && picture.opener.focus) picture.opener.focus();
@@ -8343,8 +8661,12 @@ enum WebViewerAssets {
         $("pictureScrim").addEventListener("mousedown", (domEvent) => { if (domEvent.target === $("pictureScrim")) closePicture(); });
         $("pictureScrim").addEventListener("keydown", (domEvent) => {
           if (domEvent.key === "Escape") { domEvent.preventDefault(); domEvent.stopPropagation(); closePicture(); }
-          // The close button is all there is to focus.
-          if (domEvent.key === "Tab") { domEvent.preventDefault(); $("pictureClose").focus(); }
+          // Close, and a player's controls when there is one, are all there is to focus.
+          if (domEvent.key === "Tab") {
+            domEvent.preventDefault();
+            const player = $("pictureStage").querySelector("video, audio");
+            (player && document.activeElement !== player ? player : $("pictureClose")).focus();
+          }
         });
 
         networkView.detail.addEventListener("click", (domEvent) => {
@@ -8364,6 +8686,8 @@ enum WebViewerAssets {
           if (act === "copy-body") copyText(bodyText(event, action.dataset.side), { request: "Request body", response: "Response body", frame: "Payload" }[action.dataset.side] + " copied");
           if (act === "view-image") openPicture(bodyPicture(event, action.dataset.side), action);
           if (act === "view-image-url") openPicture(linkPicture(action.dataset.url), action);
+          if (act === "play-media") openMedia(bodyMedia(event, action.dataset.side), action);
+          if (act === "play-media-url") openMedia(linkMedia(action.dataset.url, action.dataset.type || mediaLinkType(action.dataset.url)), action);
           if (act === "view-tree" || act === "view-raw") { network.bodyView = act === "view-tree" ? "tree" : "raw"; store("network.bodyView", network.bodyView); renderNetworkDetail(); }
           if (act === "split") { network.split = !network.split; store("network.split", network.split); renderNetworkDetail(); }
           if (act === "next-match" || act === "prev-match") stepMatch(act === "next-match" ? 1 : -1);
@@ -13534,6 +13858,8 @@ enum WebViewerAssets {
         .guide .stale { color: var(--warn); }
         .guide .rec { color: var(--course); }
         .guide button { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+        /* A part drawn again on its own: its spans sit in the line like the others. */
+        .guide .guide-part { display: contents; }
 
         /* Lists: keyed rows, roving focus. */
         .list { position: relative; flex: 1 1 auto; min-height: 60px; overflow: auto; overscroll-behavior: contain; outline: none; }
@@ -13629,9 +13955,10 @@ enum WebViewerAssets {
         .sec { display: flex; align-items: center; gap: 6px; margin: var(--sp-3) 0 var(--sp-1); color: var(--ink2); font-size: var(--fs-11); font-weight: 600; }
         .sec:first-child { margin-top: 2px; }
         pre.code { margin: 0; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-hair); border-radius: var(--r-2); background: var(--g0); font: var(--fs-11)/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-        /* A binary body: three lines of its base64, fading out — Copy takes all of it. */
-        pre.code-binary { max-height: calc(3 * 1.55em + 2 * var(--sp-2)); overflow: hidden; color: var(--ink3); }
-        pre.code-binary.cut { -webkit-mask-image: linear-gradient(to bottom, var(--ink1) 40%, transparent); mask-image: linear-gradient(to bottom, var(--ink1) 40%, transparent); }
+        /* A binary body: two lines of its base64, the second fading out — Copy takes all of it. */
+        pre.code-binary { max-height: calc(2 * 1.55em + 2 * var(--sp-2)); overflow: hidden; color: var(--ink3); }
+        /* Cut: it ends on the second line's edge, so no third peeks through the padding. */
+        pre.code-binary.cut { max-height: calc(2 * 1.55em + var(--sp-2) + 2px); padding-bottom: 0; -webkit-mask-image: linear-gradient(to bottom, var(--ink1) 50%, transparent); mask-image: linear-gradient(to bottom, var(--ink1) 50%, transparent); }
         .j-key { color: var(--ink2); } .j-str { color: var(--json-str); } .j-num { color: var(--json-num); } .j-lit { color: var(--json-lit); }
         .callout { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0 0 var(--sp-3); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); }
         .callout .ic { margin-top: 1px; }
@@ -14166,6 +14493,11 @@ enum WebViewerAssets {
           background: repeating-conic-gradient(var(--g3) 0% 25%, var(--g1) 0% 50%) 50% / 16px 16px;
         }
         .picture-stage img { display: block; max-width: 100%; max-height: calc(82vh - 120px); object-fit: contain; }
+        /* Sound or video from a call: a player on a plain stage — a checkerboard
+           says "transparent", which a player is not. */
+        .picture-stage.media { background: var(--g1); }
+        .picture-stage video { display: block; max-width: 100%; max-height: calc(82vh - 120px); background: var(--screen-black); }
+        .picture-stage audio { display: block; width: min(480px, calc(100vw - 96px)); }
         .picture-stage p { margin: 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); background: var(--g2); }
         .picture-error { color: var(--err); }
         .network-body { display: flex; gap: var(--sp-4); padding: var(--sp-4); align-items: flex-start; }

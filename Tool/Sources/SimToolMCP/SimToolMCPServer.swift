@@ -36,7 +36,9 @@ public final class SimToolMCPServer: MCPToolProvider, @unchecked Sendable {
         """
         SimTool drives the iOS simulator of the project this server was started in. \
         project_status first: the config (simulator, app, launch profiles, deeplinks, tests), \
-        this project's server and running jobs. Read the screen with ax_tree (frames in screen \
+        this project's server and running jobs. The config is .simtool/config.yml, the \
+        project's, with config.local.yml over it — this machine's simulator, port and other \
+        personal settings, never committed: edit that one for anything personal. Read the screen with ax_tree (frames in screen \
         points, where input_* taps) or screenshot; act with input_* — by accessibility id or \
         label rather than coordinates where you can; wait for the screen with ax_wait or \
         tap_and_wait instead of sleeping. app_launch builds, installs and launches the \

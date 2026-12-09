@@ -1,9 +1,11 @@
 import Foundation
 import Yams
 
-/// A local, gitignored per-project config (`.simtool/config.yml`) describing a single
-/// app profile: which simulator to drive, which app to launch, how to build it,
-/// optional viewer settings, and a named list of deeplinks.
+/// A per-project config describing a single app profile: which simulator to
+/// drive, which app to launch, how to build it, optional viewer settings, and a
+/// named list of deeplinks. Read from two files: the shared
+/// `.simtool/config.yml` a project commits, and the personal
+/// `.simtool/config.local.yml` beside it, which wins.
 public struct ProjectConfig: Codable, Equatable, Sendable {
     public struct Build: Codable, Equatable, Sendable {
         public var workspace: String?
@@ -244,9 +246,16 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     public var idleTimeout: TimeInterval?
     /// What SimTool's proxy decrypts and logs (`network:`); empty without it.
     public var network: ProjectNetworkConfig
-    /// Absolute path of the loaded config file. Populated by the loader; not part
-    /// of the YAML schema.
+    /// Log lines the server's capture does not keep (`logs.mute`).
+    public var logMutes: [LogMuteRule] = []
+    /// Absolute path of the loaded config file — the shared one, or the
+    /// personal one when it is alone. Populated by the loader; not part of the
+    /// YAML schema. Passing it as `--config` loads the same config again: its
+    /// personal file is picked up beside it.
     public var sourcePath: String
+    /// The files the config was read from and what the personal one changed.
+    /// Populated by the loader; not part of the YAML schema.
+    public var files: ProjectConfigFiles = ProjectConfigFiles()
 
     private enum CodingKeys: String, CodingKey {
         case simulator, bundleId, build, server, deeplinks, profiles, networkLogger, stateLogger, idleTimeout, network
@@ -369,9 +378,11 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     }
 }
 
-/// Scaffolds a starter `.simtool/config.yml`: detects the Xcode container and
-/// scheme where it can, and renders an annotated template the user finishes by
-/// filling in the `# TODO` fields.
+/// Scaffolds a starter config: the shared `.simtool/config.yml` — the
+/// app, how to build it — and the personal `config.local.yml` beside it — this
+/// machine's simulator. Detects the Xcode container and scheme where it can,
+/// and renders annotated templates the user finishes by filling in the
+/// `# TODO` fields.
 public enum ProjectConfigTemplate {
     public struct Detected: Equatable, Sendable {
         public var workspace: String?
@@ -409,6 +420,8 @@ public enum ProjectConfigTemplate {
         return Detected(workspace: workspace, project: project, scheme: scheme)
     }
 
+    /// The shared `config.yml`: nothing in it is one machine's, so it can be
+    /// committed as it is.
     public static func render(_ detected: Detected) -> String {
         let sourceLine: String
         if let workspace = detected.workspace {
@@ -422,10 +435,13 @@ public enum ProjectConfigTemplate {
         let schemeComment = detected.scheme == nil ? "    # TODO: the app scheme to build" : ""
 
         return """
-        # .simtool/config.yml — local, machine-specific SimTool config (this whole
-        # directory is gitignored). See https://github.com/platacard/SimTool#readme.
+        # .simtool/config.yml — this project's SimTool config, the same for everyone: commit it.
+        # Your own settings (the simulator, a server port…) go in config.local.yml beside it,
+        # which SimTool reads over this file and git never sees. See
+        # https://github.com/platacard/SimTool/blob/main/docs/project-config.md.
 
-        simulator: booted                 # UDID, name, or `booted` for the first booted simulator
+        version: \(ProjectConfigFormat.current)                        # the config format; SimTool says when it needs updating
+
         bundleId: com.example.app         # TODO: the launched app's bundle identifier
 
         build:
@@ -438,10 +454,6 @@ public enum ProjectConfigTemplate {
           # builder: xcode-mcp            # optional; build in Xcode over its MCP tools
           #                               #   (xcrun mcpbridge) instead of xcodebuild
           # timeout: 90m                  # optional; stop a build running longer (default: no limit)
-
-        # idleTimeout: 15m                # optional; shut the simulator down after this long unused
-        #                                 #   (default 15m; off: never). The server stays up and
-        #                                 #   starts it again; a running one picks up a change.
 
         # deeplinks:                      # optional; open by name with `deeplink_open {"name": …}`
         #   - name: Home
@@ -457,33 +469,101 @@ public enum ProjectConfigTemplate {
 
         """
     }
+
+    /// Whether the config file at `url` names a simulator.
+    public static func namesSimulator(_ url: URL) -> Bool {
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              case .mapping(let root)? = try? Yams.compose(yaml: text, Resolver.basic.appending(.merge)),
+              let value = root["simulator"], !ProjectConfigLayers.isNull(value) else { return false }
+        return !(value.string ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// The personal `config.local.yml`: this machine's simulator, and the
+    /// settings people tend to change for themselves, commented out.
+    /// `simulator` is commented out too when the shared file names one — a
+    /// line here would replace it.
+    public static func renderLocal(sharedSetsSimulator: Bool = false) -> String {
+        let simulator = "simulator: booted                 # UDID, name, or `booted` for the first booted simulator"
+        return """
+        # .simtool/config.local.yml — your own SimTool settings for this checkout, never
+        # committed. SimTool reads them over config.yml beside it: a key here replaces the
+        # same key there, mappings (build:, server:, profiles:…) merge key by key, lists are
+        # replaced whole, and `key: null` removes a key of config.yml.
+
+        \(sharedSetsSimulator ? "# " + simulator : simulator)
+
+        # server:
+        #   port: 3200                    # this checkout's viewer port, when several run at once
+        # idleTimeout: 15m                # shut the simulator down after this long unused
+        #                                 #   (default 15m; off: never). The server stays up and
+        #                                 #   starts it again; a running one picks up a change.
+        # build:
+        #   configuration: Beta           # build another configuration than config.yml's
+
+        """
+    }
 }
 
 public enum ProjectConfigLoader {
-    /// Project-relative location of the config file, for error messages.
+    /// Project-relative location of the shared config file, for messages.
     public static let displayPath = "\(SimToolDirectory.directoryName)/\(SimToolDirectory.configFileName)"
+    /// Project-relative location of the personal config file, for messages.
+    public static let localDisplayPath = "\(SimToolDirectory.directoryName)/\(SimToolDirectory.localConfigFileName)"
 
-    /// Loads and validates the project config. When `explicitPath` is provided it
-    /// is used verbatim (no upward search); otherwise the loader walks up from
-    /// `startDirectory` looking for `.simtool/config.yml`.
+    /// The two files of one config: the shared one and the personal one
+    /// beside it. Either may be missing, not both.
+    struct Files {
+        let shared: URL
+        let local: URL
+
+        /// The `.simtool` directory's parent: relative paths in either file
+        /// resolve against it.
+        var projectRoot: URL { shared.deletingLastPathComponent().deletingLastPathComponent() }
+    }
+
+    /// Loads and validates the project config: the shared file and the
+    /// personal one beside it, merged (`ProjectConfigLayers`). When
+    /// `explicitPath` is provided it is the shared file (no upward search),
+    /// and its `.local` pair beside it is read too; otherwise the loader walks
+    /// up from `startDirectory` to the nearest `.simtool` holding
+    /// `config.yml` or `config.local.yml`.
     public static func load(
         explicitPath: String? = nil,
         startDirectory: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
     ) throws -> ProjectConfig {
-        let url = try locate(explicitPath: explicitPath, startDirectory: startDirectory)
-        let text: String
-        do {
-            text = try String(contentsOf: url, encoding: .utf8)
-        } catch {
-            throw SimToolError("Unable to read project config at \(url.path): \(error.localizedDescription)")
+        let files = try locate(explicitPath: explicitPath, startDirectory: startDirectory)
+        LocalConfigCopy.copyIfNeeded(shared: files.shared, local: files.local)
+        let fileManager = FileManager.default
+        let shared = fileManager.fileExists(atPath: files.shared.path) ? try ProjectConfigLayers.read(files.shared) : nil
+        let local = fileManager.fileExists(atPath: files.local.path) ? try ProjectConfigLayers.read(files.local, overlay: true) : nil
+        let version = try ProjectConfigLayers.version(shared: shared, local: local)
+
+        let merged: Node.Mapping
+        var overlay = ProjectConfigFiles.Overlay()
+        switch (shared, local) {
+        case let (shared?, local?):
+            merged = ProjectConfigLayers.merge(shared.root, local.root)
+            overlay = ProjectConfigLayers.overlay(shared: shared.root, local: local.root)
+        case let (shared?, nil): merged = shared.root
+        case let (nil, local?): merged = ProjectConfigLayers.withoutNulls(local.root)
+        case (nil, nil): throw SimToolError("Project config not found at \(files.shared.path).")
         }
         let raw: RawProjectConfig
         do {
-            raw = try YAMLDecoder().decode(RawProjectConfig.self, from: text)
+            raw = try YAMLDecoder().decode(RawProjectConfig.self, from: Node.mapping(merged))
         } catch {
-            throw SimToolError("Failed to parse \(url.path) as YAML: \(error.localizedDescription)")
+            let names = [shared, local].compactMap { $0?.url.path }.joined(separator: " and ")
+            throw SimToolError("Failed to read \(names) together: \(ProjectConfigLayers.describe(error))")
         }
-        return try make(from: raw, sourceURL: url)
+        var config = try make(from: raw, files: Naming(shared: shared, local: local), projectRoot: files.projectRoot)
+        config.files = ProjectConfigFiles(
+            shared: shared?.url.path,
+            local: local?.url.path,
+            version: version,
+            overlay: overlay,
+            notes: LocalConfigCopy.note(for: files.local.deletingLastPathComponent()).map { [$0] } ?? []
+        )
+        return config
     }
 
     /// Loads the project config when one is available. An absent config is not
@@ -501,31 +581,36 @@ public enum ProjectConfigLoader {
         return try load(startDirectory: startDirectory)
     }
 
-    static func locate(explicitPath: String?, startDirectory: URL) throws -> URL {
+    static func locate(explicitPath: String?, startDirectory: URL) throws -> Files {
         if let explicitPath, !explicitPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let expanded = NSString(string: explicitPath).expandingTildeInPath
             let url = URL(fileURLWithPath: expanded).standardizedFileURL
-            guard FileManager.default.fileExists(atPath: url.path) else {
+            let files = Files(shared: url, local: SimToolDirectory.localConfig(pairedWith: url))
+            guard FileManager.default.fileExists(atPath: url.path) || FileManager.default.fileExists(atPath: files.local.path) else {
                 throw SimToolError("Project config not found at \(url.path).")
             }
-            return url
+            return files
         }
         if let found = search(startDirectory: startDirectory) { return found }
-        throw SimToolError("No \(displayPath) found in the current directory or any parent. Create one or pass --config <path>.")
+        throw SimToolError("No \(displayPath) or \(SimToolDirectory.localConfigFileName) found in the current directory or any parent. Create one (project_init) or pass --config <path>.")
     }
 
-    static func search(startDirectory: URL) -> URL? {
+    /// The nearest `.simtool` up the tree holding either config file.
+    static func search(startDirectory: URL) -> Files? {
         // Walk up using filesystem path strings rather than `URL` path manipulation: `NSString`'s
         // `deletingLastPathComponent` converges deterministically at the root ("/" -> "/"), whereas
         // `URL.deletingLastPathComponent()` does not reach a `.path` fixed point on newer Foundation
         // `URL` backends, which would loop forever.
         var directory = startDirectory.standardizedFileURL.path
         while true {
-            let candidate = ((directory as NSString)
-                .appendingPathComponent(SimToolDirectory.directoryName) as NSString)
-                .appendingPathComponent(SimToolDirectory.configFileName)
-            if FileManager.default.fileExists(atPath: candidate) {
-                return URL(fileURLWithPath: candidate).standardizedFileURL
+            let simtool = (directory as NSString).appendingPathComponent(SimToolDirectory.directoryName) as NSString
+            let shared = simtool.appendingPathComponent(SimToolDirectory.configFileName)
+            let local = simtool.appendingPathComponent(SimToolDirectory.localConfigFileName)
+            if FileManager.default.fileExists(atPath: shared) || FileManager.default.fileExists(atPath: local) {
+                return Files(
+                    shared: URL(fileURLWithPath: shared).standardizedFileURL,
+                    local: URL(fileURLWithPath: local).standardizedFileURL
+                )
             }
             let parent = (directory as NSString).deletingLastPathComponent
             if parent == directory { break }
@@ -534,29 +619,59 @@ public enum ProjectConfigLoader {
         return nil
     }
 
-    static func make(from raw: RawProjectConfig, sourceURL: URL) throws -> ProjectConfig {
-        let fileName = sourceURL.lastPathComponent
-        guard let simulator = raw.simulator?.trimmed, !simulator.isEmpty else {
-            throw SimToolError("\(fileName) is missing required field `simulator`.")
-        }
-        guard let bundleId = raw.bundleId?.trimmed, !bundleId.isEmpty else {
-            throw SimToolError("\(fileName) is missing required field `bundleId`.")
-        }
-        guard let rawBuild = raw.build else {
-            throw SimToolError("\(fileName) is missing the required `build` block.")
-        }
-        guard let scheme = rawBuild.scheme?.trimmed, !scheme.isEmpty else {
-            throw SimToolError("\(fileName) is missing required field `build.scheme`.")
+    /// Names the file a value came from, for messages: the one the key is
+    /// in, or both when the two files make it up together.
+    struct Naming {
+        let shared: ProjectConfigLayers.Layer?
+        let local: ProjectConfigLayers.Layer?
+
+        /// The file read first: the shared one, or the personal one alone.
+        var primary: URL { (shared ?? local)!.url }
+
+        func file(_ path: [String]) -> String {
+            switch ProjectConfigLayers.source(of: path, shared: shared?.root, local: local?.root) {
+            case .shared: return (shared ?? local)!.name
+            case .local: return (local ?? shared)!.name
+            case .both: return [shared, local].compactMap { $0?.name }.joined(separator: " and ")
+            }
         }
 
-        // The config lives at `<project>/.simtool/config.yml`; relative paths
-        // resolve against the project root, not the .simtool directory.
-        let projectRoot = sourceURL.deletingLastPathComponent().deletingLastPathComponent()
+        /// A required key neither file sets, and which file it belongs in.
+        func missing(_ field: String, belongsInLocal: Bool = false) -> SimToolError {
+            let read = [shared, local].compactMap { $0?.name }
+            let subject = read.count == 2 ? "Neither \(read[0]) nor \(read[1]) sets" : "\(read[0]) is missing"
+            var message = "\(subject) required field `\(field)`."
+            if belongsInLocal {
+                message += " It is this machine's, so it belongs in \(SimToolDirectory.localConfigFileName): a UDID, a name, or `booted` (project_init writes one)."
+            } else if read.count == 1, local != nil, shared == nil {
+                message += " It is the project's: \(SimToolDirectory.configFileName) beside it is where it belongs."
+            }
+            return SimToolError(message)
+        }
+    }
+
+    /// Validates the merged config. `files` names the file each value came
+    /// from in a message; `projectRoot` is where relative paths resolve —
+    /// the `.simtool` directory's parent, the same for both files.
+    static func make(from raw: RawProjectConfig, files: Naming, projectRoot: URL) throws -> ProjectConfig {
+        guard let simulator = raw.simulator?.trimmed, !simulator.isEmpty else {
+            throw files.missing("simulator", belongsInLocal: true)
+        }
+        guard let bundleId = raw.bundleId?.trimmed, !bundleId.isEmpty else {
+            throw files.missing("bundleId")
+        }
+        guard let rawBuild = raw.build else {
+            throw files.missing("build")
+        }
+        guard let scheme = rawBuild.scheme?.trimmed, !scheme.isEmpty else {
+            throw files.missing("build.scheme")
+        }
+
         var builder = SimulatorAppBuilder.xcodebuild
         if let rawBuilder = rawBuild.builder?.trimmed, !rawBuilder.isEmpty {
             guard let parsed = SimulatorAppBuilder(rawValue: rawBuilder) else {
                 let allowed = SimulatorAppBuilder.allCases.map(\.rawValue).joined(separator: ", ")
-                throw SimToolError("Unknown `build.builder` '\(rawBuilder)' in \(fileName). Use one of: \(allowed).")
+                throw SimToolError("Unknown `build.builder` '\(rawBuilder)' in \(files.file(["build", "builder"])). Use one of: \(allowed).")
             }
             builder = parsed
         }
@@ -572,24 +687,28 @@ public enum ProjectConfigLoader {
                 do {
                     return try SimulatorAppBuildSelection.parseTimeout(raw.text)
                 } catch {
-                    throw SimToolError("Invalid `build.timeout` '\(raw.text)' in \(fileName): use seconds or a number with s, m or h, as in 2700, 45m or 1.5h; 0 for no limit.")
+                    throw SimToolError("Invalid `build.timeout` '\(raw.text)' in \(files.file(["build", "timeout"])): use seconds or a number with s, m or h, as in 2700, 45m or 1.5h; 0 for no limit.")
                 }
             }
         )
         // Reuse the shared build-selection validation (workspace XOR project).
-        _ = try build.selection()
+        do {
+            _ = try build.selection()
+        } catch let error as SimToolError {
+            throw SimToolError("`build` in \(files.file(["build"])): \(error.message)")
+        }
 
         var seenNames = Set<String>()
         var deeplinks: [ProjectConfig.Deeplink] = []
         for (index, rawLink) in (raw.deeplinks ?? []).enumerated() {
             guard let name = rawLink.name?.trimmed, !name.isEmpty else {
-                throw SimToolError("Deeplink at index \(index) in \(fileName) is missing `name`.")
+                throw SimToolError("Deeplink at index \(index) in \(files.file(["deeplinks"])) is missing `name`.")
             }
             guard let url = rawLink.url?.trimmed, !url.isEmpty else {
-                throw SimToolError("Deeplink '\(name)' in \(fileName) is missing `url`.")
+                throw SimToolError("Deeplink '\(name)' in \(files.file(["deeplinks"])) is missing `url`.")
             }
             guard seenNames.insert(name).inserted else {
-                throw SimToolError("Duplicate deeplink name '\(name)' in \(fileName). Deeplink names must be unique.")
+                throw SimToolError("Duplicate deeplink name '\(name)' in \(files.file(["deeplinks"])). Deeplink names must be unique.")
             }
             deeplinks.append(ProjectConfig.Deeplink(name: name, url: url))
         }
@@ -600,7 +719,7 @@ public enum ProjectConfigLoader {
         for (name, rawProfile) in (raw.profiles ?? [:]).sorted(by: { $0.key < $1.key }) {
             let trimmedName = name.trimmed
             guard !trimmedName.isEmpty else {
-                throw SimToolError("A launch profile in \(fileName) has an empty name.")
+                throw SimToolError("A launch profile in \(files.file(["profiles", name])) has an empty name.")
             }
             let deeplink = rawProfile.deeplink?.trimmed
             let profile = LaunchProfile(
@@ -610,7 +729,7 @@ public enum ProjectConfigLoader {
                 deeplink: deeplink?.isEmpty == false ? deeplink : nil
             )
             for key in profile.environment.keys where !SimulatorAppLifecycleClient.isValidEnvironmentKey(key) {
-                throw SimToolError("Launch profile '\(trimmedName)' in \(fileName) has an invalid `env` key '\(key)'. Keys may contain only letters, numbers and underscores.")
+                throw SimToolError("Launch profile '\(trimmedName)' in \(files.file(["profiles", name, "env", key])) has an invalid `env` key '\(key)'. Keys may contain only letters, numbers and underscores.")
             }
             profiles.append(profile)
         }
@@ -620,7 +739,7 @@ public enum ProjectConfigLoader {
         if let rawTLS = raw.server?.tls {
             guard let certificate = resolvePath(rawTLS.certificate, relativeTo: projectRoot),
                   let key = resolvePath(rawTLS.key, relativeTo: projectRoot) else {
-                throw SimToolError("`server.tls` in \(fileName) needs both `certificate` and `key` (PEM files).")
+                throw SimToolError("`server.tls` in \(files.file(["server", "tls"])) needs both `certificate` and `key` (PEM files).")
             }
             tls = ProjectConfig.Server.TLS(certificate: certificate, key: key)
         }
@@ -631,7 +750,16 @@ public enum ProjectConfigLoader {
             tls: tls
         )
 
-        return ProjectConfig(
+        var logMutes: [LogMuteRule] = []
+        for (index, rawMute) in (raw.logs?.mute ?? []).enumerated() {
+            let rule = LogMuteRule(subsystem: rawMute.subsystem?.text, category: rawMute.category?.text, contains: rawMute.contains?.text)
+            guard !rule.isEmpty else {
+                throw SimToolError("Mute \(index + 1) of `logs.mute` in \(files.file(["logs", "mute"])) names nothing: give it a `subsystem`, a `category` or text the message `contains`.")
+            }
+            logMutes.append(rule)
+        }
+
+        var config = ProjectConfig(
             simulator: simulator,
             bundleId: bundleId,
             build: build,
@@ -644,12 +772,14 @@ public enum ProjectConfigLoader {
                 do {
                     return try SimulatorIdleTimeout.parse(raw.text)
                 } catch {
-                    throw SimToolError("Invalid `idleTimeout` '\(raw.text)' in \(fileName): use seconds or a number with s, m or h, as in 900, 15m or 1h; off to never shut the simulator down.")
+                    throw SimToolError("Invalid `idleTimeout` '\(raw.text)' in \(files.file(["idleTimeout"])): use seconds or a number with s, m or h, as in 900, 15m or 1h; off to never shut the simulator down.")
                 }
             },
-            network: try raw.network?.validated(fileName: fileName) { resolvePath($0, relativeTo: projectRoot) } ?? ProjectNetworkConfig(),
-            sourcePath: sourceURL.path
+            network: try raw.network?.validated(fileName: { files.file(["network"] + $0) }) { resolvePath($0, relativeTo: projectRoot) } ?? ProjectNetworkConfig(),
+            sourcePath: files.primary.path
         )
+        config.logMutes = logMutes
+        return config
     }
 
     private static func resolvePath(_ value: String?, relativeTo base: URL) -> String? {
@@ -674,6 +804,17 @@ struct RawProjectConfig: Decodable {
     /// `900`, `15m`, `off`: text, so a unit can follow the number.
     var idleTimeout: YAMLScalarText?
     var network: RawProjectNetworkConfig?
+    var logs: RawLogs?
+
+    struct RawLogs: Decodable {
+        var mute: [RawLogMute]?
+    }
+
+    struct RawLogMute: Decodable {
+        var subsystem: YAMLScalarText?
+        var category: YAMLScalarText?
+        var contains: YAMLScalarText?
+    }
 
     struct RawBuild: Decodable {
         var workspace: String?

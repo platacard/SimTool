@@ -73,6 +73,22 @@ final class MCPProjectInjectionTests: XCTestCase {
         XCTAssertEqual(status["server"]?.objectValue?["url"], .string("http://127.0.0.1:3297"))
         XCTAssertEqual(status["jobs"]?.arrayValue?.first?.objectValue?["tool"], .string("app_build"))
 
+        XCTAssertEqual(status["config"]?.objectValue?["version"], .number(1))
+        XCTAssertNil(status["config"]?.objectValue?["local"], "one file: nothing over it")
+
+        var layered = ProjectConfig(simulator: "booted", bundleId: "com.example.App", build: ProjectConfig.Build(scheme: "App"))
+        layered.files = ProjectConfigFiles(
+            shared: "/p/.simtool/config.yml",
+            local: "/p/.simtool/config.local.yml",
+            overlay: .init(overrides: ["server.port"], adds: ["simulator"], repeats: ["bundleId"])
+        )
+        let two = ProjectTools.status(project: ProjectContext(config: layered, directory: FileManager.default.temporaryDirectory), simulator: nil, jobs: [])
+        let config = two["config"]?.objectValue
+        XCTAssertEqual(config?["files"]?.objectValue?["local"], .string("/p/.simtool/config.local.yml"))
+        XCTAssertEqual(config?["local"]?.objectValue?["overrides"], .array([.string("server.port")]))
+        XCTAssertEqual(config?["local"]?.objectValue?["repeats"], .array([.string("bundleId")]))
+        XCTAssertTrue(config?["notes"]?.arrayValue?.first?.stringValue?.contains("bundleId") == true, "\(String(describing: config?["notes"]))")
+
         let bare = ProjectTools.status(project: project(withConfig: false), simulator: nil, jobs: [])
         XCTAssertEqual(bare["config"], .null)
         XCTAssertEqual(bare["server"], .null)

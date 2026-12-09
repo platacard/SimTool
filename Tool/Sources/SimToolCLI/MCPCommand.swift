@@ -16,14 +16,15 @@ struct MCP: AsyncParsableCommand {
         Started by the agent, not by hand: `simtool mcp` speaks the Model \
         Context Protocol on stdin and stdout. Its tools — launch the app, tap, \
         type, read the accessibility tree, take a screenshot, mock the \
-        backend, run a YAML test — work with the project's .simtool/config.yml: \
-        its simulator, app, launch profiles and deeplinks. A call that takes \
+        backend, run a YAML test — work with the project's .simtool/config.yml \
+        and the personal config.local.yml over it: its simulator, app, launch \
+        profiles and deeplinks. A call that takes \
         longer than --wait seconds answers with a job to wait for (job_wait). \
         See docs/mcp.md.
         """
     )
 
-    @Option(help: "Path to the project config. Defaults to .simtool/config.yml discovered from the working directory upward.")
+    @Option(help: "Path to the project config; its .local pair beside it (foo.yml → foo.local.yml) is read over it. Defaults to .simtool/config.yml and config.local.yml discovered from the working directory upward.")
     var config: String?
 
     @Flag(name: .customLong("all-tools"), help: "Offer every tool, not only the most used ones.")

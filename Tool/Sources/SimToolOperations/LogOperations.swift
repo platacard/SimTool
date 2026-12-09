@@ -49,9 +49,12 @@ public enum LogOperations {
         }
         context.note("Capturing OSLog + stdout for \(app); the app is terminated and relaunched to attach its console.")
         let store = LogEntryStore(capacity: max(1, request.lines))
+        // The config's `logs.mute` keeps its lines out here as in the viewer.
+        let mutes = LogMutes(config: context.project.config?.logMutes ?? [])
         let capture = SimulatorLogCapture(
             options: SimulatorLogCapture.Options(deviceUDID: device.udid, app: app, captureStdout: true, bundleID: app)
         ) { draft in
+            guard !mutes.mutes(draft) else { return }
             store.append(draft)
         }
         // The capture's processes must not outlive the call, however it ends.
@@ -59,6 +62,9 @@ public enum LogOperations {
         try capture.start()
         try await Task.sleep(for: .seconds(max(0.25, request.seconds)))
         capture.stop()
-        return .entries(store.query(since: nil, limit: request.lines))
+        var payload = store.query(since: nil, limit: request.lines)
+        let muted = mutes.mutedCount()
+        payload.mutedCount = muted > 0 ? muted : nil
+        return .entries(payload)
     }
 }

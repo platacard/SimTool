@@ -168,4 +168,28 @@ final class DiagnosticsOperationsTests: XCTestCase {
             projectRoot: "/Users/x/Workspace/mine"
         )
     }
+
+    func testDoctorSaysWhichConfigFilesWereRead() {
+        let directory = FileManager.default.temporaryDirectory
+        let none = DiagnosticsOperations.projectConfigCheck(ProjectContext(directory: directory))
+        XCTAssertEqual(none.status, "none")
+
+        let broken = DiagnosticsOperations.projectConfigCheck(ProjectContext(configError: "Invalid `idleTimeout` 'soon' in config.local.yml", directory: directory))
+        XCTAssertFalse(broken.available)
+        XCTAssertEqual(broken.status, "error")
+        XCTAssertTrue(broken.detail.contains("config.local.yml"))
+
+        var config = ProjectConfig(simulator: "booted", bundleId: "com.example.App", build: ProjectConfig.Build(scheme: "App"))
+        config.files = ProjectConfigFiles(
+            shared: "/p/.simtool/config.yml",
+            local: "/p/.simtool/config.local.yml",
+            overlay: .init(overrides: ["server.port"], removes: ["idleTimeout"], repeats: ["bundleId"])
+        )
+        let loaded = DiagnosticsOperations.projectConfigCheck(ProjectContext(config: config, directory: directory))
+        XCTAssertTrue(loaded.available)
+        XCTAssertEqual(loaded.status, "loaded")
+        for part in ["config.yml + config.local.yml (format 1)", "overrides server.port", "removes idleTimeout", "repeats config.yml in bundleId"] {
+            XCTAssertTrue(loaded.detail.contains(part), "'\(part)' in: \(loaded.detail)")
+        }
+    }
 }

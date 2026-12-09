@@ -191,6 +191,27 @@ final class SimulatorAppLifecycleTests: XCTestCase {
         XCTAssertNotEqual(before.checksum, afterTrackedChange.checksum, "tracked source changes must change the checksum")
     }
 
+    // A project commits its shared .simtool/config.yml (and maybe its tests):
+    // editing SimTool's config must not cost an app rebuild.
+    func testFingerprintLeavesOutTheSimToolFolderEvenWhenTracked() throws {
+        try XCTSkipUnless(gitIsAvailable(), "git not available")
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = root.appendingPathComponent("Example.xcodeproj", isDirectory: true)
+        try write("Example.xcodeproj/project.pbxproj", contents: "objects v1", root: root)
+        try write("Sources/App.swift", contents: "struct App {}", root: root)
+        try write(".simtool/config.yml", contents: "bundleId: com.example.app\n", root: root)
+        try write(".simtool/tests/smoke.yml", contents: "name: smoke\n", root: root)
+        runGit(["init"], in: root)
+        runGit(["add", "-A"], in: root)
+
+        let selection = try SimulatorAppBuildSelection.validated(workspacePath: nil, projectPath: project.path, scheme: "Example")
+        let before = try SimulatorAppBuildFingerprinter.fingerprint(selection: selection)
+        try write(".simtool/config.yml", contents: "bundleId: com.example.app\nnetwork: { intercept: [api.example.com] }\n", root: root)
+        try write(".simtool/tests/smoke.yml", contents: "name: smoke v2\n", root: root)
+        XCTAssertEqual(before.checksum, try SimulatorAppBuildFingerprinter.fingerprint(selection: selection).checksum)
+    }
+
     // A generated workspace and its projects are gitignored, yet they are what
     // xcodebuild builds: the same tracked inputs can generate another project.
     func testGeneratedWorkspaceAndItsProjectsAreInputsEvenWhenGitIgnoresThem() throws {
@@ -531,14 +552,14 @@ final class SimulatorAppLifecycleTests: XCTestCase {
 
         try cache.write(metadata)
         // Metadata lands in `.simtool/build/<identityKey>.json`, and writing
-        // creates the self-ignoring .gitignore.
+        // creates the folder's .gitignore, which keeps it out of git.
         XCTAssertTrue(
             try cache.metadataURL(for: selection.identity).path
                 .hasPrefix(simtoolDir.appendingPathComponent("build").path)
         )
         XCTAssertEqual(
             try String(contentsOf: simtoolDir.appendingPathComponent(".gitignore"), encoding: .utf8),
-            "*\n"
+            SimToolDirectory.gitignoreContents
         )
         let read = try XCTUnwrap(cache.readMetadata(for: selection.identity))
         XCTAssertEqual(read.identity, metadata.identity)

@@ -118,11 +118,15 @@ public struct LogCaptureEntriesPayload: Codable, Equatable, Sendable {
     public var entries: [LogEntry]
     public var cursor: Int
     public var droppedCount: Int?
+    /// Lines the capture did not keep because a mute matched them
+    /// (`logs.mute`, or one set on the server); absent when there are none.
+    public var mutedCount: Int?
 
-    public init(entries: [LogEntry], cursor: Int, droppedCount: Int? = nil) {
+    public init(entries: [LogEntry], cursor: Int, droppedCount: Int? = nil, mutedCount: Int? = nil) {
         self.entries = entries
         self.cursor = cursor
         self.droppedCount = droppedCount
+        self.mutedCount = mutedCount
     }
 }
 
@@ -219,6 +223,17 @@ public final class LogEntryStore: @unchecked Sendable {
         entries.removeAll()
         dropped = 0
         lock.unlock()
+    }
+
+    /// Removes every captured entry `matching` says to — the lines a new mute
+    /// covers — returning how many went.
+    @discardableResult
+    public func deleteEntries(matching: (LogEntry) -> Bool) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let before = entries.count
+        entries.removeAll(where: matching)
+        return before - entries.count
     }
 
     /// Removes every captured entry attributed to `launchId`, returning how many were dropped.

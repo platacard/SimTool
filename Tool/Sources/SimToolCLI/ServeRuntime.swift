@@ -30,7 +30,8 @@ func runViewer(
     installSources: [BuildURLPrefix] = [],
     streamSettings: StreamSettings = .standard,
     appLoggers: AppLoggers = AppLoggers(),
-    intercept: Bool = true
+    intercept: Bool = true,
+    logMuteSource: (@Sendable () -> [LogMuteRule]?)? = nil
 ) async throws {
     let id = sessionId ?? UUID().uuidString
     // SimTool holds the simulator it serves from here on, whoever booted it:
@@ -64,7 +65,9 @@ func runViewer(
         installSources: installSources,
         streamSettings: streamSettings,
         appLoggers: appLoggers,
-        proxy: proxy
+        proxy: proxy,
+        logMutes: projectConfig?.logMutes ?? [],
+        logMuteSource: logMuteSource
     )
     let server = try await startStreamServer(config: config, reclaimPort: reclaimPort, asleep: startAsleep ? ServerPower.asleepNotice(device) : nil)
     var session = SessionInfo(

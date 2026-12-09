@@ -114,6 +114,10 @@ arm64 -l <load address> <address> …` with the image's load address and the
 frame addresses from the report (or open the report in Console with the dSYM
 beside it).
 
+Before publishing, add what changed to `release-notes.md`: the `Unreleased`
+section of [`CHANGELOG.md`](../CHANGELOG.md), under «What's new since vX». In
+the release commit, rename that section to the version.
+
 3. Publish the GitHub Release:
 
 ```sh

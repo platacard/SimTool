@@ -64,7 +64,8 @@ Add SimTool to your coding agent, in the project's `.mcp.json` (Claude Code) —
 ```
 
 Then ask the agent: *"set up simtool for this project"* — it writes
-`.simtool/config.yml` (simulator, app and build) with `project_init`, can
+`.simtool/config.yml` (app and build, to commit) and `config.local.yml`
+(this machine's simulator) with `project_init`, can
 install the [`simtool-test` skill](skills/simtool-test/SKILL.md) for writing
 tests, and launches the app with `app_launch`. From there: *"tap Continue and tell me what the screen shows"*,
 *"mock `GetProfile` to fail and see what the app does"*, *"write a test for
@@ -118,8 +119,8 @@ Launch, `simtool serve --app`. See
 - [SimTool's proxy](docs/proxy.md) — the app's traffic decrypted and logged
   without code in its network layer
 - [Model state inspector](docs/state-inspector.md)
-- [Project config](docs/project-config.md) — `.simtool/config.yml`, launch
-  profiles, deeplinks, the build cache
+- [Project config](docs/project-config.md) — `.simtool/config.yml` shared,
+  `config.local.yml` personal, launch profiles, deeplinks, the build cache
 - [SimTool on a shared Mac](docs/remote.md) — a CI Mac's simulator for people
   elsewhere: launchd, what it costs the machine, SSH or VPN, the stream's
   settings over a slow link

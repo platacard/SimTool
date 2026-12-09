@@ -659,10 +659,12 @@ function bodyHTML(event, side, text, byteCount, contentType, needle, encoding) {
   if (encoding === "base64") {
     const meta = ["Binary, as base64", byteCount != null ? formatBytes(byteCount) : "", byteCount != null && byteCount > Math.floor(text.length * 3 / 4) ? "preview — cut off by the app's logger" : ""].filter(Boolean).join(" · ");
     const picture = imageTypeOfBase64(text);
+    const media = picture ? "" : mediaTypeOfBase64(text);
     // Base64 tells a person nothing: a glimpse of it, faded out; Copy takes all of it.
     const glimpse = text.length > BINARY_GLIMPSE ? text.slice(0, BINARY_GLIMPSE) : text;
     return '<div class="body-bar"><span class="body-meta">' + escapeHTML(meta) + '</span><span class="body-actions">' +
       (picture ? pictureButtonHTML('data-act="view-image" data-side="' + side + '"', "Show the " + imageFormatName(picture) + " picture") : "") +
+      (media ? pictureButtonHTML('data-act="play-media" data-side="' + side + '"', mediaLabel(media)) : "") +
       '<button class="btn btn-sm" type="button" data-act="copy-body" data-side="' + side + '">' + icon("copy", "ic-sm") + "Copy</button></span></div>" +
       '<div class="body-view" data-side="' + side + '"><pre class="code code-binary" translate="no">' + markHTML(glimpse, needle) + "</pre></div>";
   }
@@ -704,7 +706,9 @@ function treeHasNeedle(node, needle) {
 function treeNodeHTML(node, path, depth, context) {
   const key = node.key == null ? "" : '<span class="jt-key">' + markHTML(node.key, context.needle) + '</span><span class="jt-colon">' + (node.kind === "message" ? " " : ": ") + "</span>";
   if (node.kind === "value") {
-    const link = node.type === "str" && isImageLink(node.value) ? pictureButtonHTML('data-act="view-image-url" data-url="' + escapeHTML(node.value.trim()) + '"', "Show the picture this link points to", "jt-eye") : "";
+    const mediaType = node.type === "str" && !isImageLink(node.value) ? mediaLinkType(node.value) : "";
+    const link = node.type === "str" && isImageLink(node.value) ? pictureButtonHTML('data-act="view-image-url" data-url="' + escapeHTML(node.value.trim()) + '"', "Show the picture this link points to", "jt-eye")
+      : mediaType ? pictureButtonHTML('data-act="play-media-url" data-url="' + escapeHTML(node.value.trim()) + '" data-type="' + mediaType + '"', mediaLabel(mediaType, true), "jt-eye") : "";
     return '<div class="jt-row">' + key + '<span class="j-' + node.type + '">' + markHTML(node.text, context.needle) + "</span>" + link + "</div>";
   }
   const children = node.children || [];
@@ -757,11 +761,33 @@ function bodyText(event, side) {
   return part.bodyPreviewEncoding === "base64" ? text : prettyBody(parseBodyTree(text), text);
 }
 
-// ---- Pictures ----
-// A body that is a picture, or a link in one that points to a picture, opens
-// in a dialog beside the bytes; the bytes stay where they were.
+// ---- Pictures, sound and video ----
+// A body that is a picture, a sound or a video, or a link in one that points
+// to such a file, opens in a dialog beside the bytes — shown or played; the
+// bytes stay where they were.
 
 const picture = { opener: null, objectURL: "", token: 0 };
+
+// The link a response body can be fetched again from when the log holds too
+// little of it: the call's own, when it was a plain GET over http or https
+// the backend answered — a mock's bytes are not what the link gives.
+function bodyLink(event, side) {
+  const request = event.request || {};
+  if (side !== "response" || event.protocol !== "http" || event.mocked || (request.method || "GET").toUpperCase() !== "GET") return "";
+  const url = request.url || "";
+  return /^https?:\/\/[^\s/?#]+/i.test(url) ? url : "";
+}
+
+// A body's bytes as the log holds them, and how many the call carried.
+function loggedBody(event, side) {
+  if (side === "frame") {
+    const frame = selectedFrame(event);
+    const stream = frame ? frame.stream : {};
+    return { text: stream.payloadPreview || "", encoding: stream.payloadEncoding || "", byteCount: stream.payloadByteCount };
+  }
+  const part = (side === "request" ? event.request : event.response) || {};
+  return { text: part.bodyPreview || "", encoding: part.bodyPreviewEncoding || "", byteCount: part.bodyByteCount };
+}
 
 function pictureButtonHTML(attributes, label, extraClass) {
   return '<button class="btn btn-sm btn-icon' + (extraClass ? " " + extraClass : "") + '" type="button" ' + attributes + ' aria-label="' + escapeHTML(label) + '" data-tip="' + escapeHTML(label) + '">' + icon("eye", "ic-sm") + "</button>";
@@ -770,33 +796,52 @@ function pictureButtonHTML(attributes, label, extraClass) {
 // Where the picture a body carried comes from: the server, whose proxy kept
 // it whole, else the log when it holds all of it.
 function bodyPicture(event, side) {
-  let text = "", encoding = "", byteCount = null;
-  if (side === "frame") {
-    const frame = selectedFrame(event);
-    const stream = frame ? frame.stream : {};
-    text = stream.payloadPreview || "";
-    encoding = stream.payloadEncoding || "";
-    byteCount = stream.payloadByteCount;
-  } else {
-    const part = (side === "request" ? event.request : event.response) || {};
-    text = part.bodyPreview || "";
-    encoding = part.bodyPreviewEncoding || "";
-    byteCount = part.bodyByteCount;
-  }
+  const { text, encoding, byteCount } = loggedBody(event, side);
   const binary = encoding === "base64";
   const type = binary ? imageTypeOfBase64(text) : "image/svg+xml";
   const logged = binary ? base64Length(text) : new TextEncoder().encode(text).length;
   const whole = byteCount == null || logged >= byteCount;
   const kept = side !== "frame" && ((event.rawMetadata || {}).images || []).includes(side);
+  // Neither the proxy nor the log has all of it: the call's link, fetched again from the Mac.
+  const link = !kept && !whole ? bodyLink(event, side) : "";
   return {
     title: { request: "Request body", response: "Response body", frame: "Payload" }[side],
     subtitle: requestPath(event),
     type,
     byteCount,
-    path: kept ? "api/v1/network/events/" + encodeURIComponent(event.id) + "/image?side=" + side : "",
+    path: kept ? "api/v1/network/events/" + encodeURIComponent(event.id) + "/image?side=" + side : link ? "api/v1/network/image?url=" + encodeURIComponent(link) : "",
     src: whole ? (binary ? "data:" + type + ";base64," + text : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text)) : "",
     missing: "Only the first " + formatBytes(logged) + " of this picture were logged — too little to show it.",
   };
+}
+
+// Where the sound or video a body carried plays from: the log when it holds
+// all of it, else the call's own link, played through the Mac.
+function bodyMedia(event, side) {
+  const { text, byteCount } = loggedBody(event, side);
+  const type = mediaTypeOfBase64(text);
+  const logged = base64Length(text);
+  const whole = byteCount == null || logged >= byteCount;
+  const link = whole ? "" : bodyLink(event, side);
+  return {
+    title: { request: "Request body", response: "Response body", frame: "Payload" }[side],
+    subtitle: requestPath(event),
+    type,
+    byteCount,
+    bytes: whole ? text : "",
+    path: link ? mediaPath(link, type) : "",
+    missing: "Only the first " + formatBytes(logged) + " of this " + (isVideoType(type) ? "video" : "sound") + " were logged — too little to play it" +
+      (side === "response" ? ", and the call is not a GET the Mac can make again." : "."),
+  };
+}
+
+// A link's sound or video plays through the server, fetched from the Mac.
+function linkMedia(url, type) {
+  return { title: lastPathSegment(url) || "Media", subtitle: url, type, byteCount: null, bytes: "", path: mediaPath(url, type), missing: "" };
+}
+
+function mediaPath(url, type) {
+  return "api/v1/network/media?url=" + encodeURIComponent(url) + (type ? "&type=" + encodeURIComponent(type) : "");
 }
 
 // A link's picture comes through the server, fetched from the Mac.
@@ -845,10 +890,85 @@ async function openPicture(source, opener) {
   stage.replaceChildren(image);
 }
 
+function mediaMeta(type, element, byteCount) {
+  const duration = element ? formatMediaDuration(element.duration) : "";
+  const size = element && element.videoWidth && element.videoHeight ? element.videoWidth + " × " + element.videoHeight : "";
+  return [type ? mediaFormatName(type) : "", duration, size, byteCount != null ? formatBytes(byteCount) : ""].filter(Boolean).join(" · ");
+}
+
+// The bytes base64 `text` holds, as a Blob: the page may play blob: and its
+// own server, nothing else.
+function base64Blob(text, type) {
+  const binary = atob(String(text).replace(/-/g, "+").replace(/_/g, "/").replace(/[^A-Za-z0-9+/=]/g, ""));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return new Blob([bytes], { type });
+}
+
+// Why a player could not play `path`: the server says, in its own words,
+// else the browser cannot play the format.
+async function mediaFailure(source) {
+  if (source.path) {
+    try {
+      const response = await api(source.path, { headers: { Range: "bytes=0-0" } });
+      if (response.body) response.body.cancel().catch(() => {});
+    } catch (failure) {
+      return failure.message;
+    }
+  }
+  return "This browser cannot play " + mediaFormatName(source.type) + (isVideoType(source.type) ? " video." : " sound.");
+}
+
+function openMedia(source, opener) {
+  closePicture(false);
+  const token = ++picture.token;
+  picture.opener = opener || document.activeElement;
+  $("pictureTitle").textContent = source.title;
+  $("pictureSource").textContent = source.subtitle || "";
+  $("pictureMeta").textContent = mediaMeta(source.type, null, source.byteCount);
+  const stage = $("pictureStage");
+  stage.classList.add("media");
+  $("pictureScrim").hidden = false;
+  $("pictureClose").focus();
+  let src = "";
+  if (source.bytes) {
+    picture.objectURL = URL.createObjectURL(base64Blob(source.bytes, source.type));
+    src = picture.objectURL;
+  } else if (source.path) {
+    src = source.path;
+  }
+  if (!src) {
+    stage.replaceChildren(el("p", { class: "picture-error", text: source.missing || "Nothing to play." }));
+    return;
+  }
+  // Sound plays in a bar; video, and what may be either (WebM, Ogg), on a screen.
+  const player = el(isVideoType(source.type) ? "video" : "audio", { controls: "", autoplay: "", preload: "metadata" });
+  player.setAttribute("playsinline", "");
+  player.addEventListener("loadedmetadata", () => { if (token === picture.token) $("pictureMeta").textContent = mediaMeta(source.type, player, source.byteCount); });
+  player.addEventListener("error", async () => {
+    if (token !== picture.token) return;
+    const reason = await mediaFailure(source);
+    if (token === picture.token) stage.replaceChildren(el("p", { class: "picture-error", text: reason }));
+  });
+  player.src = src;
+  stage.replaceChildren(player);
+}
+
+// A player taken off the page stops and lets its link go.
+function stopMedia(stage) {
+  for (const player of stage.querySelectorAll("video, audio")) {
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+  }
+}
+
 function closePicture(restore) {
   if ($("pictureScrim").hidden) return false;
   picture.token++;
   $("pictureScrim").hidden = true;
+  stopMedia($("pictureStage"));
+  $("pictureStage").classList.remove("media");
   $("pictureStage").replaceChildren();
   if (picture.objectURL) { URL.revokeObjectURL(picture.objectURL); picture.objectURL = ""; }
   if (restore !== false && picture.opener && picture.opener.isConnected && picture.opener.focus) picture.opener.focus();
@@ -859,8 +979,12 @@ $("pictureClose").addEventListener("click", () => closePicture());
 $("pictureScrim").addEventListener("mousedown", (domEvent) => { if (domEvent.target === $("pictureScrim")) closePicture(); });
 $("pictureScrim").addEventListener("keydown", (domEvent) => {
   if (domEvent.key === "Escape") { domEvent.preventDefault(); domEvent.stopPropagation(); closePicture(); }
-  // The close button is all there is to focus.
-  if (domEvent.key === "Tab") { domEvent.preventDefault(); $("pictureClose").focus(); }
+  // Close, and a player's controls when there is one, are all there is to focus.
+  if (domEvent.key === "Tab") {
+    domEvent.preventDefault();
+    const player = $("pictureStage").querySelector("video, audio");
+    (player && document.activeElement !== player ? player : $("pictureClose")).focus();
+  }
 });
 
 networkView.detail.addEventListener("click", (domEvent) => {
@@ -880,6 +1004,8 @@ networkView.detail.addEventListener("click", (domEvent) => {
   if (act === "copy-body") copyText(bodyText(event, action.dataset.side), { request: "Request body", response: "Response body", frame: "Payload" }[action.dataset.side] + " copied");
   if (act === "view-image") openPicture(bodyPicture(event, action.dataset.side), action);
   if (act === "view-image-url") openPicture(linkPicture(action.dataset.url), action);
+  if (act === "play-media") openMedia(bodyMedia(event, action.dataset.side), action);
+  if (act === "play-media-url") openMedia(linkMedia(action.dataset.url, action.dataset.type || mediaLinkType(action.dataset.url)), action);
   if (act === "view-tree" || act === "view-raw") { network.bodyView = act === "view-tree" ? "tree" : "raw"; store("network.bodyView", network.bodyView); renderNetworkDetail(); }
   if (act === "split") { network.split = !network.split; store("network.split", network.split); renderNetworkDetail(); }
   if (act === "next-match" || act === "prev-match") stepMatch(act === "next-match" ? 1 : -1);

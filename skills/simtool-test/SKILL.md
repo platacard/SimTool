@@ -128,9 +128,11 @@ displays it and never parses it, because it assumes no issue tracker.
   records anything; `noBuild` judges whatever is installed. A verdict is only
   meaningful next to the build that produced it — a repro re-run against
   different code and pronounced fixed is the classic mistake.
-- **`.simtool/config.yml`** — `project_init` scaffolds one. It supplies the
-  simulator, the default bundle id and the launch profiles a test may name.
-  Nothing else is needed first: the run boots the simulator and starts a server
+- **`.simtool/config.yml`** — the project's, shared; `config.local.yml`
+  beside it is this machine's and wins (`project_init` scaffolds both). Together
+  they supply the simulator, the default bundle id and the launch profiles a
+  test may name; a profile or a port only you need goes in `config.local.yml`,
+  never into the shared file. Nothing else is needed first: the run boots the simulator and starts a server
   when there is none (and leaves it running for the viewer; `stopServer` is for
   CI). A server belonging to another checkout is never reused.
 
@@ -162,7 +164,7 @@ Environment, account, country, feature toggles, the screen to open at launch —
 those are the **app's own** launch arguments. simtool knows nothing about them
 and must not; it forwards argv to the app and that is the whole contract. Where
 a project writes them down is its own business — its docs, or `profiles:` in
-`.simtool/config.yml`.
+`.simtool/config.yml` (an account of your own: `config.local.yml`).
 
 **Inline in `launch.arguments` is the simple option, and the right default.**
 argv reaches the app as separate elements, so a value with spaces needs no
