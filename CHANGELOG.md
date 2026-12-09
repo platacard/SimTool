@@ -3,7 +3,7 @@
 What changes between releases, newest first. A release copies its section into
 the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
-## Unreleased
+## 1.4.1
 
 ### The project config in two files: shared `config.yml`, personal `config.local.yml`
 
