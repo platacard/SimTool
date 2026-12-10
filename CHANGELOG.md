@@ -3,7 +3,7 @@
 What changes between releases, newest first. A release copies its section into
 the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
-## Unreleased
+## 1.4.2
 
 ### The camera: a scanner closes without a crash, and the device has a format
 
