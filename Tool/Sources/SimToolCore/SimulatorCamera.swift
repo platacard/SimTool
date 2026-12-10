@@ -279,6 +279,7 @@ enum SimulatorCameraInjectorSource {
     #import <UIKit/UIKit.h>
     #import <Vision/Vision.h>
     #import <VideoToolbox/VideoToolbox.h>
+    #import <objc/message.h>
     #import <objc/runtime.h>
     #import <sys/stat.h>
     #import <unistd.h>
@@ -294,12 +295,13 @@ enum SimulatorCameraInjectorSource {
     //   frame.jpg      the newest webcam frame, replaced whole
     //   clients/<pid>  this app, rewritten every second: it has the camera
     //
-    // What the app sees: AVCaptureDevice discovery and its defaults, a device
-    // input, a session that takes it, adds outputs and runs; video data output
-    // frames in the pixel format asked for; the preview layer; photo capture;
-    // metadata output (barcodes, read with Vision); and the camera of
-    // UIImagePickerController, which answers with the current picture — at once
-    // when presented, once on screen inside a SwiftUI sheet — and is never live.
+    // What the app sees: AVCaptureDevice discovery and its defaults, the
+    // device's format and color space, a device input, a session that takes it,
+    // adds outputs and runs; video data output frames in the pixel format asked
+    // for; the preview layer; photo capture; metadata output (barcodes, read
+    // with Vision); and the camera of UIImagePickerController, which answers
+    // with the current picture — at once when presented, once on screen inside
+    // a SwiftUI sheet — and is never live.
     // An app that never had a source sees AVFoundation as it always is: no camera;
     // one that had it, or was launched with SIMTOOL_CAMERA_PRESENT=1, sees black
     // while the source is off.
@@ -488,9 +490,100 @@ enum SimulatorCameraInjectorSource {
     }
 
     #pragma mark - the fake camera
+    // Its objects are AVFoundation's classes made with alloc alone — their
+    // initializers look for hardware the simulator does not have — and taken
+    // apart without AVFoundation too (tearDownAsPlainObjects).
+
+    // What the camera says it captures: one format, 1080p at 30 frames a second
+    // in sRGB. The frames come in the picture's own size whatever an app picks;
+    // the format is there for the app that reads it or sets it back — a scanner
+    // sets the color space to one the active format supports.
+    //
+    // The format and its frame rates stand where AVFoundation's answer for this
+    // device was nil, and AVFoundation asks them more than an app does:
+    // +[AVCapturePhotoSettings photoSettings] reads the device's format through
+    // private methods that read internal state, NULL here. So whatever of their
+    // class they do not answer themselves is answered as a message to nil
+    // would be — nothing done, zero returned — and AVFoundation's own code
+    // goes on as it did with no format.
+    static const CMVideoDimensions FormatSize = {1920, 1080};
+
+    static void answerZero(__unsafe_unretained id self, SEL _cmd, NSInvocation *invocation) {
+      NSUInteger length = invocation.methodSignature.methodReturnLength;
+      if (!length) { return; }
+      void *zero = calloc(1, length);
+      [invocation setReturnValue:zero];
+      free(zero);
+    }
+
+    static void answerTheRestAsNil(Class cls) {
+      unsigned count = 0;
+      Method *methods = class_copyMethodList(class_getSuperclass(cls), &count);
+      for (unsigned i = 0; i < count; i++) {
+        const char *name = sel_getName(method_getName(methods[i]));
+        if (strcmp(name, "dealloc") == 0 || name[0] == '.') { continue; }
+        const char *types = method_getTypeEncoding(methods[i]);
+        IMP forward = _objc_msgForward;
+    #if defined(__x86_64__)
+        NSMethodSignature *signature = [NSMethodSignature signatureWithObjCTypes:types];
+        if (signature.methodReturnType[0] == '{' && signature.methodReturnLength > 16) { forward = (IMP)_objc_msgForward_stret; }
+    #endif
+        class_addMethod(cls, method_getName(methods[i]), forward, types);   // not over the class's own
+      }
+      free(methods);
+      class_addMethod(cls, @selector(forwardInvocation:), (IMP)answerZero, "v@:@");
+    }
+
+    @interface STFrameRateRange : AVFrameRateRange
+    @end
+
+    @implementation STFrameRateRange
+    - (Float64)minFrameRate { return FramesPerSecond; }
+    - (Float64)maxFrameRate { return FramesPerSecond; }
+    - (CMTime)minFrameDuration { return CMTimeMake(1, (int32_t)FramesPerSecond); }
+    - (CMTime)maxFrameDuration { return CMTimeMake(1, (int32_t)FramesPerSecond); }
+    - (BOOL)isEqual:(id)object { return self == object; }
+    - (NSString *)description { return [NSString stringWithFormat:@"<SimTool camera frame rates %g-%g>", FramesPerSecond, FramesPerSecond]; }
+    @end
+
+    @interface STFormat : AVCaptureDeviceFormat
+    @property (nonatomic, strong) id stDescription;   // a CMVideoFormatDescription
+    @property (nonatomic, strong) STFrameRateRange *stRange;
+    @end
+
+    @implementation STFormat
+    - (AVMediaType)mediaType { return AVMediaTypeVideo; }
+    - (CMFormatDescriptionRef)formatDescription { return (__bridge CMFormatDescriptionRef)self.stDescription; }
+    - (NSArray<AVFrameRateRange *> *)videoSupportedFrameRateRanges { return @[self.stRange]; }
+    - (NSArray<NSNumber *> *)supportedColorSpaces { return @[@(AVCaptureColorSpace_sRGB)]; }
+    - (NSArray<NSValue *> *)supportedMaxPhotoDimensions { return @[[NSValue valueWithCMVideoDimensions:FormatSize]]; }
+    - (CGFloat)videoMaxZoomFactor { return 1; }
+    - (float)videoFieldOfView { return 70; }
+    - (BOOL)isVideoStabilizationModeSupported:(AVCaptureVideoStabilizationMode)mode { return mode == AVCaptureVideoStabilizationModeOff; }
+    - (BOOL)isVideoHDRSupported { return NO; }
+    - (BOOL)isMultiCamSupported { return NO; }
+    - (AVCaptureAutoFocusSystem)autoFocusSystem { return AVCaptureAutoFocusSystemContrastDetection; }
+    - (BOOL)isEqual:(id)object { return self == object; }
+    - (NSString *)description { return [NSString stringWithFormat:@"<SimTool camera format %dx%d, %g fps>", FormatSize.width, FormatSize.height, FramesPerSecond]; }
+    - (NSString *)debugDescription { return self.description; }
+    @end
+
+    static STFormat *cameraFormat(void) {
+      static STFormat *format;
+      static dispatch_once_t once;
+      dispatch_once(&once, ^{
+        CMVideoFormatDescriptionRef description = NULL;
+        CMVideoFormatDescriptionCreate(NULL, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, FormatSize.width, FormatSize.height, NULL, &description);
+        format = [STFormat alloc];
+        format.stDescription = CFBridgingRelease(description);
+        format.stRange = [STFrameRateRange alloc];
+      });
+      return format;
+    }
 
     @interface STCameraDevice : AVCaptureDevice
     @property (nonatomic) AVCaptureDevicePosition stPosition;
+    @property (nonatomic) AVCaptureColorSpace stColorSpace;
     @end
 
     @implementation STCameraDevice
@@ -526,7 +619,15 @@ enum SimulatorCameraInjectorSource {
     - (void)rampToVideoZoomFactor:(CGFloat)factor withRate:(float)rate {}
     - (CGFloat)minAvailableVideoZoomFactor { return 1; }
     - (CGFloat)maxAvailableVideoZoomFactor { return 1; }
-    - (NSArray<AVCaptureDeviceFormat *> *)formats { return @[]; }
+    - (NSArray<AVCaptureDeviceFormat *> *)formats { return @[cameraFormat()]; }
+    - (AVCaptureDeviceFormat *)activeFormat { return cameraFormat(); }
+    - (void)setActiveFormat:(AVCaptureDeviceFormat *)format {}
+    - (AVCaptureColorSpace)activeColorSpace { return self.stColorSpace; }
+    - (void)setActiveColorSpace:(AVCaptureColorSpace)colorSpace { self.stColorSpace = colorSpace; }
+    - (CMTime)activeVideoMinFrameDuration { return CMTimeMake(1, (int32_t)FramesPerSecond); }
+    - (void)setActiveVideoMinFrameDuration:(CMTime)duration {}
+    - (CMTime)activeVideoMaxFrameDuration { return CMTimeMake(1, (int32_t)FramesPerSecond); }
+    - (void)setActiveVideoMaxFrameDuration:(CMTime)duration {}
     - (NSString *)description { return [NSString stringWithFormat:@"<SimTool camera %@>", self.localizedName]; }
     @end
 
@@ -583,23 +684,22 @@ enum SimulatorCameraInjectorSource {
 
     @interface STPhoto : AVCapturePhoto
     @property (nonatomic, strong) NSData *stData;
-    @property (nonatomic) CGImageRef stImage;
-    @property (nonatomic) CVPixelBufferRef stPixels;
+    @property (nonatomic, strong) id stImage;    // a CGImage
+    @property (nonatomic, strong) id stPixels;   // a CVPixelBuffer
     @property (nonatomic, strong) STResolvedSettings *stSettings;
     @end
 
     @implementation STPhoto
     - (NSData *)fileDataRepresentation { return self.stData; }
-    - (CGImageRef)CGImageRepresentation { return self.stImage; }
-    - (CGImageRef)previewCGImageRepresentation { return self.stImage; }
-    - (CVPixelBufferRef)pixelBuffer { return self.stPixels; }
+    - (CGImageRef)CGImageRepresentation { return (__bridge CGImageRef)self.stImage; }
+    - (CGImageRef)previewCGImageRepresentation { return (__bridge CGImageRef)self.stImage; }
+    - (CVPixelBufferRef)pixelBuffer { return (__bridge CVPixelBufferRef)self.stPixels; }
     - (CVPixelBufferRef)previewPixelBuffer { return NULL; }
     - (NSDictionary<NSString *, id> *)metadata { return @{}; }
     - (CMTime)timestamp { return CMClockGetTime(CMClockGetHostTimeClock()); }
     - (BOOL)isRawPhoto { return NO; }
     - (NSInteger)photoCount { return 1; }
     - (AVCaptureResolvedPhotoSettings *)resolvedSettings { return self.stSettings; }
-    - (void)dealloc { if (_stImage) { CGImageRelease(_stImage); } if (_stPixels) { CVPixelBufferRelease(_stPixels); } }
     @end
 
     @interface STCode : AVMetadataMachineReadableCodeObject
@@ -622,6 +722,21 @@ enum SimulatorCameraInjectorSource {
     - (CMTime)time { return CMClockGetTime(CMClockGetHostTimeClock()); }
     - (CMTime)duration { return kCMTimeZero; }
     @end
+
+    // Made with alloc alone, the camera's objects must not meet AVFoundation's
+    // dealloc either: it undoes what the initializers set up, and
+    // -[AVCaptureConnection dealloc] reads internal state that is NULL here — it
+    // crashed the app when a released output let go of its connection. Each is
+    // torn down as the plain object it is: NSObject's dealloc releases its
+    // properties, associated objects and weak references, and AVFoundation's
+    // never runs.
+    static void tearDownAsPlainObjects(NSArray<Class> *classes) {
+      SEL dealloc = NSSelectorFromString(@"dealloc");
+      IMP plain = class_getMethodImplementation([NSObject class], dealloc);
+      for (Class cls in classes) {
+        if (!class_addMethod(cls, dealloc, plain, "v@:")) { NSLog(@"SimTool camera: %@ has a dealloc of its own", cls); }
+      }
+    }
 
     static STCameraDevice *gBack, *gFront;
 
@@ -871,8 +986,8 @@ enum SimulatorCameraInjectorSource {
         if ([delegate respondsToSelector:@selector(captureOutput:didFinishProcessingPhoto:error:)]) {
           STPhoto *photo = [STPhoto alloc];
           photo.stData = image ? jpegOf(image) : nil;
-          photo.stImage = image ? CGImageRetain(image) : NULL;
-          photo.stPixels = pixels ? CVPixelBufferRetain(pixels) : NULL;
+          photo.stImage = (__bridge id)image;
+          photo.stPixels = (__bridge id)pixels;
           photo.stSettings = settings;
           NSError *error = image ? nil : [NSError errorWithDomain:AVFoundationErrorDomain code:AVErrorNoDataCaptured userInfo:@{NSLocalizedDescriptionKey: @"SimTool's camera has no picture yet"}];
           [delegate captureOutput:output didFinishProcessingPhoto:photo error:error];
@@ -1163,6 +1278,10 @@ enum SimulatorCameraInjectorSource {
         gPhotoQueue = dispatch_queue_create("simtool.camera.photo", DISPATCH_QUEUE_SERIAL);
         gSessions = [NSHashTable weakObjectsHashTable];
         gPreviewLayers = [NSHashTable weakObjectsHashTable];
+        tearDownAsPlainObjects(@[[STCameraDevice class], [STFormat class], [STFrameRateRange class], [STCameraInput class], [STConnection class],
+                                 [STResolvedSettings class], [STPhoto class], [STCode class]]);
+        answerTheRestAsNil([STFormat class]);
+        answerTheRestAsNil([STFrameRateRange class]);
         gBack = [STCameraDevice alloc];
         gBack.stPosition = AVCaptureDevicePositionBack;
         gFront = [STCameraDevice alloc];

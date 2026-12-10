@@ -3,6 +3,24 @@
 What changes between releases, newest first. A release copies its section into
 the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
+## 1.4.2
+
+### The camera: a scanner closes without a crash, and the device has a format
+
+- An app that reads codes or frames from the simulator's camera no longer
+  crashes when its scanner closes. The connection the camera hands an output was
+  taken apart by AVFoundation's own teardown, which reads state the camera's
+  objects never had (`EXC_BAD_ACCESS` in `-[AVCaptureConnection dealloc]` once
+  the output was released). The camera's objects are now taken apart as the
+  plain objects they are.
+- The camera's device has a format: `activeFormat` and `formats` are 1920×1080
+  at 30 frames a second in sRGB, with its frame rate range. Setting
+  `activeColorSpace` — to one of `activeFormat.supportedColorSpaces` or any
+  other — and the frame durations no longer throws. Frames still come in the
+  picture's own size.
+- An app already running keeps the camera it was launched with; SimTool's next
+  launch of it brings the new one.
+
 ## 1.4.1
 
 ### The project config in two files: shared `config.yml`, personal `config.local.yml`
