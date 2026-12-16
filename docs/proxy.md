@@ -127,7 +127,12 @@ metadata, status and trailers; an HTTP call with its URL, headers and status.
 A gRPC call with a second message either way is a stream session — its
 messages each way as they come, its end with the status. A connection that
 went through as it is is a `tunnel` row; an app refusing the certificate, a
-`tls` row.
+`tls` row. A connection the proxy could not set up is a `tunnel` row with an
+error that says what it was waiting for — no address of the host answering
+(the app gets `504`; `502` when they refuse, each address named), a backend
+that takes the connection and never finishes TLS (closed after 10 seconds),
+the app leaving first. Every row carries the backend's address the proxy
+reached (`rawMetadata.address`): whether a host went over IPv6 or IPv4.
 
 - **Bodies** without schemas are shown as their numbered fields
   (`{"1": "abc", "2": {"1": 5}}`); compressed bodies (`grpc-encoding: gzip`,
