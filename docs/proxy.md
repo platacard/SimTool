@@ -132,7 +132,10 @@ error that says what it was waiting for — no address of the host answering
 (the app gets `504`; `502` when they refuse, each address named), a backend
 that takes the connection and never finishes TLS (closed after 10 seconds),
 the app leaving first. Every row carries the backend's address the proxy
-reached (`rawMetadata.address`): whether a host went over IPv6 or IPv4.
+reached (`rawMetadata.address`): whether a host went over IPv6 or IPv4. On a
+Mac whose VPN, or another network filter, holds IPv6 connections — the kernel
+calls such a connect done on a socket that never connects — an IPv6 address
+counts as one that did not answer, and the host is reached over IPv4 at once.
 
 - **Bodies** without schemas are shown as their numbered fields
   (`{"1": "abc", "2": {"1": 5}}`); compressed bodies (`grpc-encoding: gzip`,

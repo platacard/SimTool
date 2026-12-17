@@ -417,12 +417,19 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
     /// A TCP connection to the backend. Every address the host has is
     /// tried: IPv6 first, IPv4 250 ms later and so on, raced as Happy
     /// Eyeballs (RFC 8305) does — an address whose packets are lost on the
-    /// way costs a moment, not the connection.
+    /// way costs a moment, not the connection. An address the kernel calls
+    /// connected though its socket has no peer (`PeerCheck`) costs nothing:
+    /// the next one is tried at once.
     private func connectBackend(on loop: EventLoop) -> EventLoopFuture<Channel> {
         let configuration = server.configuration
         var bootstrap = ClientBootstrap(group: loop)
             .connectTimeout(configuration.connectTimeout)
             .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(PeerCheck())
+                }
+            }
         if let resolver = configuration.resolver {
             bootstrap = bootstrap.resolver(resolver(loop))
         }
@@ -800,6 +807,46 @@ enum InterceptionAuthorityName {
     static func isIPAddress(_ text: String) -> Bool {
         var v4 = in_addr(), v6 = in6_addr()
         return inet_pton(AF_INET, text, &v4) == 1 || inet_pton(AF_INET6, text, &v6) == 1
+    }
+}
+
+/// Fails a connect to the backend that the kernel calls done on a socket
+/// with no peer.
+///
+/// On some Macs a network filter (a VPN's socket filter, for one) answers a
+/// non-blocking IPv6 `connect()` with a positive number, neither 0 nor -1,
+/// and the socket never connects. NIO takes anything but -1 for a
+/// connection made: Happy Eyeballs would end its race on that socket at
+/// once, the host's IPv4 addresses would never get their turn, and what the
+/// proxy sends would go nowhere. Failed here, the address is one more that
+/// did not answer, and the race goes on.
+final class PeerCheck: ChannelOutboundHandler, RemovableChannelHandler {
+    typealias OutboundIn = Any
+    typealias OutboundOut = Any
+
+    /// The kernel said the connect was done; the socket has no peer.
+    struct NoPeer: Error, CustomStringConvertible {
+        var description: String {
+            "connect() said done, but the socket has no peer: a network filter on this Mac, a VPN's for one, holds such connections"
+        }
+    }
+
+    func connect(context: ChannelHandlerContext, to address: SocketAddress, promise: EventLoopPromise<Void>?) {
+        let connected = context.eventLoop.makePromise(of: Void.self)
+        context.connect(to: address, promise: connected)
+        connected.futureResult.whenComplete { result in
+            switch result {
+            case let .failure(error):
+                promise?.fail(error)
+            case .success where context.channel.remoteAddress == nil:
+                promise?.fail(NoPeer())
+                // NIO is still making the channel active: closed right after.
+                context.eventLoop.execute { context.close(promise: nil) }
+            case .success:
+                context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
+                promise?.succeed(())
+            }
+        }
     }
 }
 

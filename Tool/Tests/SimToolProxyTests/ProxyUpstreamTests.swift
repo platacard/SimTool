@@ -1,5 +1,6 @@
 import Foundation
 import NIOCore
+import NIOEmbedded
 import NIOPosix
 import NIOSSL
 import SimToolCore
@@ -17,9 +18,10 @@ final class ProxyUpstreamTests: XCTestCase {
     private let token = "test-token-0123456789"
 
     /// An address that takes no connection and never refuses one either: the
-    /// TEST-NET-1 block (RFC 5737), which no host has, as an IPv6 (mapped)
-    /// address — IPv6 lost on the way to the backend. Where this Mac has no
-    /// route there it fails at once instead; the race handles both alike.
+    /// TEST-NET-1 block (RFC 5737), which no host has, among the host's IPv6
+    /// addresses (mapped: the kernel sends it over IPv4) — IPv6 lost on the
+    /// way to the backend. Where this Mac has no route there it fails at
+    /// once instead; the race handles both alike.
     private func silentAddress(port: Int) throws -> SocketAddress {
         try SocketAddress(ipAddress: "::ffff:192.0.2.1", port: port)
     }
@@ -172,6 +174,29 @@ final class ProxyUpstreamTests: XCTestCase {
         XCTAssertEqual(ProxyFrontHandler.endpoint(try SocketAddress(ipAddress: "192.0.2.7", port: 8443)), "192.0.2.7:8443")
         XCTAssertTrue(ProxyFrontHandler.isTimeout(ChannelError.connectTimeout(.seconds(1))))
         XCTAssertFalse(ProxyFrontHandler.isTimeout(ChannelError.ioOnClosedChannel))
+    }
+
+    // What the kernel does to an IPv6 connect on some Macs — calls it done
+    // on a socket with no peer — no test can make. An `EmbeddedChannel`
+    // connects the same way: active at once, no remote address.
+
+    func testAConnectThatReachedNoPeerFailsAndIsClosed() throws {
+        let channel = EmbeddedChannel(handler: PeerCheck())
+        XCTAssertThrowsError(try channel.connect(to: try SocketAddress(ipAddress: "2001:db8::1", port: 443)).wait()) { error in
+            XCTAssertTrue(error is PeerCheck.NoPeer, "\(error)")
+        }
+        channel.embeddedEventLoop.run()
+        XCTAssertFalse(channel.isActive)
+    }
+
+    func testAConnectThatReachedItsPeerGoesThroughAndTheCheckLeaves() throws {
+        let channel = EmbeddedChannel(handler: PeerCheck())
+        let address = try SocketAddress(ipAddress: "192.0.2.7", port: 443)
+        channel.remoteAddress = address
+        XCTAssertNoThrow(try channel.connect(to: address).wait())
+        XCTAssertTrue(channel.isActive)
+        XCTAssertThrowsError(try channel.pipeline.syncOperations.context(handlerType: PeerCheck.self))
+        _ = try? channel.finish()
     }
 }
 

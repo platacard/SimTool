@@ -5,6 +5,16 @@ the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
 ## Unreleased
 
+### The proxy: hosts with IPv6 addresses work on a Mac whose VPN holds IPv6
+
+- On a Mac where a VPN, or another network filter, holds IPv6 connections, the
+  kernel calls the proxy's IPv6 connect done on a socket that never connects.
+  The proxy took that for a connection to the backend, so a host with an IPv6
+  address never answered the app: one it decrypts hung for 30 seconds with
+  nothing in the log, one it tunnels closed at once and showed in the log as
+  a `200` tunnel that received nothing. Now such an address counts as one that
+  did not answer, and the host's IPv4 addresses are tried at once.
+
 ### The proxy: a connection it cannot set up is in the log, never a silent close
 
 - A connection the proxy decrypts no longer waits on a backend that took the
