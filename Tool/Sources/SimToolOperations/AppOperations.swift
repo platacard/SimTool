@@ -208,12 +208,13 @@ public enum AppOperations {
         if let explicit {
             file = explicit
         } else {
-            file = try SimulatorBuiltApp.resolve(explicit: nil, config: context.project.config, parameter: "path", alternative: nil).path
-            // Said before the device is asked for consent: there is nothing to allow.
-            let target = try await SimulatorDeviceClient.resolve(device, configuredSimulator: context.project.config?.simulator)
-            if target.isPhysical {
-                throw SimToolError("`appPath` names a simulator build, which \(target.name) cannot run. Pass `path`: the .ipa or the device build's .app your build system made.")
+            // Said before the device is asked for consent — there is nothing to
+            // allow — and before `appPath`, which could not help it either. A
+            // device not found is reported by the resolution below.
+            if let target = try? await SimulatorDeviceClient.resolve(device, configuredSimulator: context.project.config?.simulator), target.isPhysical {
+                throw SimToolError("\(target.name) is a physical device: pass `path`, the .ipa or the device build's .app your build system made. `appPath` names a simulator build, which a device cannot run.")
             }
+            file = try SimulatorBuiltApp.resolve(explicit: nil, config: context.project.config, parameter: "path", alternative: nil).path
         }
         let resolved = try await resolveDeviceToDrive(device, allowsPhysical: explicit != nil, context: context)
         context.progress("Installing on \(resolved.name)…")
