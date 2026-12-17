@@ -786,6 +786,46 @@ final class TestDefinitionParserTests: XCTestCase {
         XCTAssertEqual(old, MockRuleDraft(match: MockMatch(method: "*/GetPromo"), response: MockResponse(kind: .success, bodyJSON: "{\"items\":[]}")))
     }
 
+    // A `passthrough` rule that changes the request's headers on the way.
+    func testParsesRequestRewrites() throws {
+        let test = try TestDefinitionParser.parse("""
+        mocks:
+          - method: "*/GetFeatures"
+            passthrough: true
+            requestHeaders: { x-device-model: "iPhone 17 Pro", x-build: 42 }
+            removeRequestHeaders: [x-debug, X-Trace]
+            strict: true
+          - method: "/v1/profile"
+            protocol: http
+            passthrough: true
+            removeRequestHeaders: x-debug
+        steps:
+          - wait: 1
+        """)
+        let rule = test.mocks[0]
+        XCTAssertTrue(rule.strict)
+        XCTAssertEqual(rule.draft.response.passthrough, true)
+        XCTAssertEqual(rule.draft.response.requestHeaders, ["x-device-model": "iPhone 17 Pro", "x-build": "42"])
+        XCTAssertEqual(rule.draft.response.removeRequestHeaders, ["x-debug", "X-Trace"])
+        XCTAssertEqual(test.mocks[1].draft.response.removeRequestHeaders, ["x-debug"], "one name reads as a list of one")
+
+        func refusal(_ rule: String) -> String {
+            do {
+                _ = try TestDefinitionParser.parse("mocks:\n  - method: \"*/X\"\n" + rule + "\nsteps:\n  - wait: 1\n")
+                return "taken"
+            } catch {
+                return "\(error)"
+            }
+        }
+        XCTAssertTrue(refusal("    passthrough: true\n    requestHeaders: { \":path\": /other }").contains("mocks[0].requestHeaders.:path: a pseudo-header"))
+        XCTAssertTrue(refusal("    passthrough: true\n    removeRequestHeaders: [x-a, transfer-encoding]").contains("mocks[0].removeRequestHeaders[1]: transfer-encoding frames the request"))
+        XCTAssertTrue(refusal("    body: { a: 1 }\n    passthrough: true\n    requestHeaders: { x-a: \"1\" }").contains("mocks[0].requestHeaders changes a request on its way to the backend, and a rule that answers with body"),
+                      "said as a rewrite with an answer, not as two answers")
+        XCTAssertTrue(refusal("    error: internal\n    requestHeaders: { x-a: \"1\" }").contains("answers with error"))
+        XCTAssertTrue(refusal("    requestHeaders: { x-a: \"1\" }").contains("give passthrough: true with it"))
+        XCTAssertTrue(refusal("    passthrough: true\n    requestHeaders: [x-a]").contains("mocks[0].requestHeaders must be a mapping"))
+    }
+
     func testParsesStreamMocks() throws {
         let test = try TestDefinitionParser.parse("""
         mocks:

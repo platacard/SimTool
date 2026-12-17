@@ -75,6 +75,14 @@ final class NetworkToolsTests: XCTestCase {
         XCTAssertEqual(http.draft.response.headers, ["Retry-After": "5"])
         XCTAssertEqual(try NetworkTools.setRequest(arguments(tool, ["method": "*/GetFeed", "passthrough": true, "delay": 3000])).draft.response.passthrough, true)
         XCTAssertThrowsError(try NetworkTools.setRequest(arguments(tool, ["method": "*/X", "passthrough": true, "reset": true])), "one answer only")
+        let rewrite = try NetworkTools.setRequest(arguments(tool, [
+            "method": "*/GetFeatures", "passthrough": true,
+            "requestHeaders": ["x-device-model=iPhone 17 Pro"], "removeRequestHeaders": "x-debug",
+        ])).draft.response
+        XCTAssertEqual(rewrite.requestHeaders, ["x-device-model": "iPhone 17 Pro"], "KEY=VALUE entries, as `headers`")
+        XCTAssertEqual(rewrite.removeRequestHeaders, ["x-debug"], "one name reads as a list of one")
+        XCTAssertEqual(try NetworkTools.setRequest(arguments(tool, ["method": "*/X", "passthrough": true, "requestHeaders": .object(["X-A": "1"])])).draft.response.requestHeaders, ["X-A": "1"])
+        XCTAssertThrowsError(try NetworkTools.setRequest(arguments(tool, ["method": "*/X", "passthrough": true, "requestHeaders": .object([":path": "/x"])])), "a pseudo-header")
         let failing = try NetworkTools.setRequest(arguments(tool, ["method": "/pkg.v1.Svc/Get", "error": "unavailable", "trailers": ["retry-after-ms=500"]]))
         XCTAssertEqual(failing.draft.response.trailers, ["retry-after-ms": "500"], "an error's trailers, as the HTTP API and a test's mocks: take them")
         XCTAssertNil(try NetworkTools.setRequest(arguments(tool, ["method": "/m", "error": "unavailable"])).draft.response.trailers)

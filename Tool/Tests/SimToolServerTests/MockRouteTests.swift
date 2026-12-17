@@ -40,6 +40,30 @@ final class MockRouteTests: XCTestCase {
         XCTAssertEqual(listAfterRemove.rules.count, 0)
     }
 
+    /// A rewrite that could not go on as written is refused as it is posted,
+    /// proxy mode or not, with the path to the bad field; a good one is kept
+    /// as posted, and an app's own engine is never handed it.
+    func testARequestRewriteIsCheckedAsItIsPosted() async throws {
+        let (server, baseURL) = try startServer()
+        defer { server.stop() }
+        let url = baseURL.appendingPathComponent("api/v1/mocks")
+        let bad = MockRuleDraft(match: MockMatch(method: "*/GetFeatures"), response: MockResponse(kind: .success, passthrough: true, requestHeaders: [":authority": "other.example.com"]))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSON.encoder.encode(bad)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 400)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("requestHeaders.:authority: a pseudo-header"), String(decoding: data, as: UTF8.self))
+
+        let good = MockRuleDraft(match: MockMatch(method: "*/GetFeatures"), response: MockResponse(kind: .success, passthrough: true, requestHeaders: ["x-device-model": "iPhone 17 Pro"], removeRequestHeaders: ["x-debug"]))
+        _ = try await postJSON(MockRuleCreateResponse.self, url: url, body: try JSON.encoder.encode(good))
+        let list = try await getJSON(MockRuleListPayload.self, url: url, query: "")
+        XCTAssertEqual(list.rules.map(\.response), [good.response])
+        let polled = try await getJSON(MockRuleListPayload.self, url: url, query: "loggerVersion=9.9")
+        XCTAssertEqual(polled.rules, [], "only SimTool's proxy rewrites")
+    }
+
     // --- helpers (mirror LogCaptureRouteTests) ---
     private func startServer() throws -> (StreamServer, URL) {
         let port = try availablePort()

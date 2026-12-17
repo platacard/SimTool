@@ -65,6 +65,17 @@ final class NetworkOperationsTests: XCTestCase {
         XCTAssertEqual(NetworkOperations.filter(mixed, method: nil, limit: 2).events.map(\.id), ["3", "t2"])
     }
 
+    /// A call a rule rewrote says so in the brief list; the changes are in
+    /// the whole event.
+    func testARewrittenCallIsMarkedInTheBriefList() throws {
+        var events = payload.events
+        events[1].rawMetadata["rewrittenHeaders"] = .object(["x-device-model": .object(["from": .string("iPhone Duo"), "to": .string("iPhone 17 Pro")])])
+        let brief = NetworkOperations.brief(NetworkLoggerEventsPayload(events: events))
+        XCTAssertEqual(brief.events.map(\.rewritten), [nil, true, nil])
+        let encoded = String(decoding: try JSON.compactEncoder.encode(brief.events[0]), as: UTF8.self)
+        XCTAssertFalse(encoded.contains("rewritten"), "left out when nothing was: \(encoded)")
+    }
+
     func testAStreamsEventsCarryTheirSessionInTheBriefList() {
         let streamed = NetworkLoggerEventsPayload(events: [
             NetworkLoggerEvent(id: "s1", timestamp: "2026-01-01T00:00:05.000Z", networkProtocol: "websocket", durationMilliseconds: 0, request: NetworkLoggerRequest(url: "wss://api.example.com/socket"),

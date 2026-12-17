@@ -178,6 +178,11 @@ mocks:
   - method: "*/GetFeed"               # the real answer, 3 s later
     passthrough: true
     delay: 3000
+  - method: "*/GetFeatures"           # the real answer to another device model
+    passthrough: true
+    requestHeaders: { x-device-model: "iPhone 17 Pro" }
+    removeRequestHeaders: [x-debug-flags]
+    strict: true
   - method: "*/GetBalance"            # cut off: does the app retry?
     reset: true
     times: 1
@@ -185,7 +190,11 @@ mocks:
     bodyBase64: "CgVoZWxsbw=="
 ```
 
-`protocol: grpc|http` and `httpMethod:` narrow a rule further — a rule of
+`requestHeaders:` and `removeRequestHeaders:` go with `passthrough` only: the
+request reaches the backend with those headers (gRPC: metadata) set or
+dropped, matched as the app sent it ([SimTool's proxy](proxy.md#changing-the-request-on-its-way-to-the-backend));
+a pseudo-header, `host` or a framing header is refused before launch, naming
+the field. `protocol: grpc|http` and `httpMethod:` narrow a rule further — a rule of
 `passthrough` or `reset` alone is a gRPC one unless it says `protocol: http`
 (or gives a `status`, `headers`, `httpMethod`); `trailers:` adds gRPC trailers; `stream:` answers a gRPC stream step by step — `message`
 or `bodyBase64`, `delay`, `end: { status, message, trailers }` or `hold: true`

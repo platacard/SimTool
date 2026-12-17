@@ -73,6 +73,10 @@ struct ExchangeFacts: Sendable {
     var response = BodyCapture()
     var error: String?
     var mockRuleId: String?
+    /// The request's fields as they went to the backend, when a rule changed
+    /// them (`requestHeaders` is what the app sent), and what it changed.
+    var sentHeaders: [(String, String)]? = nil
+    var headerChanges: [HeaderChange] = []
 }
 
 /// One gRPC message of a stream, or its lifecycle.
@@ -97,6 +101,10 @@ struct StreamFacts: Sendable {
     /// What the session's event says beyond the wire: a message SimTool put
     /// in, an end it made.
     var metadata: [String: String] = [:]
+    /// The request's fields as they went to the backend, when a rule changed
+    /// them, and what it changed: said where the session starts.
+    var sentHeaders: [(String, String)]? = nil
+    var headerChanges: [HeaderChange] = []
 }
 
 /// Builds the log's events from what the proxy saw, off the event loops: the
@@ -227,6 +235,21 @@ final class ExchangeRecorder: @unchecked Sendable {
         return NetworkLoggerRedactor.redacted(result, configuration: bodies.redaction)
     }
 
+    /// A rule's changes to a request's headers, by name: `from` what the app
+    /// sent, `to` what went on — null for a header it did not send, or one
+    /// dropped. A secret's values are hidden as its header is.
+    func rewrittenHeaders(_ changes: [HeaderChange]) -> NetworkLoggerJSONValue {
+        func shown(_ value: String?, of name: String) -> NetworkLoggerJSONValue {
+            guard let value else { return .null }
+            return .string(bodies.isSensitiveKey(name) ? bodies.redaction.replacement : value)
+        }
+        var object: [String: NetworkLoggerJSONValue] = [:]
+        for change in changes {
+            object[change.name] = .object(["from": shown(change.from, of: change.name), "to": shown(change.to, of: change.name)])
+        }
+        return .object(object)
+    }
+
     static func isGRPC(_ headers: [(String, String)]) -> Bool {
         (value("content-type", in: headers) ?? "").lowercased().hasPrefix("application/grpc")
     }
@@ -274,6 +297,10 @@ final class ExchangeRecorder: @unchecked Sendable {
             "timing": timingValue(facts),
         ]
         if let address = facts.connection.address { raw["address"] = .string(address) }
+        if !facts.headerChanges.isEmpty { raw["rewrittenHeaders"] = rewrittenHeaders(facts.headerChanges) }
+        // The request's fields as they went to the backend; its body is read
+        // by what the app sent (its encoding, its type).
+        let sent = facts.sentHeaders ?? headers
         let duration = facts.endedAt.timeIntervalSince(facts.startedAt) * 1000
         let error = facts.error.map { NetworkLoggerError(domain: "proxy", message: $0) }
 
@@ -324,7 +351,7 @@ final class ExchangeRecorder: @unchecked Sendable {
                     grpcService: service,
                     grpcMethod: grpcMethod,
                     grpcAuthority: authority,
-                    metadata: fields(headers),
+                    metadata: fields(sent),
                     messageByteCount: facts.request.messages > 0 ? facts.request.firstMessageSize : nil
                 ),
                 response: response,
@@ -363,7 +390,7 @@ final class ExchangeRecorder: @unchecked Sendable {
                 url: url,
                 host: facts.connection.host,
                 path: pathOnly,
-                headers: fields(headers),
+                headers: fields(sent),
                 bodyByteCount: facts.request.totalBytes,
                 bodyPreview: requestBody.text,
                 bodyPreviewEncoding: requestBody.encoding
@@ -405,7 +432,8 @@ final class ExchangeRecorder: @unchecked Sendable {
         case .connected:
             stream.kind = .connected
             stream.metadata = facts.metadata
-            request.metadata = fields(facts.requestHeaders)
+            request.metadata = fields(facts.sentHeaders ?? facts.requestHeaders)
+            if !facts.headerChanges.isEmpty { raw["rewrittenHeaders"] = rewrittenHeaders(facts.headerChanges) }
             if let response = facts.responseHeaders { stream.metadata = fields(response) }
         case let .message(direction, payload, compressed, size):
             stream.direction = direction

@@ -54,6 +54,9 @@ public struct NetworkBriefEvent: Codable, Equatable, Sendable {
     public var launchId: Int?
     /// A stream's or a socket's session: what `network_stream` acts on.
     public var session: String?
+    /// A mock rule changed the request's headers on its way to the backend:
+    /// read the event whole for `rawMetadata.rewrittenHeaders`.
+    public var rewritten: Bool?
 }
 
 public struct NetworkBriefPayload: Codable, Equatable, Sendable {
@@ -149,7 +152,8 @@ public enum NetworkOperations {
                     mockRuleId: event.mockRuleId,
                     error: event.error?.message,
                     launchId: event.launchId,
-                    session: event.stream?.sessionId
+                    session: event.stream?.sessionId,
+                    rewritten: event.rawMetadata["rewrittenHeaders"] == nil ? nil : true
                 )
             },
             warnings: payload.warnings

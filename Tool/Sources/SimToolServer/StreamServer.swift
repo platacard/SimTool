@@ -1818,7 +1818,9 @@ public final class StreamServer: @unchecked Sendable {
         server.POST["/api/v1/mocks"] = { request in
             do {
                 let draft = try self.decodeJSON(MockRuleDraft.self, from: request)
-                // In proxy mode a rule that cannot answer is refused here, with why.
+                // A rewrite that could not go on as written is refused in any
+                // mode; in proxy mode, a rule that cannot answer too, with why.
+                if let problem = MockRequestRewrite.problem(in: draft.response) { throw SimToolError(problem) }
                 let validation = self.proxyHost?.validate(draft)
                 if let refusal = validation?.error { throw SimToolError(refusal) }
                 var created = self.inspectorEvents.publish { changes in
@@ -3087,6 +3089,8 @@ public final class StreamServer: @unchecked Sendable {
 
     private static func mockAnswer(_ draft: MockRuleDraft) -> String {
         let answer = switch draft.response.kind {
+        case .success where draft.response.passthrough == true:
+            draft.response.rewritesRequest ? "rewrites the request's headers" : "lets the backend answer"
         case .success: draft.response.bodyJSON == nil ? "answers empty" : "answers a body"
         case .error: "fails with " + (draft.response.grpcStatus ?? "an error")
         }

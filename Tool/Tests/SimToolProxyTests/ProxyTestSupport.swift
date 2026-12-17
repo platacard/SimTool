@@ -120,14 +120,22 @@ final class TestBackend {
     }
 }
 
-/// How many requests the tests' backend was asked.
+/// How many requests the tests' backend was asked, and the headers of the
+/// latest one to each path, as they reached it.
 final class BackendCounter: @unchecked Sendable {
     static let shared = BackendCounter()
     private let lock = NSLock()
     private var counts: [String: Int] = [:]
-    func hit(_ path: String) { lock.withLock { counts[path, default: 0] += 1 } }
+    private var headers: [String: HPACKHeaders] = [:]
+    func hit(_ path: String, headers: HPACKHeaders = [:]) {
+        lock.withLock {
+            counts[path, default: 0] += 1
+            self.headers[path] = headers
+        }
+    }
     func count(_ path: String) -> Int { lock.withLock { counts[path] ?? 0 } }
-    func reset() { lock.withLock { counts.removeAll() } }
+    func headers(_ path: String) -> HPACKHeaders? { lock.withLock { headers[path] } }
+    func reset() { lock.withLock { counts.removeAll(); headers.removeAll() } }
 }
 
 final class BackendStreamHandler: ChannelInboundHandler {
@@ -152,7 +160,7 @@ final class BackendStreamHandler: ChannelInboundHandler {
 
     private func respond(_ context: ChannelHandlerContext) {
         let path = headers?.first(name: ":path") ?? "/"
-        BackendCounter.shared.hit(path)
+        BackendCounter.shared.hit(path, headers: headers ?? [:])
         let grpc = (headers?.first(name: "content-type") ?? "").hasPrefix("application/grpc")
         func send(_ payload: HTTP2Frame.FramePayload) { context.writeAndFlush(wrapOutboundOut(payload), promise: nil) }
         func data(_ bytes: [UInt8], end: Bool = false) -> HTTP2Frame.FramePayload {

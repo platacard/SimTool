@@ -180,6 +180,10 @@ public enum MockValidation {
         guard (draft.match.networkProtocol ?? "").isEmpty, response.kind != .error,
               response.stream == nil, response.trailers == nil, response.headers == nil else { return nil }
         let method = draft.match.method
+        if method == "*" {
+            // Every path: it does fire, for every gRPC call — and for no HTTP one.
+            return "the rule is read as a gRPC one (no protocol, status or httpMethod given): * matches every gRPC call and no HTTP one — for HTTP calls post the rule again with protocol: http"
+        }
         let isGRPC: Bool
         if let schemas {
             isGRPC = !schemas.methods(matching: method).isEmpty
@@ -204,6 +208,10 @@ public enum MockValidation {
             warnings.append("\(host) is not in network.intercept: SimTool's proxy passes it as it is, and the rule will not fire")
         }
         let response = draft.response
+        // Before the protocol's checks: an HTTP rule's rewrite is checked too.
+        if let problem = MockRequestRewrite.problem(in: response) {
+            return Outcome(error: problem, warnings: warnings)
+        }
         if let base64 = response.bodyBase64, Data(base64Encoded: base64) == nil {
             return Outcome(error: "bodyBase64 is not base64", warnings: warnings)
         }

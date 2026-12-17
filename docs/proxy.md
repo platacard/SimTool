@@ -240,7 +240,9 @@ asked.
 - **gRPC, unary**: a JSON `body` written through the method's schema, an
   `error` with its message and trailers, `bodyBase64` (the message's bytes, no
   schema needed), `passthrough` with a delay (the backend's own answer, held
-  back), `reset` (the stream cut off, as a failing network would).
+  back) or with `requestHeaders` (the backend's own answer to a request whose
+  metadata the rule changed — [below](#changing-the-request-on-its-way-to-the-backend)),
+  `reset` (the stream cut off, as a failing network would).
 - **HTTP**, over HTTP/2 and HTTP/1.1: by `host` and path (`method`),
   `httpMethod`, answered with `status`, `headers` and a body (JSON or
   `bodyBase64`), or with `passthrough` and a delay, or `reset`.
@@ -259,6 +261,55 @@ asked.
 - **What the app answers itself** — its own debug mocks, a cache, a call it
   blocks — never reaches the proxy, so no rule fires for it and a `strict:`
   rule makes the test `infra`; the app's OSLog is where such a call shows.
+
+### Changing the request on its way to the backend
+
+A `passthrough` rule can change the headers (gRPC: metadata) of the request it
+lets through — to see what the backend answers another device model, locale or
+flag than the app sends, with the backend's real answer and nothing to change
+in the app:
+
+```json
+{"method": "*/GetFeatures", "passthrough": true,
+ "requestHeaders": {"x-device-model": "iPhone 17 Pro"},
+ "removeRequestHeaders": ["x-debug-flags"]}
+```
+
+- `requestHeaders` sets or replaces headers — an object, or `KEY=VALUE`
+  entries in `mock_set` — and `removeRequestHeaders` drops them. Names compare
+  case-insensitively: a header the rule sets replaces every value the app gave
+  it and goes after the app's own; on HTTP/2 names go lowercase, on HTTP/1.1
+  as the rule writes them. Only the request's headers change, never its body.
+- The rule matches the request as the app sent it — `method`, `matchHost`,
+  `matchHeader` (a header the rule changes included), `matchBody`,
+  `httpMethod` — and `delay`, `skip` and `times` work as for any rule. The
+  first rule that matches applies, so one rule carries every change for its
+  requests.
+- gRPC unary calls and streams, HTTP over HTTP/2 and HTTP/1.1. A stream's
+  headers go once, when it opens: the rule applies to the streams opened
+  after it is posted. Removing the rule (`mock_remove`, `mock_clear`)
+  restores the app's own headers from the next request on, with no relaunch;
+  a stream already open under it is the backend's and runs on to its end.
+- A rule without `protocol` is a gRPC one, as any rule: `method: "*"` then
+  rewrites every gRPC call — and no HTTP one, which takes a second rule with
+  `protocol: http`.
+- Refused as it is posted, with the path to the bad field: a pseudo-header
+  (`:authority`, `:path`, …) and `host`, which are the request itself; the
+  framing headers `content-length`, `te` and `transfer-encoding`; the
+  connection's own (`connection`, `keep-alive`, `proxy-connection`,
+  `upgrade`); an empty or malformed name, or a value with a line break; a
+  header both set and dropped; and a rewrite without `passthrough` or beside
+  `body`, `error`, `bodyBase64`, `reset` or `stream`, whose requests never
+  reach the backend.
+
+In the log the call is the request as it went to the backend, tagged **Mock**
+with the rule's id, and `rawMetadata.rewrittenHeaders` names each header the
+rule changed with the app's value and the one that went on —
+`{"x-device-model": {"from": "iPhone Duo", "to": "iPhone 17 Pro"}}`, `null`
+for a header the app did not send or the rule dropped; a stream says it at its
+start (`connected`). A secret's values stay hidden there as in the headers
+(`"<redacted>"`). `network_events` marks such a call `rewritten: true` in its
+brief list.
 
 ### gRPC streams
 

@@ -21,7 +21,9 @@ public struct MockSetRequest: Sendable, Equatable {
     /// rest after `times` is SimTool's proxy's alone: the host, protocol and
     /// HTTP method to match; an HTTP status, headers (gRPC: metadata), gRPC
     /// trailers, a body as base64 bytes, the backend's own answer
-    /// (`passthrough`), or the request cut off (`reset`).
+    /// (`passthrough`) — to a request whose headers it may set
+    /// (`requestHeaders`) or drop (`removeRequestHeaders`) on the way — or the
+    /// request cut off (`reset`).
     public init(
         method: String,
         matchHeader: [String: String] = [:],
@@ -40,7 +42,9 @@ public struct MockSetRequest: Sendable, Equatable {
         trailers: [String: String] = [:],
         bodyBase64: String? = nil,
         passthrough: Bool = false,
-        reset: Bool = false
+        reset: Bool = false,
+        requestHeaders: [String: String] = [:],
+        removeRequestHeaders: [String] = []
     ) throws {
         guard !method.isEmpty else { throw SimToolError("`method` is required: the gRPC method or HTTP path to match.") }
         if delay < 0 { throw SimToolError("`delay` is milliseconds, not \(delay).") }
@@ -53,6 +57,15 @@ public struct MockSetRequest: Sendable, Equatable {
             throw SimToolError("`matchBody` is not valid JSON: \(error.localizedDescription)")
         }
         var response: MockResponse
+        // A rewrite with an answer of the rule's own is said as such, not as
+        // two answers.
+        let rewrite = MockResponse(
+            kind: error == nil ? .success : .error, bodyJSON: body, grpcStatus: error, bodyBase64: bodyBase64,
+            passthrough: passthrough ? true : nil, reset: reset ? true : nil,
+            requestHeaders: requestHeaders.isEmpty ? nil : requestHeaders,
+            removeRequestHeaders: removeRequestHeaders.isEmpty ? nil : removeRequestHeaders
+        )
+        if let problem = MockRequestRewrite.problem(in: rewrite) { throw SimToolError(problem) }
         let answers = [body != nil, error != nil, bodyBase64 != nil, passthrough, reset].filter { $0 }.count
         switch (body, error) {
         case let (body?, nil) where answers == 1:
@@ -71,6 +84,8 @@ public struct MockSetRequest: Sendable, Equatable {
         response.httpStatus = status
         response.headers = headers.isEmpty ? nil : headers
         response.trailers = trailers.isEmpty ? nil : trailers
+        response.requestHeaders = rewrite.requestHeaders
+        response.removeRequestHeaders = rewrite.removeRequestHeaders
         if let networkProtocol, !["grpc", "http"].contains(networkProtocol.lowercased()) {
             throw SimToolError("`protocol` is grpc or http.")
         }

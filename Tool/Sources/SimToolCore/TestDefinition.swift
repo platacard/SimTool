@@ -32,6 +32,10 @@ import Yams
 ///   - method: "*/GetSettings"
 ///     body: { items: [] }         #   YAML or a JSON string
 ///     strict: true                #   the rule must fire, or the run is inconclusive
+///   - method: "*/GetFeatures"     # proxy mode: the backend answers a request
+///     passthrough: true           #   whose headers the rule changed on the way
+///     requestHeaders: { x-device-model: "iPhone 17 Pro" }
+///     removeRequestHeaders: [x-debug-flags]
 /// setup:                          # shell commands run before launch; {udid} and
 ///   - xcrun simctl spawn {udid} … # {app} are substituted; failures are recorded
 /// timeout: 10                     # default per-step wait, seconds
@@ -780,6 +784,7 @@ public enum TestDefinitionParser {
                 "delay", "skip", "times", "strict",
                 // SimTool's proxy only.
                 "host", "protocol", "httpMethod", "status", "headers", "trailers", "bodyBase64", "passthrough", "reset", "stream",
+                "requestHeaders", "removeRequestHeaders",
             ]
             if let unknown = dictionary.keys.first(where: { !known.contains($0) }) {
                 throw SimToolError("\(context): unknown key `\(unknown)`. Known keys: \(known.sorted().joined(separator: ", ")).")
@@ -807,6 +812,14 @@ public enum TestDefinitionParser {
             let httpStatus = try integer(dictionary["status"], context: "\(context).status")
             let streamSteps = try parseStreamSteps(dictionary["stream"], context: "\(context).stream")
             let answers = [dictionary["body"] != nil, dictionary["error"] != nil, bodyBase64 != nil, passthrough, reset, streamSteps != nil].filter { $0 }.count
+            // A rewrite with an answer of the rule's own is said as such, not
+            // as two answers.
+            var rewrite = MockResponse(kind: dictionary["error"] == nil ? .success : .error, bodyBase64: bodyBase64,
+                                       passthrough: passthrough ? true : nil, reset: reset ? true : nil, stream: streamSteps)
+            if dictionary["body"] != nil { rewrite.bodyJSON = "" }
+            rewrite.requestHeaders = try stringMap(dictionary["requestHeaders"], context: "\(context).requestHeaders")
+            rewrite.removeRequestHeaders = try stringList(dictionary["removeRequestHeaders"], context: "\(context).removeRequestHeaders")
+            if let problem = MockRequestRewrite.problem(in: rewrite) { throw SimToolError("\(context).\(problem)") }
             if let base64 = bodyBase64, Data(base64Encoded: base64) == nil {
                 throw SimToolError("\(context).bodyBase64 is not base64.")
             }
@@ -838,6 +851,8 @@ public enum TestDefinitionParser {
             response.httpStatus = httpStatus
             response.headers = try stringMap(dictionary["headers"], context: "\(context).headers")
             response.trailers = try stringMap(dictionary["trailers"], context: "\(context).trailers")
+            response.requestHeaders = rewrite.requestHeaders
+            response.removeRequestHeaders = rewrite.removeRequestHeaders
             let networkProtocol = dictionary["protocol"].map(scalarString)
             if let networkProtocol, !["grpc", "http"].contains(networkProtocol.lowercased()) {
                 throw SimToolError("\(context).protocol must be grpc or http.")
@@ -906,7 +921,17 @@ public enum TestDefinitionParser {
         }
     }
 
-    /// `headers:` and `trailers:` — a mapping of name: value.
+    /// `removeRequestHeaders:` — a list of names; one name reads as a list of one.
+    private static func stringList(_ raw: Any?, context: String) throws -> [String]? {
+        guard let raw else { return nil }
+        if let one = raw as? String { return [one] }
+        guard let list = raw as? [Any] else {
+            throw SimToolError("\(context) must be a list of names.")
+        }
+        return list.map(scalarString)
+    }
+
+    /// `headers:`, `trailers:` and `requestHeaders:` — a mapping of name: value.
     private static func stringMap(_ raw: Any?, context: String) throws -> [String: String]? {
         guard let raw else { return nil }
         guard let mapping = raw as? [String: Any] else {

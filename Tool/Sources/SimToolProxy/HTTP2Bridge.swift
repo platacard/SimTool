@@ -215,6 +215,14 @@ final class H2Exchange: @unchecked Sendable {
     private var timing: ConnectionTiming?
     private var finished = false
     private var mockRuleId: String?
+    /// A `passthrough` rule's changes to the request's headers: made to its
+    /// first HEADERS frame as it goes to the backend.
+    private var rewrite: RequestRewrite?
+    private var requestHeadWritten = false
+    /// The request's fields as they went on, when a rule changed them, and
+    /// what it changed — for the log; matching saw `requestHeaders`.
+    private var sentHeaders: [(String, String)]?
+    private var headerChanges: [HeaderChange] = []
     /// The backend's answer is held until then (a `passthrough` mock with a delay).
     private var holdUntil: NIODeadline?
     private var held: [HTTP2Frame.FramePayload] = []
@@ -303,10 +311,11 @@ final class H2Exchange: @unchecked Sendable {
     }
 
     /// The rule that answers this request, if one does: its answer, or the
-    /// backend's held back or cut off; else the backend's as it is.
+    /// backend's held back, rewritten or cut off; else the backend's as it is.
     private func decideMock() {
         guard let engine = session.server.mocks else {
             upstreamState = .none
+            sayWhatWaited()
             return openUpstream()
         }
         let schemas = session.server.configuration.bodies.schemas
@@ -315,8 +324,17 @@ final class H2Exchange: @unchecked Sendable {
             if isGRPC { return schemas?.decodeRequest(path: path, payload: request.bytes)?.loggerValue }
             return (try? ProtoJSONValue.parse(String(decoding: request.bytes, as: UTF8.self)))?.loggerValue
         }
+        if let rule, let rewrite = RequestRewrite(rule) {
+            let changes = rewrite.changes(from: requestHeaders)
+            if !changes.isEmpty {
+                self.rewrite = rewrite
+                sentHeaders = rewrite.apply(to: requestHeaders, lowercase: true)
+                headerChanges = changes
+            }
+        }
         guard let rule else {
             upstreamState = .none
+            sayWhatWaited()
             return openUpstream()
         }
         mockRuleId = rule.id
@@ -324,10 +342,12 @@ final class H2Exchange: @unchecked Sendable {
         if rule.response.passthrough == true {
             if rule.delayMs > 0 { holdUntil = .now() + delay }
             upstreamState = .none
+            sayWhatWaited()
             return openUpstream()
         }
         upstreamState = .mocked
         queued.removeAll()
+        sayWhatWaited()
         guard let client else { return }
         if isGRPC, let steps = rule.response.stream {
             let start = { [self] in runStreamMock(rule, steps: steps, on: client) }
@@ -454,7 +474,16 @@ final class H2Exchange: @unchecked Sendable {
     }
 
     private func write(_ payload: HTTP2Frame.FramePayload, to channel: Channel) {
-        if upstreamStart == nil, case .headers = payload { upstreamStart = Date() }
+        var payload = payload
+        if case var .headers(frame) = payload, !requestHeadWritten {
+            // The request's own headers — not its trailers — as the rule has them.
+            requestHeadWritten = true
+            upstreamStart = upstreamStart ?? Date()
+            if let rewrite {
+                frame.headers = rewrite.apply(to: frame.headers)
+                payload = .headers(frame)
+            }
+        }
         channel.writeAndFlush(payload, promise: nil)
     }
 
@@ -527,6 +556,12 @@ final class H2Exchange: @unchecked Sendable {
         let now = Date()
         if direction == .outgoing { request.appendMessage(message) } else { response.appendMessage(message) }
         if streaming {
+            guard upstreamState != .deciding else {
+                // A rule that matches on the body is still to choose: the
+                // session's start waits for it, to say the request as it goes on.
+                early.append((direction, message, now))
+                return
+            }
             // Known to stream from its descriptor: the session starts with its
             // first message when that comes before the backend's headers.
             sayConnected(at: now)
@@ -536,6 +571,13 @@ final class H2Exchange: @unchecked Sendable {
         early.append((direction, message, now))
         let count = direction == .outgoing ? request.messages : response.messages
         if count >= 2 { becomeStream() }
+    }
+
+    /// A stream known from its descriptor whose first message waited for a
+    /// rule to decide on it: said from its start, now the request is known as
+    /// it goes on.
+    private func sayWhatWaited() {
+        if streaming, !early.isEmpty { becomeStream() }
     }
 
     /// A second message one way: a stream. Said from its start.
@@ -565,7 +607,10 @@ final class H2Exchange: @unchecked Sendable {
             session: id,
             path: path,
             host: authority.split(separator: ":").first.map(String.init) ?? authority,
-            mockRuleId: mockRuleId,
+            // Only a stream the rule answers is the rule's: one it lets
+            // through (held back, rewritten) is the backend's, and lives on
+            // when the rule goes.
+            mockRuleId: upstreamState == .mocked ? mockRuleId : nil,
             since: NetworkLoggerTimestamp.string(from: connectedAt ?? Date())
         ))
     }
@@ -582,7 +627,9 @@ final class H2Exchange: @unchecked Sendable {
             since: since,
             kind: kind,
             mockRuleId: mockRuleId,
-            metadata: metadata
+            metadata: metadata,
+            sentHeaders: sentHeaders,
+            headerChanges: headerChanges
         ))
         sequence += 1
     }
@@ -618,7 +665,9 @@ final class H2Exchange: @unchecked Sendable {
             request: request,
             response: response,
             error: error,
-            mockRuleId: mockRuleId
+            mockRuleId: mockRuleId,
+            sentHeaders: sentHeaders,
+            headerChanges: headerChanges
         ))
     }
 

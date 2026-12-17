@@ -53,6 +53,27 @@ final class MockOperationsTests: XCTestCase {
         XCTAssertEqual(message { try MockSetRequest(method: "*/X", body: "{}", networkProtocol: "ws") }, "`protocol` is grpc or http.")
     }
 
+    // SimTool's proxy: a `passthrough` rule that changes the request's headers.
+    func testARewriteGoesWithPassthrough() throws {
+        let draft = try MockSetRequest(method: "*/GetFeatures", passthrough: true, requestHeaders: ["x-device-model": "iPhone 17 Pro"], removeRequestHeaders: ["x-debug"]).draft
+        XCTAssertEqual(draft.response.passthrough, true)
+        XCTAssertEqual(draft.response.requestHeaders, ["x-device-model": "iPhone 17 Pro"])
+        XCTAssertEqual(draft.response.removeRequestHeaders, ["x-debug"])
+        XCTAssertTrue(draft.response.needsProxy)
+        let plain = try MockSetRequest(method: "*/GetFeed", passthrough: true).draft
+        XCTAssertNil(plain.response.requestHeaders, "none given is none, not an empty one")
+        XCTAssertNil(plain.response.removeRequestHeaders)
+
+        XCTAssertEqual(message { try MockSetRequest(method: "*/X", body: "{}", passthrough: true, requestHeaders: ["x-a": "1"]) }?.contains("a rule that answers with body never sends it there"), true,
+                       "said as a rewrite with an answer, not as two answers")
+        XCTAssertEqual(message { try MockSetRequest(method: "*/X", error: "internal", requestHeaders: ["x-a": "1"]) }?.contains("answers with error"), true)
+        XCTAssertEqual(message { try MockSetRequest(method: "*/X", bodyBase64: "AA==", removeRequestHeaders: ["x-a"]) }?.contains("answers with bodyBase64"), true)
+        XCTAssertEqual(message { try MockSetRequest(method: "*/X", reset: true, requestHeaders: ["x-a": "1"]) }?.contains("answers with reset"), true)
+        XCTAssertEqual(message { try MockSetRequest(method: "*/X", status: 200, requestHeaders: ["x-a": "1"]) }, "requestHeaders changes a request on its way to the backend: give passthrough: true with it")
+        XCTAssertEqual(message { try MockSetRequest(method: "*/X", passthrough: true, requestHeaders: [":authority": "x"]) }?.hasPrefix("requestHeaders.:authority: a pseudo-header"), true)
+        XCTAssertEqual(message { try MockSetRequest(method: "*/X", passthrough: true, removeRequestHeaders: ["Content-Length"]) }?.hasPrefix("removeRequestHeaders[0]: content-length frames the request"), true)
+    }
+
     func testAnUnknownStatusIsRefused() {
         XCTAssertTrue(message { try MockSetRequest(method: "/m", error: "unavailble") }?.contains("Unknown gRPC status 'unavailble'") == true)
     }
