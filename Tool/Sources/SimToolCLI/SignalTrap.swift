@@ -7,11 +7,6 @@ import SimToolCore
 /// server exits with the shell convention 128 + signal number, so an
 /// interruption never reads as success to launchd, CI and shells.
 ///
-/// Children that must not outlive SimTool — started with `stopsWithSimTool`,
-/// in a process group of their own that Ctrl-C does not reach — are stopped
-/// first (`ProcessRunner.stopChildren`), so none goes on with nobody waiting
-/// for it.
-///
 /// Server sessions register an *async* cleanup step (shut down simulators we
 /// booted, stop the server, drop the session) that must run before exiting.
 /// Spawning `simctl shutdown` and awaiting it is not async-signal-safe, so the
@@ -44,9 +39,6 @@ final class SignalTrap: @unchecked Sendable {
     /// Runs on the dispatch queue (a normal thread), not in the signal handler,
     /// so awaiting async work and blocking on a semaphore are both safe here.
     fileprivate func runCleanupAndExit(_ signalNumber: Int32) {
-        ProcessRunner.stopChildren {
-            FileHandle.standardError.write(Data("\nsimtool: stopping what it started — press Ctrl-C again to kill it at once\n".utf8))
-        }
         lock.lock()
         let cleanup = self.cleanup
         lock.unlock()
@@ -65,7 +57,6 @@ final class SignalTrap: @unchecked Sendable {
         // Force the lazy global now: touching it inside a signal handler would
         // allocate, which is not async-signal-safe.
         _ = SignalTrap.shared
-        ProcessRunner.prepareForSignalHandlers()
 
         // Self-pipe: the C handler writes the signal number here; the dispatch
         // source below reads it on a normal thread and runs the real cleanup.
@@ -91,9 +82,6 @@ final class SignalTrap: @unchecked Sendable {
                 // Async-signal-safe only. A second signal (e.g. impatient Ctrl-C
                 // while cleanup runs) bails out immediately.
                 if signalAlreadyHandled != 0 {
-                    // Not waiting for the children to stop: kill them, or
-                    // they would go on with nobody waiting for them.
-                    ProcessRunner.killChildrenNow()
                     _exit(128 + signalNumber)
                 }
                 signalAlreadyHandled = 1

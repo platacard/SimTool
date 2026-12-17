@@ -200,15 +200,22 @@ public enum AppOperations {
     // MARK: - Install and info
 
     /// Installs `path` — an .app, an .ipa or a tar of an .app — or, without
-    /// one, the built app the config's `appPath` names.
+    /// one, the built app the config's `appPath` names. That one is a
+    /// simulator build, so a physical device needs `path`.
     public static func install(path: String?, device: String?, context: OperationContext) async throws -> SimulatorAppInstaller.Installed {
+        let explicit = ProjectContext.path(path, in: context.project.directory)
         let file: String
-        if let given = ProjectContext.path(path, in: context.project.directory) {
-            file = given
+        if let explicit {
+            file = explicit
         } else {
             file = try SimulatorBuiltApp.resolve(explicit: nil, config: context.project.config, parameter: "path", alternative: nil).path
+            // Said before the device is asked for consent: there is nothing to allow.
+            let target = try await SimulatorDeviceClient.resolve(device, configuredSimulator: context.project.config?.simulator)
+            if target.isPhysical {
+                throw SimToolError("`appPath` names a simulator build, which \(target.name) cannot run. Pass `path`: the .ipa or the device build's .app your build system made.")
+            }
         }
-        let resolved = try await resolveDeviceToDrive(device, allowsPhysical: true, context: context)
+        let resolved = try await resolveDeviceToDrive(device, allowsPhysical: explicit != nil, context: context)
         context.progress("Installing on \(resolved.name)…")
         let installed = try await SimulatorAppInstaller.install(URL(fileURLWithPath: file), deviceUDID: resolved.udid)
         await ActivityReporter(device: resolved).done(kind: "install", title: "Install " + installed.name, detail: installed.bundleId)

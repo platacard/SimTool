@@ -82,30 +82,8 @@ final class ProcessRunnerTests: XCTestCase {
         }
     }
 
-    // A build must not outlive its run: past the limit, the child and what it
-    // started (the compilers under xcodebuild) are interrupted as Ctrl-C at
-    // their terminal would, and gone before the timeout is reported.
-    func testATimedOutChildThatMustNotOutliveSimToolIsGoneWithItsGroup() async throws {
-        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/perl"), "perl not available")
-        let collector = LineCollector()
-        do {
-            // A parent and the child it forked, like xcodebuild and a compiler.
-            _ = try await ProcessRunner.run(
-                executable: URL(fileURLWithPath: "/usr/bin/perl"),
-                arguments: ["-e", "my $p = fork(); if ($p == 0) { sleep 30; exit 0 } $| = 1; print \"$p\\n\"; waitpid($p, 0)"],
-                timeoutSeconds: 1,
-                stopsWithSimTool: true,
-                onStdoutLine: { collector.append($0) }
-            )
-            XCTFail("the child outlived its limit")
-        } catch is ProcessTimeoutError {}
-        let grandchild = try XCTUnwrap(collector.lines().first.flatMap { Int32($0) })
-        XCTAssertEqual(kill(grandchild, 0), -1, "the child's own child is gone too")
-        XCTAssertEqual(errno, ESRCH)
-    }
-
-    // A script phase that traps Ctrl-C outlives xcodebuild's own exit: after
-    // the grace, what is left of the group is killed.
+    // A grandchild that traps Ctrl-C outlives its parent's exit: after the
+    // grace, what is left of the group is killed.
     func testStoppingKillsWhatIsLeftOfTheGroupOnceItsLeaderHasGone() throws {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/perl"), "perl not available")
         let process = Process()
@@ -120,21 +98,6 @@ final class ProcessRunnerTests: XCTestCase {
         ProcessRunner.stop([process], grace: 0.5)
         XCTAssertFalse(process.isRunning)
         XCTAssertEqual(kill(child, 0), -1, "the member that ignored SIGINT is gone too")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
-    }
-
-    // A second Ctrl-C does not wait: every child that must not outlive
-    // SimTool is killed on the spot.
-    func testKillingChildrenNowEndsTheirRunsAtOnce() async throws {
-        ProcessRunner.prepareForSignalHandlers()
-        let run = Task {
-            try await ProcessRunner.run(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], stopsWithSimTool: true)
-        }
-        try await Task.sleep(for: .milliseconds(300))
-        let started = Date()
-        ProcessRunner.killChildrenNow()
-        let output = try await run.value
-        XCTAssertNotEqual(output.status, 0)
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
     }
 }

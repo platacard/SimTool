@@ -121,7 +121,7 @@ enum AppTools {
             MCPParameter(
                 name: "path",
                 kind: .string,
-                help: "The .app, .ipa or .tar, absolute or relative to the project. Defaults to `appPath:` from .simtool/config.yml.",
+                help: "The .app, .ipa or .tar, absolute or relative to the project. Defaults to `appPath:` from .simtool/config.yml — a simulator build, so a physical device needs `path`.",
                 projectHelp: { project in project.config?.appPath.map { "This project's: \($0)." } }
             ),
             .device,

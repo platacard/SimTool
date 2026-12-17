@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import SimToolCore
+import SimToolCore
 
 final class MCPStdioClientTests: XCTestCase {
     func testTalksJSONRPCOverPipesAndFailsWhatIsPendingWhenTheServerGoes() async throws {

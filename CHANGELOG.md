@@ -37,7 +37,8 @@ launches it, streams it and runs tests on it
   Removed parameters: `workspace`, `project`, `scheme`, `configuration`,
   `derivedDataPath`, `buildSetting`, `builder`, `buildTimeout` and `force` of
   `app_launch`; `noBuild` of `test_run` (now `noInstall`). `app_install`'s `path`
-  is optional and defaults to the config's `appPath:`. `project_init` no longer
+  is optional and defaults to the config's `appPath:` (a physical device still
+  needs `path`: that default is a simulator build). `project_init` no longer
   detects a workspace and scheme; its starter config has `appPath:` to fill in.
 - Gone with the build: the build cache and its checksum of the sources, the
   build logs and locks, building in Xcode over MCP. What an older SimTool left

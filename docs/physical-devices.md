@@ -83,8 +83,9 @@ the server leaves the device as it is.
 
 A device takes a build for `iphoneos`, signed with a development (or ad hoc)
 profile that names it — `xcodebuild … -destination 'generic/platform=iOS'`,
-or your build system's device build. Install it, then launch it through
-the server:
+or your build system's device build. Install it — `path` is required here:
+the config's `appPath:` is a simulator build — then launch it through the
+server:
 
 ```
 app_install {"path": "./DerivedData/Build/Products/Debug-iphoneos/MyApp.app", "device": "My iPhone"}

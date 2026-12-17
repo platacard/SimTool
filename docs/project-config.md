@@ -62,9 +62,8 @@ These keys depart from that on purpose:
 # .simtool/config.yml                    # .simtool/config.local.yml
 version: 1                               simulator: "iPhone 16 Pro"
 bundleId: com.example.MyApp              server:
-appPath: DerivedData/Build/Products/       port: 3301
-  Debug-iphonesimulator/MyApp.app        appPath: DerivedData/Build/Products/
-server:                                    Beta-iphonesimulator/MyApp.app
+appPath: build/Debug/MyApp.app             port: 3301
+server:                                  appPath: build/Beta/MyApp.app
   port: 3200                             profiles:
                                            mine:
                                              arguments: [-AutoLogin, "${MY_ACCOUNT}"]

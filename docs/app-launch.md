@@ -72,7 +72,8 @@ installed again. A launch that still finds the app missing installs it once
 more and retries.
 
 `app_install` always installs: a `.app`, an `.ipa` or a tar of a `.app`, by
-default the config's `appPath:`.
+default the config's `appPath:`. That default is a simulator build, so a
+physical device needs `path` — its own build ([physical devices](physical-devices.md)).
 
 ## Launch arguments and environment
 
