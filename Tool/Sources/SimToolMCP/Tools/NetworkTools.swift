@@ -24,7 +24,7 @@ enum NetworkTools {
             .string("since", "Return events at or after this ISO-8601 timestamp."),
             .string("method", "Only the calls whose gRPC method or HTTP path contains this text, case-insensitive."),
             .integer("limit", "Maximum number of events to return: the latest ones.", default: 200),
-            .flag("brief", "One line of facts per event — time, protocol, request, status, duration, mocked, error — without bodies, headers and metadata. Pass false to read the events whole.", default: true),
+            .flag("brief", "One line of facts per event — time, protocol, request, status, duration, mocked, rewritten, error — without bodies, headers and metadata. Pass false to read the events whole.", default: true),
             .server, .host, .port,
         ],
         projectNotes: { project in
@@ -93,7 +93,7 @@ enum NetworkTools {
         details: """
         Find `method` first: make the app send the call once and read it in network_events. The app picks the rule up on its next poll of the server (every 2 s), with no relaunch. A `body` is the JSON form of the call's response; one the app cannot decode into that response is not applied, and the real backend answers — `error` (a canonical gRPC status name) is the cheaper way to a corner case. A rule set here lives outside any test: for a scenario a YAML test should reproduce, declare it in the test's `mocks:` with `strict: true` instead.
 
-        In proxy mode (the project's .simtool/config.yml names its hosts in `network.intercept`; doctor says whether it is on) SimTool's proxy answers instead, and the rules differ: a rule holds from the moment it is posted (no polling); a `body` is checked against the project's protobuf schemas as it is posted and refused with the path to the bad field — a glob that matches several methods must fit each, so narrow `method` when it matches other versions of a service; HTTP calls are mocked too (`status`, `headers`, `matchHost`, `httpMethod`), on HTTP/2 and HTTP/1.1; an `error` carries `trailers`; `bodyBase64` answers without schemas; `passthrough` with `delay` holds the real answer back; `reset` cuts the request off. A call the app answers itself (its own debug mocks, a cache) never reaches the proxy, so no rule fires for it. A live gRPC stream or WebSocket: network_stream.
+        In proxy mode (the project's .simtool/config.yml names its hosts in `network.intercept`; doctor says whether it is on) SimTool's proxy answers instead, and the rules differ: a rule holds from the moment it is posted (no polling); a `body` is checked against the project's protobuf schemas as it is posted and refused with the path to the bad field — a glob that matches several methods must fit each, so narrow `method` when it matches other versions of a service; HTTP calls are mocked too (`status`, `headers`, `matchHost`, `httpMethod`), on HTTP/2 and HTTP/1.1; an `error` carries `trailers`; `bodyBase64` answers without schemas; `passthrough` with `delay` holds the real answer back; `passthrough` with `requestHeaders` / `removeRequestHeaders` sends the request to the backend with those headers (gRPC: metadata) set or dropped — matching sees the request as the app sent it, a stream takes the rule when it opens, and network_events shows the request as it went on, with `rawMetadata.rewrittenHeaders` naming each change (`{"x-device-model": {"from": "…", "to": "…"}}`; `rewritten` in the brief list); pseudo-headers, `host`, `content-length`, `te`, `transfer-encoding` and connection headers are refused; `reset` cuts the request off. A call the app answers itself (its own debug mocks, a cache) never reaches the proxy, so no rule fires for it. A live gRPC stream or WebSocket: network_stream.
         """,
         annotations: .acts,
         parameters: [
@@ -114,6 +114,8 @@ enum NetworkTools {
             .keyValues("trailers", "SimTool's proxy: gRPC trailers beside the status, as an object or KEY=VALUE entries — the details an error carries (`grpc-status-details-bin`, a retry hint)."),
             .string("bodyBase64", "SimTool's proxy: the gRPC message or HTTP body as bytes, base64 — no schemas needed."),
             .flag("passthrough", "SimTool's proxy: the backend's own answer, held back `delay` milliseconds."),
+            .keyValues("requestHeaders", "SimTool's proxy, with `passthrough`: headers (HTTP) or metadata (gRPC) to set or replace before the request goes to the backend, as an object or KEY=VALUE entries. Names compare case-insensitively."),
+            .strings("removeRequestHeaders", "SimTool's proxy, with `passthrough`: names of headers (gRPC: metadata) to drop before the request goes to the backend."),
             .flag("reset", "SimTool's proxy: cut the request off, as a failing network would."),
             .server, .host, .port,
         ],
@@ -145,7 +147,9 @@ enum NetworkTools {
             trailers: arguments.keyValues("trailers"),
             bodyBase64: arguments.string("bodyBase64"),
             passthrough: arguments.bool("passthrough") ?? false,
-            reset: arguments.bool("reset") ?? false
+            reset: arguments.bool("reset") ?? false,
+            requestHeaders: arguments.keyValues("requestHeaders"),
+            removeRequestHeaders: arguments.strings("removeRequestHeaders")
         )
     }
 

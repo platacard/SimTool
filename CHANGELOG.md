@@ -5,6 +5,36 @@ the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
 ## Unreleased
 
+### The proxy: a `passthrough` rule changes the request's headers on the way
+
+- A `passthrough` rule takes `requestHeaders` — headers (HTTP) or metadata
+  (gRPC) to set or replace before the request goes to the backend, an object
+  or `KEY=VALUE` entries — and `removeRequestHeaders`, names to drop. The
+  backend gets the changed request and the app its real answer: what the
+  backend serves another device model, locale or flag, with nothing to change
+  in the app. `mock_set`, `POST /api/v1/mocks` and a test's `mocks:` (with
+  `strict:`) take them.
+- The rule matches the request as the app sent it; `delay`, `skip` and
+  `times` work as for any rule. gRPC unary calls and streams (a stream takes
+  the rule when it opens), HTTP over HTTP/2 and HTTP/1.1. Names compare
+  case-insensitively and go lowercase on HTTP/2. Removing the rule restores
+  the app's headers from the next request on.
+- `network_events` shows the request as it went to the backend, with
+  `rawMetadata.rewrittenHeaders` naming each change —
+  `{"x-device-model": {"from": "iPhone Duo", "to": "iPhone 17 Pro"}}` — and
+  `rewritten: true` in the brief list; secrets stay hidden in both.
+- Refused as it is posted, with the path to the bad field: pseudo-headers
+  (`:authority`, `:path`, …), `host`, `content-length`, `te`,
+  `transfer-encoding`, the connection's own headers, an empty or malformed
+  name, and a rewrite without `passthrough` or beside `body`, `error`,
+  `bodyBase64`, `reset` or `stream`.
+- Removing a `passthrough` rule no longer cuts the live gRPC streams it let
+  through to the backend with `unavailable`: a stream is ended with its rule
+  only when the rule answers it itself.
+- A rule for `method: "*"` without a protocol is no longer warned about as one
+  that never fires: the warning says it matches every gRPC call and no HTTP
+  one.
+
 ### The proxy: hosts with IPv6 addresses work on a Mac whose VPN holds IPv6
 
 - On a Mac where a VPN, or another network filter, holds IPv6 connections, the

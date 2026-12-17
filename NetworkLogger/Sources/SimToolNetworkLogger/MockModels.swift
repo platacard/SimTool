@@ -66,6 +66,12 @@ public struct MockResponse: Codable, Equatable, Sendable {
     public var reset: Bool?
     /// A gRPC stream answered step by step instead of one message (SimTool's proxy only).
     public var stream: [MockStreamStep]?
+    /// With `passthrough`: headers (HTTP) or metadata (gRPC) set or replaced
+    /// before the request goes to the backend (SimTool's proxy only).
+    public var requestHeaders: [String: String]?
+    /// With `passthrough`: the names of the headers or metadata dropped before
+    /// the request goes to the backend (SimTool's proxy only).
+    public var removeRequestHeaders: [String]?
 
     public init(
         kind: MockResponseKind,
@@ -78,7 +84,9 @@ public struct MockResponse: Codable, Equatable, Sendable {
         headers: [String: String]? = nil,
         passthrough: Bool? = nil,
         reset: Bool? = nil,
-        stream: [MockStreamStep]? = nil
+        stream: [MockStreamStep]? = nil,
+        requestHeaders: [String: String]? = nil,
+        removeRequestHeaders: [String]? = nil
     ) {
         self.kind = kind
         self.bodyJSON = bodyJSON
@@ -91,12 +99,20 @@ public struct MockResponse: Codable, Equatable, Sendable {
         self.passthrough = passthrough
         self.reset = reset
         self.stream = stream
+        self.requestHeaders = requestHeaders
+        self.removeRequestHeaders = removeRequestHeaders
+    }
+
+    /// Whether the rule changes the request it lets through to the backend.
+    public var rewritesRequest: Bool {
+        !(requestHeaders ?? [:]).isEmpty || !(removeRequestHeaders ?? []).isEmpty
     }
 
     /// Whether only SimTool's proxy can give this answer: an app's own mock
     /// engine (`MockStore`) knows `success` with a JSON body and `error`.
     public var needsProxy: Bool {
         passthrough == true || reset == true || bodyBase64 != nil || httpStatus != nil || headers != nil || stream != nil
+            || requestHeaders != nil || removeRequestHeaders != nil
     }
 }
 

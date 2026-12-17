@@ -255,7 +255,9 @@ what worked into the file.
   through it makes the run `infra`. A gRPC `body:` that does not fit its
   method's response type fails the run before launch, naming the field. Rules
   also take `host`, `status`, `headers` (HTTP), `bodyBase64`, `passthrough`
-  with `delay`, `reset`, `trailers`, and `stream:` steps for a gRPC stream.
+  with `delay` or with `requestHeaders` / `removeRequestHeaders` (the real
+  backend, asked with other headers or metadata), `reset`, `trailers`, and
+  `stream:` steps for a gRPC stream.
 
 ## Verdicts
 

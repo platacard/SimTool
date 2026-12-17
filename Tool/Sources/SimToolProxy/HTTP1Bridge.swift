@@ -119,7 +119,7 @@ final class H1Session: @unchecked Sendable {
         let subprotocol = response.headers.first(name: "sec-websocket-protocol")
         let session = WebSocketSession(
             id: exchange.id, server: server, connection: connection, client: client, upstream: upstream,
-            url: exchange.url, path: exchange.path, requestHeaders: exchange.requestHeaders, subprotocol: subprotocol,
+            url: exchange.url, path: exchange.path, requestHeaders: exchange.requestHeaders(sent: true), subprotocol: subprotocol,
             sequence: exchange.websocketSequence
         )
         exchange.websocket = session
@@ -161,6 +161,10 @@ final class H1Exchange {
     private var upstreamStart: Date?
     private var upstreamEnd: Date?
     private var mock: MockRule?
+    /// A `passthrough` rule's headers for the request, when it changed them,
+    /// and what it changed; matching saw `head` as the app sent it.
+    private var sentHeaders: HTTPHeaders?
+    private var headerChanges: [HeaderChange] = []
     private var deciding = false
     private var held: [HTTPServerRequestPart] = []
     private(set) var isDone = false
@@ -188,10 +192,12 @@ final class H1Exchange {
         return (isUpgrade ? "wss://" : "https://") + authority + head.uri
     }
 
-    /// The request's fields as the log's model takes them.
-    var requestHeaders: [(String, String)] {
-        [(":method", head.method.rawValue), (":path", head.uri), (":authority", head.headers.first(name: "host") ?? session.connection.host)]
-            + head.headers.map { ($0.name, $0.value) }
+    /// The request's fields as the log's model takes them: as the app sent
+    /// them, or (`sent`) as they went to the backend.
+    func requestHeaders(sent: Bool = false) -> [(String, String)] {
+        let headers = sent ? (sentHeaders ?? head.headers) : head.headers
+        return [(":method", head.method.rawValue), (":path", head.uri), (":authority", head.headers.first(name: "host") ?? session.connection.host)]
+            + headers.map { ($0.name, $0.value) }
     }
 
     private var mockRequest: MockEngine.Request {
@@ -203,7 +209,7 @@ final class H1Exchange {
     func start() {
         if isUpgrade {
             websocketSequence = 1
-            session.server.recorder.websocket(session.connection, url: url, path: path, headers: requestHeaders,
+            session.server.recorder.websocket(session.connection, url: url, path: path, headers: requestHeaders(),
                                               stream: NetworkLoggerStream(sessionId: id, sequence: 0, kind: .connecting), since: nil, error: nil)
         }
         if let engine = session.server.mocks, !engine.candidates(for: mockRequest).isEmpty {
@@ -226,12 +232,22 @@ final class H1Exchange {
         }
         guard let rule else { return false }
         mock = rule
-        if rule.response.passthrough == true { return false }
+        if rule.response.passthrough == true {
+            if let rewrite = RequestRewrite(rule) {
+                let changes = rewrite.changes(from: head.headers.map { ($0.name, $0.value) })
+                if !changes.isEmpty {
+                    sentHeaders = rewrite.apply(to: head.headers)
+                    headerChanges = changes
+                }
+            }
+            return false
+        }
         return true
     }
 
     private func forwardHead() {
         var forwarded = head
+        if let sentHeaders { forwarded.headers = sentHeaders }
         // No extension is agreed, so frames stay readable both ways.
         if isUpgrade { forwarded.headers.remove(name: "sec-websocket-extensions") }
         upstreamStart = Date()
@@ -389,13 +405,15 @@ final class H1Exchange {
             endedAt: Date(),
             upstreamStart: upstreamStart,
             upstreamEnd: upstreamEnd,
-            requestHeaders: requestHeaders,
+            requestHeaders: requestHeaders(),
             responseHeaders: responseHeaders,
             trailers: nil,
             request: request,
             response: response,
             error: error,
-            mockRuleId: mock?.id
+            mockRuleId: mock?.id,
+            sentHeaders: sentHeaders.map { _ in requestHeaders(sent: true) },
+            headerChanges: headerChanges
         ))
         if isUpgrade, websocket == nil {
             // The upgrade did not switch — refused, answered by a rule, cut

@@ -97,8 +97,9 @@ enum TestTools {
         server's proxy answers `mocks:` and records the network evidence: a
         rule holds from the moment it is posted, a gRPC `body` that does not
         fit its method is refused before launch, naming the field, and rules
-        also take `host`, `status`, `headers`, `bodyBase64`, `passthrough`,
-        `reset`, `trailers` and `stream:` steps.
+        also take `host`, `status`, `headers`, `bodyBase64`, `passthrough`
+        (with `requestHeaders` / `removeRequestHeaders` to change what the
+        backend gets), `reset`, `trailers` and `stream:` steps.
 
         `${VAR}` in a launch profile, in this test's own arguments or in a
         setup command is resolved from `variables:` first, then from the

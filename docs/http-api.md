@@ -701,10 +701,18 @@ the method and the path to the bad field when it does not fit. The answer
 carries `warnings` (a `host` the proxy does not decrypt). `GET /api/v1/mocks`
 carries `hits`, how many times each rule answered; an app's own poller (a
 request with `since` or `loggerVersion`) is not given the rules only the proxy
-can give (`passthrough`, `reset`, `bodyBase64`, an HTTP status or headers). The
-rule model's proxy-only fields: `match.host`, `match.protocol`,
-`match.httpMethod`, `response.bodyBase64`, `response.httpStatus`,
-`response.headers`, `response.passthrough`, `response.reset`.
+can give (`passthrough`, `reset`, `bodyBase64`, an HTTP status or headers, a
+request rewrite). The rule model's proxy-only fields: `match.host`,
+`match.protocol`, `match.httpMethod`, `response.bodyBase64`,
+`response.httpStatus`, `response.headers`, `response.passthrough`,
+`response.reset`, `response.requestHeaders` (an object of name: value) and
+`response.removeRequestHeaders` (a list of names) — with `passthrough`, the
+headers (gRPC: metadata) set or dropped before the request goes to the
+backend ([SimTool's proxy](proxy.md#changing-the-request-on-its-way-to-the-backend)).
+A rewrite is checked in any mode: a pseudo-header, `host`, a framing or
+connection header, an empty name, or a rewrite without `passthrough` or beside
+an answer of the rule's own is 400 with the path to the bad field
+(`requestHeaders.:authority: …`).
 
 A picture a call carried — told by its bytes, whatever its `Content-Type`:
 PNG, JPEG, GIF, WebP, AVIF, HEIC, BMP, ICO or SVG — is kept whole beside the

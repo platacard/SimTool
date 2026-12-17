@@ -26,13 +26,15 @@ final class H1Backend {
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     let channel: Channel
     let upgrades = UpgradeLog()
+    /// The plain requests it answered, as they reached it.
+    let requests = UpgradeLog()
     var port: Int { channel.localAddress?.port ?? 0 }
 
     init(certificates: TestCertificates) throws {
         var tls = TLSConfiguration.makeServerConfiguration(certificateChain: certificates.backendChain.map { .certificate($0) }, privateKey: .privateKey(certificates.backendKey))
         tls.applicationProtocols = ["http/1.1"]
         let context = try NIOSSLContext(configuration: tls)
-        let upgrades = upgrades
+        let upgrades = upgrades, requests = requests
         channel = try ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
@@ -51,7 +53,7 @@ final class H1Backend {
                             channel.pipeline.addHandler(head.uri.hasSuffix("/connection/websocket") ? CentrifugoBackendHandler() as ChannelHandler : EchoWebSocketHandler())
                         }
                     )
-                    let plain = PlainHTTPHandler()
+                    let plain = PlainHTTPHandler(log: requests)
                     // An upgraded connection carries frames: the HTTP handler goes.
                     try channel.pipeline.syncOperations.configureHTTPServerPipeline(withServerUpgrade: (upgraders: [upgrader], completionHandler: { context in
                         context.pipeline.syncOperations.removeHandler(plain, promise: nil)
@@ -72,10 +74,15 @@ final class PlainHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
     private var head: HTTPRequestHead?
+    private let log: UpgradeLog?
+
+    init(log: UpgradeLog? = nil) { self.log = log }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         switch unwrapInboundIn(data) {
-        case let .head(head): self.head = head
+        case let .head(head):
+            self.head = head
+            log?.append(head)
         case .body: break
         case .end:
             let body = Array(#"{"path":"\#(head?.uri ?? "")","token":"secret-value"}"#.utf8)
@@ -309,6 +316,46 @@ final class ProxyWebSocketTests: XCTestCase {
         XCTAssertEqual(event.response?.statusCode, 200)
         XCTAssertTrue(event.mocked, "the rule held it: the row says so")
         XCTAssertEqual(event.mockRuleId, created.id)
+    }
+
+    /// A `passthrough` rule's headers on HTTP/1.1: the backend gets them,
+    /// names as the rule gives them; the app gets the backend's answer; a
+    /// request the rule no longer matches goes on as the app sent it.
+    func testAnHTTP1RequestGoesOnWithTheRulesHeaders() throws {
+        let rule = rules.add(MockRuleDraft(
+            match: MockMatch(method: "/h1/*", httpMethod: "GET"),
+            response: MockResponse(kind: .success, passthrough: true, requestHeaders: ["X-Device-Model": "iPhone 17 Pro"], removeRequestHeaders: ["x-debug"])
+        ))
+        let (head, body) = try get("/h1/json", headers: [("x-device-model", "iPhone Duo"), ("X-Debug", "1"), ("Accept", "application/json")])
+        XCTAssertEqual(head.status, .ok)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), #"{"path":"/h1/json","token":"secret-value"}"#, "the backend's own answer")
+        let sent = try XCTUnwrap(backend.requests.all.last).headers
+        XCTAssertEqual(sent[canonicalForm: "x-device-model"], ["iPhone 17 Pro"], "replaced, not added beside the app's")
+        XCTAssertTrue(sent.contains { $0.name == "X-Device-Model" }, "the name as the rule gives it")
+        XCTAssertEqual(sent[canonicalForm: "x-debug"], [], "dropped")
+        XCTAssertEqual(sent.first(name: "accept"), "application/json")
+        XCTAssertEqual(sent.first(name: "host"), testHost)
+        let event = try XCTUnwrap(sink.wait { $0.contains { $0.networkProtocol == .http } }.first { $0.networkProtocol == .http })
+        XCTAssertEqual(event.request.headers["x-device-model"], "iPhone 17 Pro")
+        XCTAssertNil(event.request.headers["x-debug"])
+        XCTAssertEqual(event.rawMetadata["rewrittenHeaders"], .object([
+            "x-device-model": .object(["from": .string("iPhone Duo"), "to": .string("iPhone 17 Pro")]),
+            "x-debug": .object(["from": .string("1"), "to": .null]),
+        ]))
+        XCTAssertEqual(event.mockRuleId, rule.id)
+
+        // Another path: the rule does not match it.
+        _ = try get("/other", headers: [("x-device-model", "iPhone Duo")])
+        XCTAssertEqual(backend.requests.all.last?.headers.first(name: "x-device-model"), "iPhone Duo")
+        // The rule gone: as the app sent it.
+        rules.remove(id: rule.id)
+        _ = try get("/h1/json", headers: [("x-device-model", "iPhone Duo"), ("X-Debug", "1")])
+        XCTAssertEqual(backend.requests.all.last?.headers.first(name: "x-device-model"), "iPhone Duo")
+        XCTAssertEqual(backend.requests.all.last?.headers.first(name: "x-debug"), "1")
+        let events = sink.wait { $0.filter { $0.networkProtocol == .http }.count >= 3 }.filter { $0.networkProtocol == .http }
+        XCTAssertEqual(events.count, 3)
+        XCTAssertNil(events.last?.rawMetadata["rewrittenHeaders"])
+        XCTAssertNil(events[1].rawMetadata["rewrittenHeaders"])
     }
 
     func testAnHTTP1RuleAnswersInTheBackendsPlace() throws {
