@@ -134,7 +134,9 @@ enum TestTools {
         a `${VAR}` nothing defines — is `inconclusive`, and an environment
         with nowhere to run it is `infra`; the reason is in `infraReason`.
 
-        The report's `verdict` is the answer — satisfied, unsatisfied, inconclusive or infra; a verdict other than satisfied is not a failed call. Cancelling the job stops the run, the build it started and, with `stopServer`, the server it started.
+        Before it records anything, the run installs the app your build system made — `appPath`, else `appPath:` from .simtool/config.yml — when the simulator does not have that very build yet; SimTool does not build apps. In a project with neither, the run is `infra` and says what to set; `noInstall` judges what the simulator has.
+
+        The report's `verdict` is the answer — satisfied, unsatisfied, inconclusive or infra; a verdict other than satisfied is not a failed call. Cancelling the job stops the run and, with `stopServer`, the server it started.
         """,
         annotations: .acts,
         longRunning: true,
@@ -157,19 +159,20 @@ enum TestTools {
             .string("config", "Path to .simtool/config.yml (its config.local.yml beside it is read over it), for launch profiles and the default app, in place of this project's own."),
             .strings("var", "Override a ${VAR} as NAME=value. Wins over the test's `variables:` and over the environment; a list."),
             .flag("stopServer", "Stop a server this run started once it finishes. Off by default: the viewer is served by it, and the run is what you want to look at."),
-            .flag("noBuild", "Skip the build: judge whatever is installed on the device. By default the run rebuilds and reinstalls when the sources changed, before it records anything."),
+            AppTools.appPathParameter,
+            .flag("noInstall", "Install nothing: judge whatever the simulator has. By default the run installs the built app (`appPath`) when the simulator does not have that build yet, before it records anything."),
             .server,
         ],
         run: { arguments, context in
             let operation = try AppTools.withConfig(arguments.string("config"), context.operation)
-            let request = try runRequest(arguments)
+            let request = try runRequest(arguments, project: operation.project)
             let report = try await TestOperations.run(request, context: operation)
             return .payload(report)
         }
     )
 
     /// A call read into the run it asks for.
-    static func runRequest(_ arguments: MCPArguments) throws -> TestRunParameters {
+    static func runRequest(_ arguments: MCPArguments, project: ProjectContext) throws -> TestRunParameters {
         let evidence = arguments.string("evidence") ?? TestEvidenceLevel.failure.rawValue
         guard let level = TestEvidenceLevel(rawValue: evidence) else {
             throw SimToolError("`evidence` is one of: none, failure, full — not \"\(evidence)\".")
@@ -182,7 +185,8 @@ enum TestTools {
             repeatCount: try arguments.int("repeat") ?? 1,
             variables: arguments.strings("var"),
             stopServer: arguments.bool("stopServer") ?? false,
-            noBuild: arguments.bool("noBuild") ?? false,
+            appPath: ProjectContext.path(arguments.string("appPath"), in: project.directory),
+            noInstall: arguments.bool("noInstall") ?? false,
             server: arguments.string("server")
         )
     }

@@ -4,7 +4,7 @@ import SimToolOperations
 
 /// One tool call, running as a Swift `Task` of its own. It is not a child of
 /// the request that started it, so a call that outlives its wait budget — a
-/// build — goes on, and `job_wait` collects the answer later; cancelling the
+/// test run — goes on, and `job_wait` collects the answer later; cancelling the
 /// job cancels the task, and what the task started (`ProcessRunner`'s
 /// children) stops with it.
 final class MCPJob: @unchecked Sendable {
@@ -95,7 +95,7 @@ final class MCPJob: @unchecked Sendable {
 /// The jobs of one `simtool mcp` session. A call waits for its job up to a
 /// budget — under the minute some clients give a tool call — and hands back
 /// the job's id when it runs longer, to wait for with `job_wait`; nothing
-/// holds a call open for the length of a build.
+/// holds a call open for the length of a test run.
 final class MCPJobRunner: @unchecked Sendable {
     let executable: URL
     private let lock = NSLock()
@@ -106,8 +106,8 @@ final class MCPJobRunner: @unchecked Sendable {
     /// Finished jobs kept for `job_wait` after their answer was handed out.
     static let keptFinishedJobs = 20
 
-    /// A tool quiet for this long still reports that it runs: a build says
-    /// nothing until it is done.
+    /// A tool quiet for this long still reports that it runs: an install of a
+    /// large app says nothing until it is done.
     static let heartbeat: TimeInterval = 10
 
     init(executable: URL = SelfExecutable.url) {

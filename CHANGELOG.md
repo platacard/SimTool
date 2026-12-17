@@ -5,6 +5,45 @@ the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
 ## Unreleased
 
+The next release is 1.5.0. It is breaking: SimTool no longer builds the app.
+
+### Breaking: SimTool no longer builds the app
+
+The app is built by your build system; SimTool installs the `.app` it makes,
+launches it, streams it and runs tests on it
+([installing and launching](docs/app-launch.md)).
+
+- Where the app comes from: `appPath` on `app_launch` and `test_run` (`path`
+  on `app_install`), else the new `appPath:` key of the project config — in
+  `.simtool/config.yml` when the build lands in the same place for everyone,
+  in `config.local.yml` when it is this machine's; relative to the project
+  root. SimTool does not look for an app in DerivedData.
+- No app — no path anywhere, nothing at the path, not an `.app`, a device
+  build — fails `app_launch` before a simulator is booted, and `test_run` with
+  an `infra` verdict before a server is started. The message says where SimTool
+  looked (the path, and the call or the config file that named it), the apps
+  that folder does hold, and what to do. `noInstall` launches, or tests, what the
+  simulator already has.
+- The app is installed only when the simulator does not have this very build:
+  the installed bundle is compared with the `.app` file by file (size and
+  modification time). Nothing is cached between calls.
+- `build:` in `.simtool/config.yml` or `config.local.yml` is no longer read,
+  and not an error: SimTool says once — in its log, `project_status` and
+  `doctor` — which file still has it and to set `appPath:`. SimTool 1.4 and
+  older require the block, so a shared config can keep it while someone runs
+  them. The config format stays `version: 1`.
+- Removed tools: `app_build`, `app_test` (XCTest schemes run in your build
+  system) and `app_cache_prune`; a call to one says what to do instead.
+  Removed parameters: `workspace`, `project`, `scheme`, `configuration`,
+  `derivedDataPath`, `buildSetting`, `builder`, `buildTimeout` and `force` of
+  `app_launch`; `noBuild` of `test_run` (now `noInstall`). `app_install`'s `path`
+  is optional and defaults to the config's `appPath:`. `project_init` no longer
+  detects a workspace and scheme; its starter config has `appPath:` to fill in.
+- Gone with the build: the build cache and its checksum of the sources, the
+  build logs and locks, building in Xcode over MCP. What an older SimTool left
+  is not used and can be deleted by hand: `~/Library/Caches/SimTool/app-builds`
+  (often gigabytes) and each project's `.simtool/build/`.
+
 ### The proxy: a `passthrough` rule changes the request's headers on the way
 
 - A `passthrough` rule takes `requestHeaders` — headers (HTTP) or metadata

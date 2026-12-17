@@ -93,10 +93,39 @@ final class AppOperationsTests: XCTestCase {
         XCTAssertNil(AppLaunchRequest().deeplinkAfterLaunch)
     }
 
-    func testCachePruneRefusesANegativeNumberOfDays() {
-        let context = OperationContext(project: ProjectContext(directory: FileManager.default.temporaryDirectory), caller: "app_cache_prune")
-        XCTAssertThrowsError(try AppOperations.pruneCache(olderThan: -1, all: false, delete: false, context: context)) { error in
-            XCTAssertTrue(((error as? SimToolError)?.message ?? "").contains("`olderThan`"), "\(error)")
+    // A launch with nothing to install fails before a simulator is chosen,
+    // let alone booted: the message says what to set.
+    func testALaunchWithNoAppFailsBeforeTouchingASimulator() async {
+        let config = ProjectConfig(simulator: "no-such-simulator", bundleId: "com.example.App")
+        let context = OperationContext(
+            project: ProjectContext(config: config, directory: FileManager.default.temporaryDirectory),
+            caller: "app_launch"
+        )
+        do {
+            _ = try await AppOperations.launch(AppLaunchRequest(), context: context)
+            XCTFail("launched with no app")
+        } catch {
+            let message = (error as? SimToolError)?.message ?? "\(error)"
+            XCTAssertTrue(message.contains("no `appPath:`"), message)
+            XCTAssertTrue(message.contains("`noInstall`"), message)
+        }
+
+        do {
+            _ = try await AppOperations.install(path: nil, device: nil, context: context)
+            XCTFail("installed with no app")
+        } catch {
+            let message = (error as? SimToolError)?.message ?? "\(error)"
+            XCTAssertTrue(message.contains("or pass `path`"), message)
+            XCTAssertFalse(message.contains("noInstall"), message)
+        }
+
+        let bare = OperationContext(project: ProjectContext(directory: FileManager.default.temporaryDirectory), caller: "app_launch")
+        do {
+            _ = try await AppOperations.launch(AppLaunchRequest(noInstall: true), context: bare)
+            XCTFail("launched with no bundle id")
+        } catch {
+            let message = (error as? SimToolError)?.message ?? "\(error)"
+            XCTAssertTrue(message.contains("`bundleId`"), message)
         }
     }
 }

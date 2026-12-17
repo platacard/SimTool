@@ -82,8 +82,8 @@ the server leaves the device as it is.
 ## Your app on the device
 
 A device takes a build for `iphoneos`, signed with a development (or ad hoc)
-profile that names it — `xcodebuild … -destination 'generic/platform=iOS'`;
-`app_build` builds for simulators. Install it, then launch it through
+profile that names it — `xcodebuild … -destination 'generic/platform=iOS'`,
+or your build system's device build. Install it, then launch it through
 the server:
 
 ```

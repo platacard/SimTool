@@ -13,7 +13,7 @@ SimTool runs a local server beside a simulator and gives you:
   `serve --network` an iPhone, an iPad or another Mac on the same Wi-Fi opens
   it too, over HTTPS ([usage](docs/usage.md#the-viewer-on-other-devices)).
 - **An MCP server for coding agents** — `simtool mcp` gives Claude Code, Codex
-  and other agents the simulator as tools: build and launch the app, taps and
+  and other agents the simulator as tools: install and launch the app, taps and
   gestures, the accessibility tree, a screenshot, logs, network, mocks, device
   settings, a YAML test with a verdict — and a bad network (3G, Edge, 100%
   loss, …) for the app on one simulator, without touching the Mac's
@@ -64,10 +64,11 @@ Add SimTool to your coding agent, in the project's `.mcp.json` (Claude Code) —
 ```
 
 Then ask the agent: *"set up simtool for this project"* — it writes
-`.simtool/config.yml` (app and build, to commit) and `config.local.yml`
+`.simtool/config.yml` (the app, to commit) and `config.local.yml`
 (this machine's simulator) with `project_init`, can
 install the [`simtool-test` skill](skills/simtool-test/SKILL.md) for writing
-tests, and launches the app with `app_launch`. From there: *"tap Continue and tell me what the screen shows"*,
+tests, and launches the app with `app_launch` — the `.app` your build system
+made, which `appPath:` in the config names: SimTool does not build apps. From there: *"tap Continue and tell me what the screen shows"*,
 *"mock `GetProfile` to fail and see what the app does"*, *"write a test for
 this bug and run it"*.
 
@@ -113,14 +114,14 @@ Launch, `simtool serve --app`. See
 - [A physical iPhone or iPad](docs/physical-devices.md) — what AXe 2 drives on a
   real device, what stays a simulator's
 - [Tests and sessions](docs/tests.md) — YAML tests, verdicts, evidence, sharing
-- [Building and launching apps](docs/app-build.md) — builds, caching, Xcode over
-  MCP, launch arguments
+- [Installing and launching apps](docs/app-launch.md) — where the built app
+  comes from, reinstalls, launch arguments
 - [The network logger SDK](docs/network-logger.md)
 - [SimTool's proxy](docs/proxy.md) — the app's traffic decrypted and logged
   without code in its network layer
 - [Model state inspector](docs/state-inspector.md)
 - [Project config](docs/project-config.md) — `.simtool/config.yml` shared,
-  `config.local.yml` personal, launch profiles, deeplinks, the build cache
+  `config.local.yml` personal, the app's path, launch profiles, deeplinks
 - [SimTool on a shared Mac](docs/remote.md) — a CI Mac's simulator for people
   elsewhere: launchd, what it costs the machine, SSH or VPN, the stream's
   settings over a slow link

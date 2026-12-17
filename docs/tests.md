@@ -34,8 +34,9 @@ test_list {}
 
 A person runs one with the Tests tab's Run button; a script over HTTP with
 `POST /api/v1/tests/run` ([HTTP API](http-api.md)), which takes a file under
-`.simtool/tests` and does not build the app first; a script or a CI job that
-needs the build, `var` or `repeat` calls the tool, for example through
+`.simtool/tests` and runs it on the app the simulator has, installing nothing;
+a script or a CI job that needs the configured build installed, `var` or
+`repeat` calls the tool, for example through
 `Scripts/mcp-call.sh` ([scripting](mcp.md#from-a-script)).
 
 A running server is not a prerequisite: when none is running, `test_run` starts
@@ -71,13 +72,16 @@ app's own UI-testing switch (`-UITesting` and the like) usually turns animations
 off along with much else; leave it out of tests and shared profiles unless the
 scenario needs what only it unlocks.
 
-When the project config says how to build the app, a run rebuilds it for the
-run's simulator and reinstalls it first — only when the sources changed, since
-the checksum cache decides — and before the recorder starts, together with
-`reset:` and `setup:`. So the video
-holds the run itself rather than minutes of an Xcode build, while the staging
-still appears in the timeline and its logs are still captured. `noBuild`
-judges whatever is already installed.
+A run judges the app your build system made — `appPath`, else `appPath:` in
+the project config — and installs it on the run's simulator first when the
+simulator does not have that very build yet ([installing and
+launching](app-launch.md)). SimTool does not build it: build the app before the
+run. The install happens before the recorder starts, together with `reset:` and
+`setup:`, so the video holds the run itself, while the staging still appears in
+the timeline and its logs are still captured. A project config without
+`appPath:`, or a path with no app at it, ends the run as `infra` before a
+server is started, with what to set. `noInstall` judges whatever is already
+installed; so does a run without a project config and without `appPath`.
 
 ## Verdicts
 

@@ -67,7 +67,7 @@ final class MCPToolCatalogTests: XCTestCase {
             projectNotes: { _ in ["A note about the project."] },
             run: { _, _ in .text("ok") }
         )
-        let config = ProjectConfig(simulator: "iPhone 16 Pro", bundleId: "com.example.App", build: ProjectConfig.Build(scheme: "App"))
+        let config = ProjectConfig(simulator: "iPhone 16 Pro", bundleId: "com.example.App")
         let described = definition.tool(project: ProjectContext(config: config, directory: project.directory), waitBudget: 45)
         let properties = described.inputSchema.objectValue?["properties"]?.objectValue ?? [:]
         XCTAssertTrue(properties["device"]?.objectValue?["description"]?.stringValue?.contains("This project's: iPhone 16 Pro.") == true)

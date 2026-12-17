@@ -7,10 +7,10 @@ import SimToolCore
 /// server exits with the shell convention 128 + signal number, so an
 /// interruption never reads as success to launchd, CI and shells.
 ///
-/// Children that must not outlive SimTool — a build's xcodebuild, in a
-/// process group of its own that Ctrl-C does not reach — are stopped first
-/// (`ProcessRunner.stopChildren`): left running, a build would go on writing
-/// its DerivedData once SimTool's lock on it is gone.
+/// Children that must not outlive SimTool — started with `stopsWithSimTool`,
+/// in a process group of their own that Ctrl-C does not reach — are stopped
+/// first (`ProcessRunner.stopChildren`), so none goes on with nobody waiting
+/// for it.
 ///
 /// Server sessions register an *async* cleanup step (shut down simulators we
 /// booted, stop the server, drop the session) that must run before exiting.
@@ -45,7 +45,7 @@ final class SignalTrap: @unchecked Sendable {
     /// so awaiting async work and blocking on a semaphore are both safe here.
     fileprivate func runCleanupAndExit(_ signalNumber: Int32) {
         ProcessRunner.stopChildren {
-            FileHandle.standardError.write(Data("\nsimtool: stopping the build — press Ctrl-C again to kill it at once\n".utf8))
+            FileHandle.standardError.write(Data("\nsimtool: stopping what it started — press Ctrl-C again to kill it at once\n".utf8))
         }
         lock.lock()
         let cleanup = self.cleanup
@@ -91,8 +91,8 @@ final class SignalTrap: @unchecked Sendable {
                 // Async-signal-safe only. A second signal (e.g. impatient Ctrl-C
                 // while cleanup runs) bails out immediately.
                 if signalAlreadyHandled != 0 {
-                    // Not waiting for the build to stop: kill it, or it would
-                    // go on writing its DerivedData unlocked.
+                    // Not waiting for the children to stop: kill them, or
+                    // they would go on with nobody waiting for them.
                     ProcessRunner.killChildrenNow()
                     _exit(128 + signalNumber)
                 }

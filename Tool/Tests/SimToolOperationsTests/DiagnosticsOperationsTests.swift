@@ -179,7 +179,7 @@ final class DiagnosticsOperationsTests: XCTestCase {
         XCTAssertEqual(broken.status, "error")
         XCTAssertTrue(broken.detail.contains("config.local.yml"))
 
-        var config = ProjectConfig(simulator: "booted", bundleId: "com.example.App", build: ProjectConfig.Build(scheme: "App"))
+        var config = ProjectConfig(simulator: "booted", bundleId: "com.example.App")
         config.files = ProjectConfigFiles(
             shared: "/p/.simtool/config.yml",
             local: "/p/.simtool/config.local.yml",

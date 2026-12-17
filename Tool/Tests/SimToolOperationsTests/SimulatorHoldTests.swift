@@ -5,7 +5,7 @@ import XCTest
 
 final class SimulatorHoldTests: XCTestCase {
     private func config(idleTimeout: TimeInterval?) -> ProjectConfig {
-        ProjectConfig(simulator: "booted", bundleId: "com.example", build: ProjectConfig.Build(scheme: "App"), idleTimeout: idleTimeout)
+        ProjectConfig(simulator: "booted", bundleId: "com.example", idleTimeout: idleTimeout)
     }
 
     // The flag wins, then the environment, then the project's config.

@@ -99,6 +99,15 @@ final class MCPJobTests: XCTestCase {
 
         let none = await server.call("nothing", arguments: [:], context: MCPCallContext())
         XCTAssertEqual(none.content, [.text("No tool named nothing.")])
+
+        // A tool an older SimTool had says why it is gone and what to do.
+        for name in ["app_build", "app_test", "app_cache_prune"] {
+            let gone = await server.call(name, arguments: ["scheme": "App"], context: MCPCallContext())
+            XCTAssertTrue(gone.isError)
+            let text = gone.content.first.flatMap { if case .text(let text) = $0 { return text } else { return nil } } ?? ""
+            XCTAssertTrue(text.hasPrefix("\(name) is gone") && text.contains("does not build apps"), text)
+            XCTAssertFalse(MCPToolRegistry.declared.contains { $0.name == name }, name)
+        }
     }
 
     func testACallPastItsBudgetAnswersWithAJobThatJobWaitFindsAndJobCancelStops() async throws {

@@ -35,9 +35,6 @@ public struct ProjectInitResult: Encodable, Sendable {
     public var configPath: String
     /// The personal `config.local.yml` beside it.
     public var localConfigPath: String
-    public var workspace: String?
-    public var project: String?
-    public var scheme: String?
     /// Whether the shared `config.yml` is new.
     public var created: Bool
     /// Whether the personal `config.local.yml` is new.
@@ -48,8 +45,7 @@ public struct ProjectInitResult: Encodable, Sendable {
 public enum ProjectOperations {
     /// Scaffolds a starter config in the project's directory — the shared
     /// `.simtool/config.yml` and the personal `config.local.yml` beside it,
-    /// whichever is missing — detecting the workspace and scheme where
-    /// possible, and installs the agent skill when asked to.
+    /// whichever is missing — and installs the agent skill when asked to.
     public static func initialize(_ request: ProjectInitRequest, context: OperationContext) throws -> ProjectInitResult {
         let directory = context.project.directory
         let simtoolDirectory = directory.appendingPathComponent(SimToolDirectory.directoryName, isDirectory: true)
@@ -67,14 +63,13 @@ public enum ProjectOperations {
             throw SimToolError("\(ProjectConfigLoader.displayPath) and \(SimToolDirectory.localConfigFileName) already exist. Edit them, pass `force` to overwrite both, or pass `skill` (local or global) to just install the agent skill.")
         }
 
-        let detected = ProjectConfigTemplate.detect(in: directory)
         let legacyGitignore = SimToolDirectory.hasLegacyGitignore(simtoolDirectory)
         if writesShared || writesLocal {
             // Creates `.simtool/` and its `.gitignore` (never clobbered).
             try SimToolDirectory.ensure(simtoolDirectory)
         }
         if writesShared {
-            try Data(ProjectConfigTemplate.render(detected).utf8).write(to: configURL, options: [.atomic])
+            try Data(ProjectConfigTemplate.render().utf8).write(to: configURL, options: [.atomic])
         }
         if writesLocal {
             // A simulator the project's config.yml names stays its own: a
@@ -91,10 +86,7 @@ public enum ProjectOperations {
         )
         if writesShared {
             context.note("Set `bundleId` in \(ProjectConfigLoader.displayPath) to the app's bundle identifier.")
-            if detected.scheme == nil { context.note("Set `build.scheme` to the app scheme.") }
-            if detected.workspace == nil && detected.project == nil {
-                context.note("Set `build.workspace` or `build.project`.")
-            }
+            context.note("SimTool does not build the app: set `appPath` to the .app your build system makes for the iOS simulator — in \(ProjectConfigLoader.displayPath) when the path is the same for everyone, in \(ProjectConfigLoader.localDisplayPath) when it is this machine's.")
             context.note("Commit \(ProjectConfigLoader.displayPath) (and .simtool/.gitignore) to share it; \(ProjectConfigLoader.localDisplayPath) is this machine's and stays out of git.")
         } else if writesLocal {
             context.note("Wrote \(ProjectConfigLoader.localDisplayPath) for this machine; the project's \(ProjectConfigLoader.displayPath) was left as it is.")
@@ -110,9 +102,6 @@ public enum ProjectOperations {
             // not hold `/tmp/x` next to `/private/tmp/y`.
             configPath: FilePathDisplay.normalized(configURL),
             localConfigPath: FilePathDisplay.normalized(localURL),
-            workspace: detected.workspace,
-            project: detected.project,
-            scheme: detected.scheme,
             created: writesShared && !sharedExists,
             localCreated: writesLocal && !localExists,
             skills: installations

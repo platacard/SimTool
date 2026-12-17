@@ -2,8 +2,8 @@
 
 `simtool mcp` serves SimTool to a coding agent over the Model Context Protocol:
 the agent starts it, talks to it on stdin and stdout (newline-delimited
-JSON-RPC 2.0), and gets SimTool as tools — set up the project, build and launch
-the app, tap, type, read the accessibility tree, take a screenshot, mock the
+JSON-RPC 2.0), and gets SimTool as tools — set up the project, install and launch
+the app your build system made, tap, type, read the accessibility tree, take a screenshot, mock the
 backend, read logs, run a YAML test. Nobody runs it by hand, and there is no
 other command line: this is how an agent controls SimTool and the simulator on
 the Mac it runs on. To reach a simulator on another Mac, or to watch one, there
@@ -90,11 +90,10 @@ move and what the device settings change: [what the tools do](tools.md).
 | | |
 | --- | --- |
 | `project_status` | The project at a glance: config (simulator, app, launch profiles, deeplinks, server port; which files, their format version, what `config.local.yml` overrides), YAML tests, the project's running server, the simulator's state, this session's jobs. The first call to make. |
-| `project_init` | Write a starter `.simtool/config.yml` (shared) and `config.local.yml` (this machine's), whichever is missing, detecting the workspace and scheme; `skill` (`local`, `global`) installs the `simtool-test` skill, `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
+| `project_init` | Write a starter `.simtool/config.yml` (shared) and `config.local.yml` (this machine's), whichever is missing; `skill` (`local`, `global`) installs the `simtool-test` skill, `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
 | `doctor` | Tooling checks: simctl, AXe, the developer frameworks, foldable simulators, paired devices, the project's config files, the app's network logger, and in proxy mode the proxy and its protobuf schemas. `device` adds AXe's readiness check of a physical device. |
 | `devices`, `sessions` | Simulators and physical devices; running SimTool servers. |
-| `app_build` | Build the project's app with the checksum cache ([building apps](app-build.md)). A job when it runs long. |
-| `app_launch` | Build if needed, install and launch; `profile` picks a launch profile, `vars` fills its `${VAR}`s, `launchArguments` and `env` add to it. With the project's server running, the app's network and state loggers are armed to report to it (`server: ""` launches without them). |
+| `app_launch` | Install the `.app` your build system made when the simulator does not have that build yet (`appPath`, else the config's `appPath:`; `noInstall` installs nothing), and launch it ([installing and launching](app-launch.md)); `profile` picks a launch profile, `vars` fills its `${VAR}`s, `launchArguments` and `env` add to it. With the project's server running, the app's network and state loggers are armed to report to it (`server: ""` launches without them). |
 | `deeplink_open` | Open one of the config's `deeplinks:` by name. |
 | `screenshot` | The screen as an MCP image, scaled to `maxDimension` (1000 px by default) — not a path to a file. A simulator's; a physical device's screen is not shown. |
 | `ax_tree`, `ax_find`, `ax_wait` | The accessibility tree (flat and labeled by default), nodes containing text, and a wait until an element is there — or, with `gone`, is not — instead of sleeping. |
@@ -117,7 +116,7 @@ the agent tokens in every tool list:
 | | |
 | --- | --- |
 | `input_fling`, `input_drag`, `input_rotate`, `input_pose` | A flick lifted in motion, a long-press-and-drag, the device's orientation, an iPhone Duo's fold. |
-| `app_test`, `app_install`, `app_info`, `app_cache_prune` | `xcodebuild test`; install a `.app`, `.ipa` or `.tar`; an installed app's card; prune the managed DerivedData. |
+| `app_install`, `app_info` | Install a `.app`, `.ipa` or `.tar` (the config's `appPath:` by default); an installed app's card. |
 | `network_snapshot`, `network_condition` | Network lines of the system log; a bad network (3G, Edge, 100% loss, …) for the apps SimTool launches. |
 | `proxy` | What SimTool's proxy decrypts, the hosts it saw and gave up on, its protobuf schemas; a host decrypted again, the schemas rebuilt, its interception authorities ([SimTool's proxy](proxy.md)). |
 | `ui`, `debug`, `biometrics`, `push`, `status_bar`, `location`, `settings`, `permissions`, `keychain`, `camera` | The simulator's settings and switches ([device settings](tools.md#device-settings)), the camera ([camera](tools.md#the-camera-and-the-network)). |
@@ -151,8 +150,8 @@ overrides):
 ## Long calls
 
 A call waits for its answer up to `--wait` seconds. A tool that runs for
-minutes — `app_build`, `app_launch`, `app_test`, `test_run`, `server_start`,
-`device_slim`, `app_install` — and is still running then goes on as a job, and
+minutes — `test_run`, `app_launch`, `app_install`, `server_start`,
+`device_slim` — and is still running then goes on as a job, and
 the call answers with its id:
 
 ```json
@@ -164,16 +163,14 @@ These tools also take `waitSeconds`, to wait longer or shorter than `--wait` for
 one call. `job_wait` waits up to `--wait` again and answers with the tool's
 result, or the same note. Meanwhile progress goes out as
 `notifications/progress` when the client asked for it, with a line every ten
-seconds for a build that says nothing.
+seconds for a call that says nothing.
 
 Cancelling stops the work, not just the wait. A cancelled request
 (`notifications/cancelled`) or `job_cancel` stops the job and the processes it
-started — `xcodebuild`, the test's recorder — and with `stopServer` the server a
-test run started; a client that goes away stops every job. (A build that runs
-inside Xcode, with `builder: xcode-mcp`, is Xcode's: closing the bridge does
-not stop it.)
+started — the test's recorder, an install — and with `stopServer` the server a
+test run started; a client that goes away stops every job.
 
-This is a choice: holding a call open for the length of a build runs into the
+This is a choice: holding a call open for the length of a test run runs into the
 client's tool timeout (60 seconds in Codex). A server started by `server_start`
 is for what lives on past a call — mocks, captured logs, the network, the
 viewer — and it outlives the session, as `simtool serve --detach` does.

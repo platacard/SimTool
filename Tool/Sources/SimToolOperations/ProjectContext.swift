@@ -61,6 +61,15 @@ public struct ProjectContext: Sendable {
         )
     }
 
+    /// A path of a call, absolute: a relative one is relative to the project,
+    /// not to wherever this process happens to be. Blank is no path.
+    public static func path(_ value: String?, in directory: URL) -> String? {
+        guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let expanded = NSString(string: value).expandingTildeInPath
+        if expanded.hasPrefix("/") { return expanded }
+        return directory.appendingPathComponent(expanded).standardizedFileURL.path
+    }
+
     public static func tests(in directory: URL, relativeTo root: URL) -> [String] {
         guard let walker = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else { return [] }
         let base = root.resolvingSymlinksInPath().path + "/"

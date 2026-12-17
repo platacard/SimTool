@@ -1,7 +1,7 @@
 import Foundation
 
-/// The per-project `.simtool/` directory: the project config, build checksum
-/// metadata, and test sessions all live here. Discovered by walking up from
+/// The per-project `.simtool/` directory: the project config, test sessions
+/// and launch history all live here. Discovered by walking up from
 /// the invocation directory; created lazily on first write, together with a
 /// `.gitignore` that keeps all of it out of git but the shared `config.yml`.
 public enum SimToolDirectory {
@@ -13,7 +13,7 @@ public enum SimToolDirectory {
 
     /// What a new `.simtool` folder's `.gitignore` says: nothing in it goes
     /// into git but the shared config and this file — not the personal
-    /// config, the build cache, test sessions or launch history.
+    /// config, test sessions or launch history.
     public static let gitignoreContents = """
         # Written by SimTool. Only the shared config.yml (and this file) belong in git;
         # config.local.yml, caches, test sessions and launch history stay on this Mac.
@@ -101,11 +101,6 @@ public enum SimToolDirectory {
             if parent == directory { return }
             directory = parent
         }
-    }
-
-    /// `<.simtool>/build` — per-project build checksum metadata.
-    public static func buildMetadataDirectory(in directory: URL) -> URL {
-        directory.appendingPathComponent("build", isDirectory: true)
     }
 
     /// `<.simtool>/launch-history/<device>.json` — the apps launched on a device

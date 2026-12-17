@@ -8,7 +8,7 @@ import SimToolOperations
 /// them, and how a call's arguments become a request — no simulator needed.
 final class DeviceToolsTests: XCTestCase {
     private let project = ProjectContext(
-        config: ProjectConfig(simulator: "iPhone 16 Pro", bundleId: "com.example.App", build: ProjectConfig.Build(scheme: "App")),
+        config: ProjectConfig(simulator: "iPhone 16 Pro", bundleId: "com.example.App"),
         directory: FileManager.default.temporaryDirectory
     )
 

@@ -92,7 +92,7 @@ outside SimTool — by tapping its icon or running from Xcode — where the
 TestFlight, and App Store builds never auto-enable, and an explicit
 `SIMTOOL_NETWORK_LOGGER=0` opts a run out. To arm it by hand, launch the app with
 `--env SIMTOOL_NETWORK_LOGGER=1 --env SIMTOOL_SERVER_URL=…` (see
-[Building and launching apps](app-build.md)).
+[Installing and launching apps](app-launch.md)).
 
 ## SimTool's proxy instead
 

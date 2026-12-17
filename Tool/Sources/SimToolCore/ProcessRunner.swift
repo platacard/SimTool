@@ -38,8 +38,8 @@ public struct ProcessTimeoutError: Error, LocalizedError, Sendable {
 
 /// Where `ProcessRunner.run` writes a process's whole output — stdout and
 /// stderr, as they arrive — keeping only the end of each stream in memory.
-/// A long build's log runs to hundreds of megabytes: on disk it can be read in
-/// full after a failure, in memory it would only cost.
+/// A long process's log can run to hundreds of megabytes: on disk it can be
+/// read in full after a failure, in memory it would only cost.
 public struct ProcessOutputLog: Sendable {
     public var url: URL
     /// The bytes of each stream the returned `ProcessOutput` keeps: its end.
@@ -59,15 +59,14 @@ public enum ProcessRunner {
     /// A child gets a process group of its own, so Ctrl-C at the terminal
     /// reaches SimTool alone. With `stopsWithSimTool` it does not outlive
     /// SimTool: `stopChildren()` — which the CLI's signal trap calls — and a
-    /// timeout interrupt it and wait until it is gone. A build left running on
-    /// its own would go on writing its DerivedData after SimTool's lock on it
-    /// is released.
+    /// timeout interrupt it and wait until it is gone, so it never goes on
+    /// with nobody waiting for it.
     ///
     /// Cancelling the calling task stops the child as Ctrl-C would — SIGINT to
     /// its process group, SIGKILL for what is left after `cancellationGrace` —
     /// and the run throws `CancellationError` once it and its pipes are gone.
     /// Without this a cancelled `Task` — an MCP job that was stopped — would
-    /// leave xcodebuild or simctl running with nobody waiting for it.
+    /// leave simctl or a test's setup command running with nobody waiting for it.
     ///
     /// A child reads no standard input unless given `stdin`: it gets
     /// `/dev/null`, not this process's, which may be a protocol's channel.
@@ -225,8 +224,7 @@ public enum ProcessRunner {
     }
 
     /// Interrupts `processes` as Ctrl-C at their terminal would — SIGINT to
-    /// each one's process group, so xcodebuild cancels its build and the
-    /// compilers under it stop too — then kills what is left of each group
+    /// each one's process group, so what each started stops too — then kills what is left of each group
     /// after `grace`, even when the child itself has already gone.
     static func stop(_ processes: [Process], grace: TimeInterval = 10) {
         let targets = processes.filter(\.isRunning).map { (process: $0, target: signalTarget(for: $0)) }

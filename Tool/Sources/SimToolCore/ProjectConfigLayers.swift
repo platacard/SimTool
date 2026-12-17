@@ -86,9 +86,6 @@ public enum ProjectConfigFormat {
 /// scalar is replaced whole; `null` in the personal file removes the shared
 /// key. Some keys depart from that, on purpose:
 ///
-/// - `build.workspace` and `build.project` are one choice: naming either in
-///   the personal file drops the other from the shared one, or the two files
-///   would together name both.
 /// - `network.redact.keys` and `network.redact.sensitiveOptions` add up: what
 ///   the team hides stays hidden when someone adds a key of their own, and a
 ///   key the team adds later reaches everyone. Only `null` drops them.
@@ -122,9 +119,6 @@ enum ProjectConfigLayers {
         ["logs", "mute"],
     ]
 
-    /// Keys that are one choice between alternatives.
-    static let alternatives: [[String]: Set<String>] = [["build"]: ["workspace", "project"]]
-
     // MARK: - Reading
 
     /// `overlay`: the personal file, whose `null`s remove keys of the shared
@@ -147,7 +141,7 @@ enum ProjectConfigLayers {
         guard let node else { return Layer(url: url, root: Node.Mapping([]), version: nil) }
         if isNull(node) { return Layer(url: url, root: Node.Mapping([]), version: nil) }
         guard case .mapping(let mapping) = normalized(node) else {
-            throw SimToolError("\(url.path) must be a YAML mapping of keys (`simulator:`, `build:`…).")
+            throw SimToolError("\(url.path) must be a YAML mapping of keys (`simulator:`, `bundleId:`…).")
         }
         // A format this SimTool does not read is said as such, before its
         // keys fail in ways that would only puzzle.
@@ -191,13 +185,6 @@ enum ProjectConfigLayers {
         var pairs = Array(base).map { ($0.key, $0.value) }
         func index(of key: String) -> Int? { pairs.firstIndex { keyName($0.0) == key } }
 
-        if let choices = alternatives[path] {
-            for chosen in Array(overlay) where choices.contains(keyName(chosen.key)) && !isNull(chosen.value) {
-                for other in choices where other != keyName(chosen.key) {
-                    if let at = index(of: other) { pairs.remove(at: at) }
-                }
-            }
-        }
         for (key, value) in Array(overlay) {
             let name = keyName(key)
             if path.isEmpty, name == "version" { continue }
@@ -261,13 +248,7 @@ enum ProjectConfigLayers {
                     continue
                 }
                 guard let existing else {
-                    // The other alternative of a choice is replaced, not added to.
-                    if let choices = alternatives[path], choices.contains(name),
-                       choices.contains(where: { $0 != name && theirs?[$0].map { !isNull($0) } == true }) {
-                        result.overrides.append(dotted)
-                    } else {
-                        result.adds.append(dotted)
-                    }
+                    result.adds.append(dotted)
                     continue
                 }
                 if case .mapping(let over) = value, case .mapping(let below) = existing {

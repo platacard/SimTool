@@ -44,9 +44,8 @@ public enum SimulatorHold {
     }
 
     /// Renews the lease on `udid` every half minute until cancelled: a command
-    /// busy with the simulator for long without a word to it — a build for it,
-    /// above all one in Xcode, where no `xcodebuild` says whose it is — must
-    /// not see it shut down under it.
+    /// busy with the simulator for long without a word to it — following its
+    /// log, say — must not see it shut down under it.
     public static func keepAlive(_ udid: String) -> Task<Void, Never> {
         Task {
             while !Task.isCancelled {

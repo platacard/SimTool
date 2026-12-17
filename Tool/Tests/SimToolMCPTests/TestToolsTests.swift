@@ -9,23 +9,26 @@ final class TestToolsTests: XCTestCase {
         try MCPArguments(given, for: tool)
     }
 
+    private let project = ProjectContext(directory: URL(fileURLWithPath: "/work/project", isDirectory: true))
+
     func testARunHasItsOldDefaults() throws {
-        let request = try TestTools.runRequest(try arguments(TestTools.testRun, ["test": "tests/a.yml"]))
-        XCTAssertEqual(request, TestRunParameters(test: "tests/a.yml", title: nil, noSession: false, evidence: .failure, repeatCount: 1, variables: [], stopServer: false, noBuild: false, server: nil))
+        let request = try TestTools.runRequest(try arguments(TestTools.testRun, ["test": "tests/a.yml"]), project: project)
+        XCTAssertEqual(request, TestRunParameters(test: "tests/a.yml", title: nil, noSession: false, evidence: .failure, repeatCount: 1, variables: [], stopServer: false, appPath: nil, noInstall: false, server: nil))
     }
 
     func testARunReadsEveryParameter() throws {
         let request = try TestTools.runRequest(try arguments(TestTools.testRun, [
             "test": "a.yml", "title": "T", "noSession": true, "evidence": "full", "repeat": "3", "var": .object(["ACCOUNT": "+34"]),
-            "stopServer": true, "noBuild": true, "server": "http://127.0.0.1:3300", "waitSeconds": 10,
-        ]))
+            "stopServer": true, "appPath": "Build/App.app", "noInstall": true, "server": "http://127.0.0.1:3300", "waitSeconds": 10,
+        ]), project: project)
         XCTAssertEqual(request.title, "T")
         XCTAssertTrue(request.noSession)
         XCTAssertEqual(request.evidence, .full)
         XCTAssertEqual(request.repeatCount, 3, "\"3\" is a whole number")
         XCTAssertEqual(request.variables, ["ACCOUNT=+34"])
         XCTAssertTrue(request.stopServer)
-        XCTAssertTrue(request.noBuild)
+        XCTAssertEqual(request.appPath, project.directory.appendingPathComponent("Build/App.app").path, "relative to the project")
+        XCTAssertTrue(request.noInstall)
         XCTAssertEqual(request.server, "http://127.0.0.1:3300")
     }
 
@@ -34,6 +37,7 @@ final class TestToolsTests: XCTestCase {
         XCTAssertThrowsError(try arguments(TestTools.testRun, ["test": "a.yml", "evidence": "lots"]))
         XCTAssertThrowsError(try arguments(TestTools.testRun, ["test": "a.yml", "repeat": 1.5]))
         XCTAssertThrowsError(try arguments(TestTools.testRun, ["test": "a.yml", "bogus": 1]))
+        XCTAssertThrowsError(try arguments(TestTools.testRun, ["test": "a.yml", "noBuild": true]), "SimTool builds nothing: `noInstall` is what there is")
     }
 
     func testTheSchemaOffersTheProjectsTestsAndTheRightDefaults() throws {
@@ -47,7 +51,7 @@ final class TestToolsTests: XCTestCase {
         XCTAssertEqual(properties["evidence"]?.objectValue?["enum"], .array(["none", "failure", "full"]))
         XCTAssertEqual(properties["repeat"]?.objectValue?["default"], .number(1))
         XCTAssertNotNil(properties["waitSeconds"])
-        XCTAssertEqual(Set(properties.keys), ["test", "title", "noSession", "evidence", "repeat", "config", "var", "stopServer", "noBuild", "server", "waitSeconds"])
+        XCTAssertEqual(Set(properties.keys), ["test", "title", "noSession", "evidence", "repeat", "config", "var", "stopServer", "appPath", "noInstall", "server", "waitSeconds"])
         // The verdict scale is spelled without exit codes or command lines.
         XCTAssertTrue(described.description.contains("satisfied") && described.description.contains("inconclusive"))
         XCTAssertFalse(described.description.contains("--"), described.description)
