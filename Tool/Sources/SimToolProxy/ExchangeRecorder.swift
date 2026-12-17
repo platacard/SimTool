@@ -28,6 +28,9 @@ struct ConnectionFacts: Sendable {
     var port: Int
     var launchLabel: String?
     var httpVersion: String
+    /// The backend's IP address the proxy reached (IPv6 or IPv4): what a
+    /// host's DNS gave is not always what answers.
+    var address: String? = nil
 }
 
 /// A body as seen on one side of an exchange: the first bytes (or gRPC
@@ -132,6 +135,7 @@ final class ExchangeRecorder: @unchecked Sendable {
                 "bytesDown": .number(Double(bytesDown)),
             ]
             if let note { raw["note"] = .string(note) }
+            if let address = connection.address { raw["address"] = .string(address) }
             let authority = Self.authority(connection.host, connection.port)
             // Stamped when it ended, as a logger stamps a call: the viewer
             // works the start out from the duration.
@@ -269,6 +273,7 @@ final class ExchangeRecorder: @unchecked Sendable {
             "httpVersion": .string(facts.connection.httpVersion),
             "timing": timingValue(facts),
         ]
+        if let address = facts.connection.address { raw["address"] = .string(address) }
         let duration = facts.endedAt.timeIntervalSince(facts.startedAt) * 1000
         let error = facts.error.map { NetworkLoggerError(domain: "proxy", message: $0) }
 
@@ -395,6 +400,7 @@ final class ExchangeRecorder: @unchecked Sendable {
         var stream = NetworkLoggerStream(sessionId: facts.exchangeId, sequence: facts.sequence, kind: .message)
         var error: NetworkLoggerError?
         var raw: [String: NetworkLoggerJSONValue] = ["source": .string("proxy"), "httpVersion": .string(facts.connection.httpVersion)]
+        if let address = facts.connection.address { raw["address"] = .string(address) }
         switch facts.kind {
         case .connected:
             stream.kind = .connected

@@ -25,10 +25,19 @@ public struct ProxyConfiguration: Sendable {
     /// How long the backend may take to answer the proxy's PING before the
     /// app's connection is closed.
     var upstreamPingTimeout: TimeAmount = .seconds(10)
+    /// How long the proxy tries to reach a backend — every address the
+    /// host has — before the app is answered 504.
+    var connectTimeout: TimeAmount = .seconds(15)
+    /// How long the backend may take to finish TLS with the proxy before the
+    /// app's connection is closed and the attempt is logged as failed.
+    var upstreamTLSTimeout: TimeAmount = .seconds(10)
     /// Where a host is reached — for tests, whose backend is on loopback
     /// under a name. The product reaches every host by its name and never
     /// this Mac's loopback.
     var connectAddress: (@Sendable (String) -> String)?
+    /// Where a host's addresses come from — for tests, whose DNS can name an
+    /// address that never answers. The product asks the system.
+    var resolver: (@Sendable (EventLoop) -> any Resolver & Sendable)?
 
     public init(patterns: InterceptPatterns, token: String, authority: InterceptionAuthority?, bodies: ProxyBodies = ProxyBodies()) {
         self.patterns = patterns
@@ -227,11 +236,13 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundOut = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
-    private enum Phase { case head, connecting, sniffing, upstreamTLS, done }
+    private enum Phase { case head, connecting, sniffing, upstreamTLS, answering, done }
 
     /// The most bytes the app may send before its connection is set up.
     static let bufferLimit = 1_048_576
     static let headLimit = 32 * 1024
+    /// A connection that is not set up in this long is let go.
+    static let setupTimeout: TimeAmount = .seconds(30)
 
     private let server: ProxyServer
     private var phase = Phase.head
@@ -240,30 +251,46 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
     private var port = 0
     private var label: String?
     private var upstream: Channel?
+    /// The backend's address the proxy is connected to.
+    private var address: SocketAddress?
     private var startedAt = Date()
     private var timing = ConnectionTiming()
     private var timeout: Scheduled<Void>?
+    private var upstreamTLSDeadline: Scheduled<Void>?
 
     init(server: ProxyServer) {
         self.server = server
     }
 
     private var connection: ConnectionFacts {
-        ConnectionFacts(host: host, port: port, launchLabel: label, httpVersion: "2")
+        ConnectionFacts(host: host, port: port, launchLabel: label, httpVersion: "2", address: address?.ipAddress)
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
         startedAt = Date()
-        // A connection that is not set up in half a minute is let go.
-        timeout = context.eventLoop.scheduleTask(in: .seconds(30)) { [weak self] in
-            guard let self, self.phase != .done else { return }
-            self.upstream?.close(promise: nil)
-            context.close(promise: nil)
+        timeout = context.eventLoop.scheduleTask(in: Self.setupTimeout) { [weak self] in
+            guard let self else { return }
+            let reason = "Not set up in \(Self.seconds(Self.setupTimeout)) s: SimTool's proxy was waiting for \(self.awaited)"
+            switch self.phase {
+            case .done:
+                return
+            case .head:
+                // The app never said where to: nothing to log.
+                self.closeAll(context)
+            case .connecting:
+                // Nothing went to the app yet: it is told.
+                self.fail(reason)
+                self.refuse(context, 504, "Gateway Timeout", reason)
+            case .sniffing, .upstreamTLS, .answering:
+                self.fail(reason)
+                self.closeAll(context)
+            }
         }
     }
 
     func handlerRemoved(context: ChannelHandlerContext) {
         timeout?.cancel()
+        upstreamTLSDeadline?.cancel()
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -273,22 +300,74 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
         switch phase {
         case .head: readHead(context)
         case .sniffing: sniff(context)
-        case .connecting, .upstreamTLS, .done: break
+        case .connecting, .upstreamTLS, .answering, .done: break
         }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        if phase != .done { upstream?.close(promise: nil) }
+        if phase != .done {
+            // The app gave up first — its own timeout, while the proxy was
+            // still reaching the backend: said, not lost.
+            if phase != .head {
+                fail("The app closed the connection after \(Self.seconds(since: startedAt)) s, while SimTool's proxy was waiting for \(awaited)")
+            }
+            upstream?.close(promise: nil)
+        }
         context.fireChannelInactive()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        if phase != .head {
+            fail("The app's connection failed after \(Self.seconds(since: startedAt)) s (\(error)), while SimTool's proxy was waiting for \(awaited)")
+        }
         closeAll(context)
     }
 
     private func closeAll(_ context: ChannelHandlerContext) {
+        phase = .done
+        upstreamTLSDeadline?.cancel()
         upstream?.close(promise: nil)
         context.close(promise: nil)
+    }
+
+    /// A connection that ends before it is set up is logged as a failed
+    /// attempt that says what it waited for — never a silent close. Once:
+    /// the connection is over for the proxy from here.
+    private func fail(_ reason: String, note: String? = nil) {
+        guard phase != .done else { return }
+        phase = .done
+        DebugLog.write("proxy", "\(ExchangeRecorder.authority(host, port)): \(reason)")
+        server.recorder.tunnel(connection, startedAt: startedAt, endedAt: Date(), bytesUp: 0, bytesDown: 0,
+                               mode: server.policy.mode(for: host).rawValue, note: note, error: reason)
+    }
+
+    /// What the setup is waiting for, in words.
+    private var awaited: String {
+        let authority = ExchangeRecorder.authority(host, port)
+        switch phase {
+        case .head: return "the CONNECT"
+        case .connecting: return "a connection to \(authority) (every address it has, IPv6 and IPv4)"
+        case .sniffing: return "the app's TLS ClientHello"
+        case .upstreamTLS: return "TLS from \(authority)" + (address.map { " at \(Self.endpoint($0))" } ?? "")
+        case .answering: return "the certificate it answers the app with"
+        case .done: return "nothing"
+        }
+    }
+
+    static func seconds(_ amount: TimeAmount) -> String {
+        let value = Double(amount.nanoseconds) / 1e9
+        return value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
+    }
+
+    static func seconds(since start: Date) -> String {
+        String(format: "%.1f", Date().timeIntervalSince(start))
+    }
+
+    /// `1.2.3.4:443`, `[2001:db8::1]:443`.
+    static func endpoint(_ address: SocketAddress) -> String {
+        guard let ip = address.ipAddress else { return "\(address)" }
+        let host = ip.contains(":") ? "[\(ip)]" : ip
+        return address.port.map { "\(host):\($0)" } ?? host
     }
 
     // MARK: The CONNECT
@@ -335,42 +414,89 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
         context.writeAndFlush(wrapOutboundOut(out)).whenComplete { _ in context.close(promise: nil) }
     }
 
+    /// A TCP connection to the backend. Every address the host has is
+    /// tried: IPv6 first, IPv4 250 ms later and so on, raced as Happy
+    /// Eyeballs (RFC 8305) does — an address whose packets are lost on the
+    /// way costs a moment, not the connection. An address the kernel calls
+    /// connected though its socket has no peer (`PeerCheck`) costs nothing:
+    /// the next one is tried at once.
+    private func connectBackend(on loop: EventLoop) -> EventLoopFuture<Channel> {
+        let configuration = server.configuration
+        var bootstrap = ClientBootstrap(group: loop)
+            .connectTimeout(configuration.connectTimeout)
+            .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(PeerCheck())
+                }
+            }
+        if let resolver = configuration.resolver {
+            bootstrap = bootstrap.resolver(resolver(loop))
+        }
+        return bootstrap.connect(host: configuration.connectAddress?(host) ?? host, port: port)
+    }
+
     private func connectUpstream(_ context: ChannelHandlerContext) {
         phase = .connecting
         let begun = Date()
-        ClientBootstrap(group: context.eventLoop)
-            .connectTimeout(.seconds(15))
-            .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
-            .connect(host: server.configuration.connectAddress?(host) ?? host, port: port)
-            .whenComplete { [self] result in
-                switch result {
-                case let .failure(error):
-                    let reason = "This Mac could not reach \(ExchangeRecorder.authority(host, port)): \(Self.describe(error))"
-                    server.recorder.tunnel(connection, startedAt: startedAt, endedAt: Date(), bytesUp: 0, bytesDown: 0, mode: "blind", note: nil, error: reason)
+        connectBackend(on: context.eventLoop).whenComplete { [self] result in
+            guard phase == .connecting, context.channel.isActive else {
+                // The app left, or the proxy gave up: said already.
+                if case let .success(channel) = result { channel.close(promise: nil) }
+                return
+            }
+            switch result {
+            case let .failure(error):
+                let authority = ExchangeRecorder.authority(host, port)
+                if Self.isTimeout(error) {
+                    let reason = "No address of \(authority) answered this Mac in \(Self.seconds(server.configuration.connectTimeout)) s"
+                    fail(reason)
+                    refuse(context, 504, "Gateway Timeout", reason)
+                } else {
+                    let reason = "This Mac could not reach \(authority): \(Self.describe(error))"
+                    fail(reason)
                     refuse(context, 502, "Bad Gateway", reason)
-                case let .success(channel):
-                    guard context.channel.isActive else { channel.close(promise: nil); return }
-                    upstream = channel
-                    timing.connectMs = Date().timeIntervalSince(begun) * 1000
-                    var established = context.channel.allocator.buffer(capacity: 39)
-                    established.writeString("HTTP/1.1 200 Connection Established\r\n\r\n")
-                    context.writeAndFlush(wrapOutboundOut(established), promise: nil)
-                    let mode = server.policy.mode(for: host)
-                    if mode == .mitm, server.leafs != nil {
-                        phase = .sniffing
-                        sniff(context)
-                    } else {
-                        startTunnel(context, to: channel, mode: mode == .degraded ? "degraded" : "blind", note: nil)
-                    }
+                }
+            case let .success(channel):
+                upstream = channel
+                address = channel.remoteAddress
+                timing.connectMs = Date().timeIntervalSince(begun) * 1000
+                var established = context.channel.allocator.buffer(capacity: 39)
+                established.writeString("HTTP/1.1 200 Connection Established\r\n\r\n")
+                context.writeAndFlush(wrapOutboundOut(established), promise: nil)
+                let mode = server.policy.mode(for: host)
+                if mode == .mitm, server.leafs != nil {
+                    phase = .sniffing
+                    sniff(context)
+                } else {
+                    startTunnel(context, to: channel, mode: mode == .degraded ? "degraded" : "blind", note: nil)
                 }
             }
+        }
     }
 
+    /// Every address tried, and what each said.
     static func describe(_ error: Error) -> String {
         if let error = error as? NIOConnectionError {
-            return error.connectionErrors.first.map { "\($0.error)" } ?? "\(error)"
+            if !error.connectionErrors.isEmpty {
+                return error.connectionErrors.map { "\(endpoint($0.target)) — \($0.error)" }.joined(separator: "; ")
+            }
+            if let dns = error.dnsAAAAError ?? error.dnsAError { return "its name did not resolve (\(dns))" }
+            return "its name has no address"
         }
         return "\(error)"
+    }
+
+    /// Nothing answered in time: no address refused, every one was silent.
+    static func isTimeout(_ error: Error) -> Bool {
+        func timedOut(_ error: Error) -> Bool {
+            if case .connectTimeout = error as? ChannelError { return true }
+            return false
+        }
+        if let error = error as? NIOConnectionError {
+            return !error.connectionErrors.isEmpty && error.connectionErrors.allSatisfy { timedOut($0.error) }
+        }
+        return timedOut(error)
     }
 
     // MARK: The app's TLS
@@ -404,10 +530,12 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
             let serverName = InterceptionAuthorityName.isIPAddress(name) ? nil : name
             try upstream.pipeline.syncOperations.addHandler(try NIOSSLClientHandler(context: tls, serverHostname: serverName))
             try upstream.pipeline.syncOperations.addHandler(TLSHandshakeWatcher { [self] result in
-                guard context.channel.isActive else { upstream.close(promise: nil); return }
+                upstreamTLSDeadline?.cancel()
+                guard phase == .upstreamTLS, context.channel.isActive else { upstream.close(promise: nil); return }
                 switch result {
                 case let .success(negotiated):
                     timing.upstreamTLSMs = Date().timeIntervalSince(begun) * 1000
+                    phase = .answering
                     if negotiated == "h2" {
                         let session = H2Session(server: server, connection: connection, client: context.channel, upstream: upstream)
                         do {
@@ -436,6 +564,14 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
                     replayBlind(context, note: "TLS from this Mac to \(name) failed (\(TLSFailure.describe(error))): passed as it is")
                 }
             })
+            // A backend that took the connection and never finishes TLS —
+            // its answers lost on the way — would hold the app until it gives
+            // up, with nothing in the log.
+            upstreamTLSDeadline = context.eventLoop.scheduleTask(in: server.configuration.upstreamTLSTimeout) { [self] in
+                guard phase == .upstreamTLS else { return }
+                fail("\(awaited) did not finish in \(Self.seconds(server.configuration.upstreamTLSTimeout)) s: the backend, or the way to it, does not answer")
+                closeAll(context)
+            }
         } catch {
             replayBlind(context, note: "TLS to \(name) could not start (\(error)): passed as it is")
         }
@@ -447,23 +583,23 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
     private func replayBlind(_ context: ChannelHandlerContext, note: String) {
         upstream?.close(promise: nil)
         upstream = nil
+        address = nil
         phase = .connecting
-        ClientBootstrap(group: context.eventLoop)
-            .connectTimeout(.seconds(15))
-            .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
-            .connect(host: server.configuration.connectAddress?(host) ?? host, port: port)
-            .whenComplete { [self] result in
-                switch result {
-                case let .failure(error):
-                    server.recorder.tunnel(connection, startedAt: startedAt, endedAt: Date(), bytesUp: 0, bytesDown: 0, mode: "blind", note: note,
-                                           error: "This Mac could not reach \(ExchangeRecorder.authority(host, port)) again: \(Self.describe(error))")
-                    context.close(promise: nil)
-                case let .success(channel):
-                    guard context.channel.isActive else { channel.close(promise: nil); return }
-                    upstream = channel
-                    startTunnel(context, to: channel, mode: "blind", note: note)
-                }
+        connectBackend(on: context.eventLoop).whenComplete { [self] result in
+            guard phase == .connecting, context.channel.isActive else {
+                if case let .success(channel) = result { channel.close(promise: nil) }
+                return
             }
+            switch result {
+            case let .failure(error):
+                fail("This Mac could not reach \(ExchangeRecorder.authority(host, port)) again: \(Self.describe(error))", note: note)
+                context.close(promise: nil)
+            case let .success(channel):
+                upstream = channel
+                address = channel.remoteAddress
+                startTunnel(context, to: channel, mode: "blind", note: note)
+            }
+        }
     }
 
     /// The backend speaks HTTP/2: the app gets SimTool's certificate for the
@@ -471,7 +607,7 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
     private func answerApp(_ context: ChannelHandlerContext, name: String, session: H2Session) {
         guard let leafs = server.leafs else { return replayBlind(context, note: "nothing signs certificates") }
         leafs.context(host: name, protocols: ["h2"], on: context.eventLoop).whenComplete { [self] result in
-            guard context.channel.isActive else { session.upstream.close(promise: nil); return }
+            guard phase == .answering, context.channel.isActive else { session.upstream.close(promise: nil); return }
             switch result {
             case let .failure(error):
                 server.degrade(host, reason: "no certificate for \(name): \(error)")
@@ -493,7 +629,7 @@ final class ProxyFrontHandler: ChannelInboundHandler, RemovableChannelHandler {
     private func answerAppH1(_ context: ChannelHandlerContext, name: String, protocols: [String], session: H1Session) {
         guard let leafs = server.leafs else { return replayBlind(context, note: "nothing signs certificates") }
         leafs.context(host: name, protocols: protocols, on: context.eventLoop).whenComplete { [self] result in
-            guard context.channel.isActive else { session.upstream.close(promise: nil); return }
+            guard phase == .answering, context.channel.isActive else { session.upstream.close(promise: nil); return }
             switch result {
             case let .failure(error):
                 server.degrade(host, reason: "no certificate for \(name): \(error)")
@@ -671,6 +807,46 @@ enum InterceptionAuthorityName {
     static func isIPAddress(_ text: String) -> Bool {
         var v4 = in_addr(), v6 = in6_addr()
         return inet_pton(AF_INET, text, &v4) == 1 || inet_pton(AF_INET6, text, &v6) == 1
+    }
+}
+
+/// Fails a connect to the backend that the kernel calls done on a socket
+/// with no peer.
+///
+/// On some Macs a network filter (a VPN's socket filter, for one) answers a
+/// non-blocking IPv6 `connect()` with a positive number, neither 0 nor -1,
+/// and the socket never connects. NIO takes anything but -1 for a
+/// connection made: Happy Eyeballs would end its race on that socket at
+/// once, the host's IPv4 addresses would never get their turn, and what the
+/// proxy sends would go nowhere. Failed here, the address is one more that
+/// did not answer, and the race goes on.
+final class PeerCheck: ChannelOutboundHandler, RemovableChannelHandler {
+    typealias OutboundIn = Any
+    typealias OutboundOut = Any
+
+    /// The kernel said the connect was done; the socket has no peer.
+    struct NoPeer: Error, CustomStringConvertible {
+        var description: String {
+            "connect() said done, but the socket has no peer: a network filter on this Mac, a VPN's for one, holds such connections"
+        }
+    }
+
+    func connect(context: ChannelHandlerContext, to address: SocketAddress, promise: EventLoopPromise<Void>?) {
+        let connected = context.eventLoop.makePromise(of: Void.self)
+        context.connect(to: address, promise: connected)
+        connected.futureResult.whenComplete { result in
+            switch result {
+            case let .failure(error):
+                promise?.fail(error)
+            case .success where context.channel.remoteAddress == nil:
+                promise?.fail(NoPeer())
+                // NIO is still making the channel active: closed right after.
+                context.eventLoop.execute { context.close(promise: nil) }
+            case .success:
+                context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
+                promise?.succeed(())
+            }
+        }
     }
 }
 

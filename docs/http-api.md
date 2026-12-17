@@ -144,7 +144,8 @@ switches and `app-switcher` answer `400` with the same sentence. Opened to the
 network, such a server's door also answers `CONNECT host:port` — an HTTP proxy
 for the app it launched, with `Proxy-Authorization: Basic` carrying the token
 from `SIMTOOL_PROXY_URL` (`407` without it, `403` for this Mac's loopback,
-`502` when the Mac cannot reach the host; any other server answers `405`). The input socket replays a finger once it lifts; the stream,
+`502` when the Mac cannot reach the host, `504` when none of its addresses
+answers in time; any other server answers `405`). The input socket replays a finger once it lifts; the stream,
 the accessibility tree and `GET /api/v1/screenshot` (without a bezel) work as
 on a simulator.
 

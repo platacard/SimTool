@@ -3,6 +3,38 @@
 What changes between releases, newest first. A release copies its section into
 the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
+## Unreleased
+
+### The proxy: hosts with IPv6 addresses work on a Mac whose VPN holds IPv6
+
+- On a Mac where a VPN, or another network filter, holds IPv6 connections, the
+  kernel calls the proxy's IPv6 connect done on a socket that never connects.
+  The proxy took that for a connection to the backend, so a host with an IPv6
+  address never answered the app: one it decrypts hung for 30 seconds with
+  nothing in the log, one it tunnels closed at once and showed in the log as
+  a `200` tunnel that received nothing. Now such an address counts as one that
+  did not answer, and the host's IPv4 addresses are tried at once.
+
+### The proxy: a connection it cannot set up is in the log, never a silent close
+
+- A connection the proxy decrypts no longer waits on a backend that took the
+  connection and never finishes TLS — its answers lost on the way: after 10
+  seconds the app's connection is closed and the Network tab has the failed
+  attempt, with the address the proxy reached
+  (`TLS from host:443 at [2001:db8::1]:443 did not finish in 10 s…`). Until now
+  the proxy closed such a connection after half a minute and logged nothing.
+- A host none of whose addresses answers is a `504 Gateway Timeout` for the app
+  (`502 Bad Gateway` when they refuse), and the attempt names every address
+  tried and what each said, IPv6 and IPv4 — not the first one only.
+- An app that gives up on a connection while the proxy is still reaching the
+  backend leaves a failed attempt that says what the proxy was waiting for,
+  and so does a connection not set up in 30 seconds.
+- Every call, stream and tunnel through the proxy carries the backend's address
+  the proxy reached (`rawMetadata.address`): whether it went over IPv6 or IPv4.
+- The proxy tries every address a host has, IPv6 and IPv4 raced as Happy
+  Eyeballs does, as it did before; tests now hold it to that with a first
+  address that never answers.
+
 ## 1.4.2
 
 ### The camera: a scanner closes without a crash, and the device has a format
