@@ -2,95 +2,36 @@ import Foundation
 import SimToolCore
 import SimToolOperations
 
-/// The app tools: building, installing and launching the project's app.
+/// The app tools: installing and launching the project's app. SimTool builds
+/// nothing: the app is the `.app` the project's build system made.
 enum AppTools {
-    static let all: [MCPToolDefinition] = [appBuild, appLaunch, appTest, appInstall, appInfo, appCachePrune, deeplinkOpen]
+    static let all: [MCPToolDefinition] = [appLaunch, appInstall, appInfo, deeplinkOpen]
 
-    // MARK: - Parameters
-
-    private static let buildSettingHelp = "xcodebuild build setting, KEY=VALUE (e.g. MACOSX_DEPLOYMENT_TARGET=15.0); a list. Adds to `build.settings` from .simtool/config.yml, which applies on its own whenever this builds the configured workspace or project; an entry here wins over the config for the same key."
-    private static let buildTimeoutHelp = "Stop the build once it runs this long: seconds, or with a unit — 45m, 1.5h. 0 for no limit. Defaults to `build.timeout` from .simtool/config.yml when building the configured workspace or project, else no limit."
-    private static let builderHelp = "What builds the app: xcodebuild, or xcode-mcp — Xcode itself, over its MCP tools (`xcrun mcpbridge`). Defaults to `build.builder` from .simtool/config.yml, else xcodebuild. Xcode keeps the workspace loaded and builds where a build from its UI would, often much faster than a cold xcodebuild; it builds the scheme's Run configuration with the project's own settings into the DerivedData its own settings name, so `derivedDataPath` and `buildSetting` do not apply. Xcode asks to approve SimTool on first use."
-
-    /// The parameters of every tool that builds: which project, scheme and
-    /// settings. `test` leaves out what `xcodebuild test` has no use for.
-    private static func buildParameters(schemeVerb: String = "build", test: Bool = false) -> [MCPParameter] {
-        var parameters: [MCPParameter] = [
-            .string("workspace", "Xcode workspace path. Mutually exclusive with `project`. Without either, builds the configured app: the `build:` block of .simtool/config.yml, with these parameters over its keys."),
-            .string("project", "Xcode project path. Mutually exclusive with `workspace`. Without either, builds the configured app (see `workspace`)."),
-            .string("scheme", "Xcode scheme to \(schemeVerb). Defaults to `build.scheme` for the configured app."),
-            .string("configuration", "Build configuration. Defaults to `build.configuration` for the configured app, else Debug."),
-            .string("derivedDataPath", "DerivedData path for xcodebuild products. Defaults to `build.derivedDataPath` when building the configured workspace or project."),
-            .strings("buildSetting", buildSettingHelp),
-        ]
-        if !test {
-            parameters.append(.choice("builder", builderHelp, SimulatorAppBuilder.allCases.map(\.rawValue)))
-        }
-        parameters.append(.string("buildTimeout", buildTimeoutHelp))
-        if !test {
-            parameters.append(.flag("force", "Force a new build even when the checksum cache is valid."))
-        }
-        return parameters
-    }
-
-    // MARK: - app_build
-
-    static let appBuild = MCPToolDefinition(
-        name: "app_build",
-        title: "Build the app",
-        summary: "Build an iOS simulator app with checksum caching: the project's configured app, or the `workspace` / `project` given. A build whose sources did not change is answered from the cache.",
-        details: "A failed build names its full log (`Full log: .simtool/build/<key>.log`): read it rather than rerunning xcodebuild by hand, and put a setting the project needs under `build.settings` in .simtool/config.yml (or `buildSetting`) instead of building around SimTool. A second build of the same project waits for the first. With a generated project (Tuist, XcodeGen, …) a branch switch can leave it stale: a build failing on a missing input file wants the project regenerated first. With `builder: xcode-mcp`, an error saying Xcode waits for approval is for the person at the Mac — ask them to approve SimTool in Xcode, then build again; do not fall back to xcodebuild without saying so.",
-        annotations: .acts,
-        longRunning: true,
-        parameters: [
-            MCPParameter(
-                name: "device",
-                kind: .string,
-                help: "Simulator UDID or name to build for — its architecture only, which is faster. Defaults to any iOS simulator; app_launch and test_run always build for the simulator they launch on."
-            ),
-        ] + buildParameters(),
-        run: { arguments, context in
-            let request = try buildRequest(arguments, project: context.project)
-            let payload = try await AppOperations.build(request, device: arguments.string("device"), context: context.operation)
-            return .payload(payload)
+    /// What a call names the built app by, and what it falls back to.
+    static let appPathParameter = MCPParameter(
+        name: "appPath",
+        kind: .string,
+        help: "The .app your build system made for the iOS simulator, absolute or relative to the project; it is installed when the simulator does not have this very build yet. Defaults to `appPath:` from .simtool/config.yml. SimTool does not build apps: build it first.",
+        projectHelp: { project in
+            guard let config = project.config else { return nil }
+            return config.appPath.map { "This project's: \($0)." } ?? "This project's config names no `appPath:`: pass one, or `noInstall`."
         }
     )
-
-    /// The build a call asks for: the parameters every build shares.
-    static func buildRequest(_ arguments: MCPArguments, project: ProjectContext) throws -> AppBuildRequest {
-        AppBuildRequest(
-            workspace: arguments.string("workspace"),
-            project: arguments.string("project"),
-            scheme: arguments.string("scheme"),
-            configuration: arguments.string("configuration"),
-            derivedDataPath: arguments.string("derivedDataPath"),
-            buildSettings: arguments.strings("buildSetting"),
-            builder: try arguments.string("builder").map(builder),
-            buildTimeout: arguments.string("buildTimeout"),
-            force: arguments.bool("force") ?? false
-        )
-    }
-
-    private static func builder(_ name: String) throws -> SimulatorAppBuilder {
-        guard let builder = SimulatorAppBuilder(rawValue: name) else {
-            throw SimToolError("`builder` is one of: \(SimulatorAppBuilder.allCases.map(\.rawValue).joined(separator: ", ")) — not \"\(name)\".")
-        }
-        return builder
-    }
 
     // MARK: - app_launch
 
     static let appLaunch = MCPToolDefinition(
         name: "app_launch",
-        title: "Build, install and launch the app",
-        summary: "Build if needed, install if needed, and launch an app on a simulator.",
+        title: "Install and launch the app",
+        summary: "Install the app your build system made when the simulator does not have that build yet, and launch it.",
+        details: "SimTool does not build apps: build the app for the iOS simulator with the project's build system first. The .app is `appPath`, else `appPath:` from .simtool/config.yml; with neither, or with nothing at that path, the call fails and says where it looked. The simulator's installed bundle is compared with the .app file by file: an unchanged build is not installed again. `noInstall` launches the config's `bundleId` as the simulator has it.",
         annotations: .acts,
         longRunning: true,
         parameters: [
             MCPParameter(
                 name: "device",
                 kind: .string,
-                help: "Simulator UDID or name to launch on; the build targets it alone. Defaults to `simulator:` from .simtool/config.yml, else the booted simulator.",
+                help: "Simulator UDID or name to launch on. Defaults to `simulator:` from .simtool/config.yml, else the booted simulator.",
                 projectHelp: { project in project.config.map { "This project's: \($0.simulator)." } }
             ),
             .strings("env", "Runtime environment entry for the app process, in KEY=VALUE format; a list."),
@@ -104,7 +45,8 @@ enum AppTools {
                 }
             ),
             .strings("launchArguments", "Launch arguments forwarded verbatim to the app after the bundle id. Reach the app via CommandLine.arguments, e.g. [\"-DebugFlag\", \"1234\"]."),
-        ] + buildParameters() + [
+            appPathParameter,
+            .flag("noInstall", "Launch the config's `bundleId` as the simulator has it: install nothing."),
             MCPParameter(
                 name: "profile",
                 kind: .string,
@@ -144,7 +86,8 @@ enum AppTools {
         }
         return AppLaunchRequest(
             device: arguments.string("device"),
-            build: try buildRequest(arguments, project: project),
+            appPath: ProjectContext.path(arguments.string("appPath"), in: project.directory),
+            noInstall: arguments.bool("noInstall") ?? false,
             profile: profile,
             environment: arguments.strings("env"),
             launchArguments: arguments.strings("launchArguments"),
@@ -164,40 +107,28 @@ enum AppTools {
         return "A launch profile from .simtool/config.yml: its arguments go before `launchArguments`, its environment under `env`, its deeplink opens once the app runs. " + listed.joined(separator: "; ") + "."
     }
 
-    // MARK: - app_test
-
-    static let appTest = MCPToolDefinition(
-        name: "app_test",
-        title: "Run XCTest schemes",
-        summary: "Run XCTest or UI test schemes on a simulator. Failing tests are an answer (`passed: false`), not a failed call.",
-        annotations: .acts,
-        exposure: .extended,
-        longRunning: true,
-        parameters: [.device] + buildParameters(schemeVerb: "test", test: true),
-        run: { arguments, context in
-            let request = try buildRequest(arguments, project: context.project)
-            let payload = try await AppOperations.test(request, device: arguments.string("device"), context: context.operation)
-            return .payload(payload)
-        }
-    )
-
     // MARK: - app_install
 
     static let appInstall = MCPToolDefinition(
         name: "app_install",
         title: "Install a built app",
-        summary: "Install a built app on the simulator: a .app bundle, an .ipa, or a tar of a .app.",
-        details: "On a physical iPhone or iPad (`device`) through devicectl: a build for iphoneos, signed with a profile that names the device.",
+        summary: "Install a built app on the simulator: a .app bundle, an .ipa, or a tar of a .app — by default the one `appPath:` in .simtool/config.yml names.",
+        details: "SimTool does not build apps: the .app comes from the project's build system. On a physical iPhone or iPad (`device`) through devicectl: a build for iphoneos, signed with a profile that names the device.",
         annotations: MCPToolAnnotations(readOnly: false, destructive: false, idempotent: true, openWorld: false),
         exposure: .extended,
         longRunning: true,
         parameters: [
-            .string("path", "The .app, .ipa or .tar.", required: true),
+            MCPParameter(
+                name: "path",
+                kind: .string,
+                help: "The .app, .ipa or .tar, absolute or relative to the project. Defaults to `appPath:` from .simtool/config.yml — a simulator build, so a physical device needs `path`.",
+                projectHelp: { project in project.config?.appPath.map { "This project's: \($0)." } }
+            ),
             .device,
         ],
         run: { arguments, context in
             let installed = try await AppOperations.install(
-                path: try arguments.requiredString("path"),
+                path: arguments.string("path"),
                 device: arguments.string("device"),
                 context: context.operation
             )
@@ -227,31 +158,6 @@ enum AppTools {
                 context: context.operation
             )
             return .payload(answer)
-        }
-    )
-
-    // MARK: - app_cache_prune
-
-    static let appCachePrune = MCPToolDefinition(
-        name: "app_cache_prune",
-        title: "Prune the build cache",
-        summary: "Remove the cached DerivedData of workspaces that are gone, or of builds unused for a while. A dry run unless `delete`.",
-        details: "Each build identity without a configured derivedDataPath keeps its own DerivedData in ~/Library/Caches/SimTool/app-builds/DerivedData, gigabytes each, and no build removes it. An entry goes when the workspace or project it was built from no longer exists — a removed worktree, a deleted checkout — when no build has used it for `olderThan` days, or with `all`. An entry a running build uses stays. Without `delete` nothing is removed: the answer lists what would go and the space it would free. A DerivedData path a project's config sets is the project's own and never touched.",
-        annotations: MCPToolAnnotations(readOnly: false, destructive: true, idempotent: true, openWorld: false),
-        exposure: .extended,
-        parameters: [
-            .integer("olderThan", "Also remove entries no build has used for this many days."),
-            .flag("all", "Remove every entry, not only stale ones."),
-            .flag("delete", "Remove them. Without it, only list what would go."),
-        ],
-        run: { arguments, context in
-            let payload = try AppOperations.pruneCache(
-                olderThan: try arguments.int("olderThan"),
-                all: arguments.bool("all") ?? false,
-                delete: arguments.bool("delete") ?? false,
-                context: context.operation
-            )
-            return .payload(payload)
         }
     )
 
@@ -293,7 +199,7 @@ enum AppTools {
         guard let path, !path.isEmpty else { return operation }
         var operation = operation
         let resolved = ProjectContext.load(
-            explicitConfig: AppBuildRequest.path(path, in: operation.project.directory),
+            explicitConfig: ProjectContext.path(path, in: operation.project.directory),
             directory: operation.project.directory
         )
         guard resolved.config != nil else {

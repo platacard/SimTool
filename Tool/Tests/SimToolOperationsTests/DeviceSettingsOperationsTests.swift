@@ -8,7 +8,7 @@ import SimToolCore
 /// touched (what `DeviceCommandSurfaceTests` pinned on the command line).
 final class DeviceSettingsOperationsTests: XCTestCase {
     private func project(bundleId: String? = "com.example.App") -> ProjectContext {
-        let config = bundleId.map { ProjectConfig(simulator: "iPhone 16 Pro", bundleId: $0, build: ProjectConfig.Build(scheme: "App")) }
+        let config = bundleId.map { ProjectConfig(simulator: "iPhone 16 Pro", bundleId: $0) }
         return ProjectContext(config: config, directory: URL(fileURLWithPath: "/tmp/example-project"))
     }
 

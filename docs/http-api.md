@@ -267,7 +267,7 @@ as the Tests tab shows them: `tests`, each `file`, `name`, `description`,
 `kind`, `reference`, `stepCount`, `steps`, `criteria` and, for one that does
 not parse, `parseError`. `POST tests/run` (`{"file": "login.yml"}`, a file name
 in that folder rather than a path; `"video": false` records no screen video)
-runs one on this server without building the app first ([tests](tests.md)),
+runs one on this server on the app the simulator has, installing nothing ([tests](tests.md)),
 and answers `409` with the reason when it cannot start — a run already going,
 this server's or a `test_run` recording here, or a test that is not there.
 `GET tests/run` is the run in progress or the last one: `active`, `file`,

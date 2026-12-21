@@ -9,7 +9,7 @@ enum ProjectTools {
     static let projectStatus = MCPToolDefinition(
         name: "project_status",
         title: "The project SimTool serves",
-        summary: "This project as SimTool sees it: its config — the shared .simtool/config.yml with the personal config.local.yml over it (simulator, app bundle id, launch profiles, deeplinks, server port; which files, their format version, what the personal file overrides) — its YAML tests, its running SimTool server, the simulator's state, and this session's jobs. Reads only.",
+        summary: "This project as SimTool sees it: its config — the shared .simtool/config.yml with the personal config.local.yml over it (simulator, app bundle id, the built app's path, launch profiles, deeplinks, server port; which files, their format version, what the personal file overrides) — its YAML tests, its running SimTool server, the simulator's state, and this session's jobs. Reads only.",
         annotations: .reads,
         run: { _, context in
             let simulator = await resolveSimulator(for: context.project)
@@ -20,8 +20,8 @@ enum ProjectTools {
     static let projectInit = MCPToolDefinition(
         name: "project_init",
         title: "Set SimTool up in this project",
-        summary: "Scaffold a starter config in the project's directory — the shared .simtool/config.yml (the app and how to build it, to commit) and the personal config.local.yml beside it (this machine's simulator, never committed) — detecting the workspace and scheme where possible, and optionally install SimTool's agent skill, `simtool-test` (writing a YAML test that proves a bug or a feature, and the red-to-green loop with it). It never asks: what a person would be asked is a parameter.",
-        details: "The config's `# TODO` fields — the app's bundle id above all — are for the project to fill in; the answer's notes say which. Only a missing file is written — in a project that commits config.yml, init writes this checkout's config.local.yml — and an existing one is not overwritten without `force`; with `skill` set they are left alone and only the skill is installed. `skill: global` writes under the home directory, outside the project, so it is only ever what the call asked for.",
+        summary: "Scaffold a starter config in the project's directory — the shared .simtool/config.yml (the app and where your build system puts the built .app, to commit) and the personal config.local.yml beside it (this machine's simulator, never committed) — and optionally install SimTool's agent skill, `simtool-test` (writing a YAML test that proves a bug or a feature, and the red-to-green loop with it). It never asks: what a person would be asked is a parameter.",
+        details: "The config's `# TODO` fields — the app's bundle id and `appPath` above all — are for the project to fill in; the answer's notes say which. Only a missing file is written — in a project that commits config.yml, init writes this checkout's config.local.yml — and an existing one is not overwritten without `force`; with `skill` set they are left alone and only the skill is installed. `skill: global` writes under the home directory, outside the project, so it is only ever what the call asked for.",
         annotations: MCPToolAnnotations(readOnly: false, destructive: true, idempotent: false, openWorld: false),
         parameters: [
             .flag("force", "Overwrite an existing .simtool/config.yml and config.local.yml (and a modified installed skill)."),
@@ -78,7 +78,7 @@ enum ProjectTools {
                 "version": .number(Double(config.files.version)),
                 "simulator": .string(config.simulator),
                 "bundleId": .string(config.bundleId),
-                "scheme": .string(config.build.scheme),
+                "appPath": config.appPath.map { .string($0) } ?? .null,
                 "server": .object(["host": .string(config.server.host), "port": .number(Double(config.server.port))]),
                 "profiles": .array(config.profiles.map { profile in
                     var object: [String: JSONValue] = [

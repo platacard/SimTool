@@ -62,7 +62,7 @@ final class SimToolDirectoryTests: XCTestCase {
         func ignored(_ path: String) -> Bool { git(["check-ignore", "-q", "--no-index", path]) == 0 }
         XCTAssertFalse(ignored(".simtool/config.yml"))
         XCTAssertFalse(ignored(".simtool/.gitignore"))
-        for path in [".simtool/config.local.yml", ".simtool/build/input-hashes.tsv", ".simtool/test-sessions/s1/report.json",
+        for path in [".simtool/config.local.yml", ".simtool/performance/r1.json", ".simtool/test-sessions/s1/report.json",
                      ".simtool/launch-history/A.json", ".simtool/tests/smoke.yml", ".simtool/tests/config.yml"] {
             XCTAssertTrue(ignored(path), path)
         }
@@ -94,7 +94,7 @@ final class SimToolDirectoryTests: XCTestCase {
     }
 
     func testEnsureEnclosingCreatesNearestSimtoolAncestor() throws {
-        let nested = root.appendingPathComponent(".simtool/build", isDirectory: true)
+        let nested = root.appendingPathComponent(".simtool/test-sessions", isDirectory: true)
         try SimToolDirectory.ensureEnclosing(nested)
 
         let gitignore = root.appendingPathComponent(".simtool/.gitignore")
@@ -111,7 +111,6 @@ final class SimToolDirectoryTests: XCTestCase {
 
     func testWellKnownSubdirectories() {
         let simtool = URL(fileURLWithPath: "/proj/.simtool", isDirectory: true)
-        XCTAssertEqual(SimToolDirectory.buildMetadataDirectory(in: simtool).path, "/proj/.simtool/build")
         XCTAssertEqual(SimToolDirectory.testSessionsDirectory(in: simtool).path, "/proj/.simtool/test-sessions")
     }
 }

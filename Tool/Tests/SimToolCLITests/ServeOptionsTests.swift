@@ -149,7 +149,7 @@ final class ServeOptionsTests: XCTestCase {
             "SIMCTL_CHILD_SIMTOOL_SERVER_URL": "http://127.0.0.1:3200",
         ], "a server on every interface is reached on loopback")
         XCTAssertEqual(try Serve.parse(["--app", "com.example.app", "--no-network", "--no-state"]).appLoggers(host: "127.0.0.1", port: 3200, config: nil), [:])
-        let quiet = ProjectConfig(simulator: "booted", bundleId: "com.example.app", build: .init(scheme: "App"), networkLogger: false)
+        let quiet = ProjectConfig(simulator: "booted", bundleId: "com.example.app", networkLogger: false)
         XCTAssertEqual(try Serve.parse(["--app", "com.example.app"]).appLoggers(host: "127.0.0.1", port: 3200, config: quiet).keys.sorted(),
                        ["SIMCTL_CHILD_SIMTOOL_SERVER_URL", "SIMCTL_CHILD_SIMTOOL_STATE_LOGGER"], "the config's networkLogger: false holds")
         XCTAssertEqual(try Serve.parse([]).appLoggers(host: "127.0.0.1", port: 3200, config: nil), [:], "no app, nothing to arm")
@@ -217,7 +217,6 @@ final class ServeOptionsTests: XCTestCase {
         ProjectConfig(
             simulator: "iPhone 16 Pro",
             bundleId: "com.example.MyApp",
-            build: ProjectConfig.Build(workspace: "App.xcworkspace", scheme: "App"),
             server: ProjectConfig.Server(host: "192.168.0.10", port: 4400)
         )
     }

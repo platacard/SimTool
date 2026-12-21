@@ -12,13 +12,9 @@ final class MCPEndToEndTests: XCTestCase {
         directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("MCPEndToEndTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory.appendingPathComponent(".simtool"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: directory.appendingPathComponent("App.xcworkspace"), withIntermediateDirectories: true)
         try """
         simulator: booted
         bundleId: com.example.app
-        build:
-          workspace: App.xcworkspace
-          scheme: App
         """.write(to: directory.appendingPathComponent(".simtool/config.yml"), atomically: true, encoding: .utf8)
     }
 
@@ -134,7 +130,8 @@ final class MCPEndToEndTests: XCTestCase {
         let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let tools = parsed?["tools"] as? [[String: Any]] ?? []
         let names = Set(tools.compactMap { $0["name"] as? String })
-        XCTAssertTrue(names.isSuperset(of: ["project_status", "camera", "app_build", "doctor", "project_init"]), "\(names.sorted())")
+        XCTAssertTrue(names.isSuperset(of: ["project_status", "camera", "app_launch", "doctor", "project_init"]), "\(names.sorted())")
+        XCTAssertTrue(names.isDisjoint(with: ["app_build", "app_test", "app_cache_prune"]), "SimTool builds nothing: \(names.sorted())")
         XCTAssertFalse(names.contains("status"), "dropped: project_status and sessions cover it")
         XCTAssertFalse(names.contains("axe"), "dropped: not an agent tool")
     }

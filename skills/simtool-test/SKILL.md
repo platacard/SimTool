@@ -123,11 +123,14 @@ displays it and never parses it, because it assumes no issue tracker.
 
 ## Before the first run
 
-- **The build you intend to judge.** With `build:` in `.simtool/config.yml` the
-  run rebuilds and reinstalls the app when its sources changed, before it
-  records anything; `noBuild` judges whatever is installed. A verdict is only
+- **The build you intend to judge.** SimTool does not build apps: build the
+  app for the iOS simulator with the project's own build system first. The run
+  installs that `.app` — `appPath`, or `appPath:` in `.simtool/config.yml` —
+  when the simulator does not have that very build yet, before it records
+  anything; `noInstall` judges whatever is installed. A verdict is only
   meaningful next to the build that produced it — a repro re-run against
-  different code and pronounced fixed is the classic mistake.
+  different code, or against a build made before the fix, and pronounced
+  fixed is the classic mistake.
 - **`.simtool/config.yml`** — the project's, shared; `config.local.yml`
   beside it is this machine's and wins (`project_init` scaffolds both). Together
   they supply the simulator, the default bundle id and the launch profiles a

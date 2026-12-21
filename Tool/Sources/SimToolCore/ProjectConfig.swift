@@ -2,170 +2,12 @@ import Foundation
 import Yams
 
 /// A per-project config describing a single app profile: which simulator to
-/// drive, which app to launch, how to build it, optional viewer settings, and a
-/// named list of deeplinks. Read from two files: the shared
+/// drive, which app to launch and where its build system puts the built
+/// `.app`, optional viewer settings, and a named list of deeplinks. SimTool
+/// builds nothing. Read from two files: the shared
 /// `.simtool/config.yml` a project commits, and the personal
 /// `.simtool/config.local.yml` beside it, which wins.
 public struct ProjectConfig: Codable, Equatable, Sendable {
-    public struct Build: Codable, Equatable, Sendable {
-        public var workspace: String?
-        public var project: String?
-        public var scheme: String
-        public var configuration: String?
-        public var derivedDataPath: String?
-        /// Extra xcodebuild build settings (`settings:` mapping) this project
-        /// cannot build without, e.g. a deployment target its generated
-        /// dependencies miss.
-        public var settings: [String: String]
-        /// Who builds (`builder:`): xcodebuild, or Xcode itself over its MCP
-        /// tools. `derivedDataPath` and `settings` are xcodebuild's alone, so
-        /// an Xcode build leaves them out rather than failing on them — the
-        /// same config can build either way.
-        public var builder: SimulatorAppBuilder
-        /// How long a build may run (`timeout:`), in seconds; nil or 0 — as
-        /// long as it takes.
-        public var timeout: TimeInterval?
-
-        public init(
-            workspace: String? = nil,
-            project: String? = nil,
-            scheme: String,
-            configuration: String? = nil,
-            derivedDataPath: String? = nil,
-            settings: [String: String] = [:],
-            builder: SimulatorAppBuilder = .xcodebuild,
-            timeout: TimeInterval? = nil
-        ) {
-            self.workspace = workspace
-            self.project = project
-            self.scheme = scheme
-            self.configuration = configuration
-            self.derivedDataPath = derivedDataPath
-            self.settings = settings
-            self.builder = builder
-            self.timeout = timeout
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case workspace, project, scheme, configuration, derivedDataPath, settings, builder, timeout
-        }
-
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            workspace = try container.decodeIfPresent(String.self, forKey: .workspace)
-            project = try container.decodeIfPresent(String.self, forKey: .project)
-            scheme = try container.decode(String.self, forKey: .scheme)
-            configuration = try container.decodeIfPresent(String.self, forKey: .configuration)
-            derivedDataPath = try container.decodeIfPresent(String.self, forKey: .derivedDataPath)
-            settings = try container.decodeIfPresent([String: String].self, forKey: .settings) ?? [:]
-            builder = try container.decodeIfPresent(SimulatorAppBuilder.self, forKey: .builder) ?? .xcodebuild
-            timeout = try container.decodeIfPresent(TimeInterval.self, forKey: .timeout)
-        }
-
-        /// Maps the config build block onto the shared build selection so build
-        /// validation (workspace XOR project, required scheme, default
-        /// configuration, path canonicalization) is reused, not reimplemented.
-        /// `builder` overrides the configured one, as the tools' `builder` argument does, and the
-        /// other arguments are overrides of their keys — what the `app_build`,
-        /// `app_launch` and `app_test` tools build when no `workspace` or
-        /// `project` argument names another project. Extra `settings` merge over the
-        /// configured ones key by key. Xcode takes neither a DerivedData path
-        /// nor settings, so with `xcode-mcp` the configured ones stay out and
-        /// an explicit one is an error.
-        public func selection(
-            builder: SimulatorAppBuilder? = nil,
-            scheme: String? = nil,
-            configuration: String? = nil,
-            derivedDataPath: String? = nil,
-            settings extraSettings: [String: String] = [:],
-            timeout: TimeInterval? = nil
-        ) throws -> SimulatorAppBuildSelection {
-            let builder = builder ?? self.builder
-            let usesXcodebuild = builder == .xcodebuild
-            let configuredSettings = usesXcodebuild ? settings : [:]
-            var selection = try SimulatorAppBuildSelection.validated(
-                workspacePath: workspace,
-                projectPath: project,
-                scheme: scheme ?? self.scheme,
-                configuration: configuration ?? self.configuration,
-                derivedDataPath: derivedDataPath ?? (usesXcodebuild ? self.derivedDataPath : nil),
-                buildSettings: configuredSettings.merging(extraSettings) { _, flag in flag },
-                builder: builder
-            )
-            selection.timeoutSeconds = timeout ?? self.timeout
-            return selection
-        }
-
-        /// The configured settings when `selection` builds this block's
-        /// workspace or project, else none. Lets `app_build` of the
-        /// configured app pick them up without repeating them as flags, while
-        /// a build of some other project stays untouched.
-        public func settings(for selection: SimulatorAppBuildSelection) -> [String: String] {
-            guard !settings.isEmpty, describes(selection) else { return [:] }
-            return settings
-        }
-
-        /// The configured builder when `selection` builds this block's
-        /// workspace or project, else nil — as with `settings(for:)`.
-        public func builder(for selection: SimulatorAppBuildSelection) -> SimulatorAppBuilder? {
-            describes(selection) ? builder : nil
-        }
-
-        /// The configured DerivedData path when `selection` builds this
-        /// block's workspace or project, else nil — as with `settings(for:)`.
-        /// A build of the configured app named by its path must land where
-        /// `run` builds it: another DerivedData is a second cold build, and
-        /// one that fights the first over shared module caches.
-        public func derivedDataPath(for selection: SimulatorAppBuildSelection) -> String? {
-            describes(selection) ? derivedDataPath : nil
-        }
-
-        /// What a command line with `--workspace` or `--project` builds: that
-        /// workspace or project, with `configured`'s builder, settings,
-        /// DerivedData path and timeout when the block describes the same one
-        /// — the flags over them, key by key. Xcode takes no build settings or
-        /// DerivedData path, so with `xcode-mcp` the configured ones stay out
-        /// and a flag for either is an error.
-        public static func explicitSelection(
-            configured: Build?,
-            workspace: String?,
-            project: String?,
-            scheme: String?,
-            configuration: String?,
-            derivedDataPath: String?,
-            settings explicit: [String: String],
-            builder: SimulatorAppBuilder?,
-            timeout: TimeInterval? = nil
-        ) throws -> SimulatorAppBuildSelection {
-            let base = try SimulatorAppBuildSelection.validated(
-                workspacePath: workspace,
-                projectPath: project,
-                scheme: scheme,
-                configuration: configuration
-            )
-            let builder = builder ?? configured?.builder(for: base) ?? .xcodebuild
-            let usesXcodebuild = builder == .xcodebuild
-            let settings = (usesXcodebuild ? configured?.settings(for: base) ?? [:] : [:]).merging(explicit) { _, flag in flag }
-            var selection = try SimulatorAppBuildSelection.validated(
-                workspacePath: workspace,
-                projectPath: project,
-                scheme: scheme,
-                configuration: configuration,
-                derivedDataPath: derivedDataPath ?? (usesXcodebuild ? configured?.derivedDataPath(for: base) : nil),
-                buildSettings: settings,
-                builder: builder
-            )
-            selection.timeoutSeconds = timeout ?? (configured?.describes(base) == true ? configured?.timeout : nil)
-            return selection
-        }
-
-        private func describes(_ selection: SimulatorAppBuildSelection) -> Bool {
-            guard let configured = try? self.selection(builder: .xcodebuild) else { return false }
-            return configured.identity.workspacePath == selection.identity.workspacePath
-                && configured.identity.projectPath == selection.identity.projectPath
-        }
-    }
-
     public struct Server: Codable, Equatable, Sendable {
         public var host: String
         public var port: UInt16
@@ -226,7 +68,10 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
 
     public var simulator: String
     public var bundleId: String
-    public var build: Build
+    /// The `.app` the project's build system makes for the simulator
+    /// (`appPath:`), absolute — what `app_launch`, `app_install` and
+    /// `test_run` install. Nil without one: SimTool builds nothing.
+    public var appPath: String?
     public var server: Server
     public var deeplinks: [Deeplink]
     /// Named launch recipes (`profiles:`) a test refers to by name, sorted by
@@ -256,15 +101,20 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     /// The files the config was read from and what the personal one changed.
     /// Populated by the loader; not part of the YAML schema.
     public var files: ProjectConfigFiles = ProjectConfigFiles()
+    /// The file `appPath` came from, for messages. Populated by the loader.
+    public var appPathFile: String?
+    /// The files that still have a `build:` block, which SimTool no longer
+    /// reads (it builds nothing since 1.5.0). Populated by the loader.
+    public var ignoredBuild: [String] = []
 
     private enum CodingKeys: String, CodingKey {
-        case simulator, bundleId, build, server, deeplinks, profiles, networkLogger, stateLogger, idleTimeout, network
+        case simulator, bundleId, appPath, server, deeplinks, profiles, networkLogger, stateLogger, idleTimeout, network
     }
 
     public init(
         simulator: String,
         bundleId: String,
-        build: Build,
+        appPath: String? = nil,
         server: Server = Server(),
         deeplinks: [Deeplink] = [],
         profiles: [LaunchProfile] = [],
@@ -276,7 +126,7 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     ) {
         self.simulator = simulator
         self.bundleId = bundleId
-        self.build = build
+        self.appPath = appPath
         self.server = server
         self.deeplinks = deeplinks
         self.profiles = profiles
@@ -291,7 +141,7 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         simulator = try container.decode(String.self, forKey: .simulator)
         bundleId = try container.decode(String.self, forKey: .bundleId)
-        build = try container.decode(Build.self, forKey: .build)
+        appPath = try container.decodeIfPresent(String.self, forKey: .appPath)
         server = try container.decodeIfPresent(Server.self, forKey: .server) ?? Server()
         deeplinks = try container.decodeIfPresent([Deeplink].self, forKey: .deeplinks) ?? []
         profiles = try container.decodeIfPresent([LaunchProfile].self, forKey: .profiles) ?? []
@@ -307,8 +157,8 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     public var appFacingServerURL: String { server.appFacingURL }
 
     /// The directory the config was loaded from — the project's `.simtool`
-    /// directory. Everything else project-scoped (build checksum metadata,
-    /// test sessions) anchors here. For an explicit `--config <path>`, the
+    /// directory. Everything else project-scoped (test sessions, launch
+    /// history) anchors here. For an explicit `--config <path>`, the
     /// file's parent directory plays this role.
     public var simtoolDirectory: URL {
         URL(fileURLWithPath: sourcePath).deletingLastPathComponent()
@@ -327,20 +177,6 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     /// held.
     public var projectRoot: String {
         simtoolDirectory.deletingLastPathComponent().resolvingSymlinksInPath().path
-    }
-
-    public func buildSelection(builder: SimulatorAppBuilder? = nil, timeout: TimeInterval? = nil) throws -> SimulatorAppBuildSelection {
-        try build.selection(builder: builder, timeout: timeout)
-    }
-
-    /// The configured build, for the simulator it is about to be installed on —
-    /// what `run` and `test run` build. Same cache entry as `buildSelection()`.
-    public func buildSelection(
-        for device: SimulatorDevice,
-        builder: SimulatorAppBuilder? = nil,
-        timeout: TimeInterval? = nil
-    ) throws -> SimulatorAppBuildSelection {
-        try buildSelection(builder: builder, timeout: timeout).targeting(device)
     }
 
     /// Looks up a configured launch profile by name, throwing a clear error that
@@ -378,63 +214,15 @@ public struct ProjectConfig: Codable, Equatable, Sendable {
     }
 }
 
-/// Scaffolds a starter config: the shared `.simtool/config.yml` — the
-/// app, how to build it — and the personal `config.local.yml` beside it — this
-/// machine's simulator. Detects the Xcode container and scheme where it can,
-/// and renders annotated templates the user finishes by filling in the
-/// `# TODO` fields.
+/// Scaffolds a starter config: the shared `.simtool/config.yml` — the app,
+/// and where its build lands — and the personal `config.local.yml` beside it —
+/// this machine's simulator. Renders annotated templates the user finishes by
+/// filling in the `# TODO` fields.
 public enum ProjectConfigTemplate {
-    public struct Detected: Equatable, Sendable {
-        public var workspace: String?
-        public var project: String?
-        public var scheme: String?
-
-        public init(workspace: String? = nil, project: String? = nil, scheme: String? = nil) {
-            self.workspace = workspace
-            self.project = project
-            self.scheme = scheme
-        }
-    }
-
-    /// Detects a single top-level `.xcworkspace` (preferred) or `.xcodeproj` in
-    /// `directory`, plus a scheme from that container's shared schemes — the one
-    /// matching the container's name, or the only one present.
-    public static func detect(in directory: URL) -> Detected {
-        let entries = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        let names = entries.map { $0.lastPathComponent }.sorted()
-        let workspace = names.first { $0.hasSuffix(".xcworkspace") }
-        let project = workspace == nil ? names.first { $0.hasSuffix(".xcodeproj") } : nil
-
-        var scheme: String?
-        if let container = workspace ?? project {
-            let containerBase = (container as NSString).deletingPathExtension
-            let schemesDir = directory
-                .appendingPathComponent(container, isDirectory: true)
-                .appendingPathComponent("xcshareddata/xcschemes", isDirectory: true)
-            let schemeNames = ((try? FileManager.default.contentsOfDirectory(atPath: schemesDir.path)) ?? [])
-                .filter { $0.hasSuffix(".xcscheme") }
-                .map { ($0 as NSString).deletingPathExtension }
-                .sorted()
-            scheme = schemeNames.first { $0 == containerBase } ?? (schemeNames.count == 1 ? schemeNames.first : nil)
-        }
-        return Detected(workspace: workspace, project: project, scheme: scheme)
-    }
-
     /// The shared `config.yml`: nothing in it is one machine's, so it can be
     /// committed as it is.
-    public static func render(_ detected: Detected) -> String {
-        let sourceLine: String
-        if let workspace = detected.workspace {
-            sourceLine = "  workspace: \(workspace)"
-        } else if let project = detected.project {
-            sourceLine = "  project: \(project)"
-        } else {
-            sourceLine = "  workspace: MyApp.xcworkspace    # or `project: MyApp.xcodeproj` (exactly one)"
-        }
-        let scheme = detected.scheme ?? "MyApp"
-        let schemeComment = detected.scheme == nil ? "    # TODO: the app scheme to build" : ""
-
-        return """
+    public static func render() -> String {
+        """
         # .simtool/config.yml — this project's SimTool config, the same for everyone: commit it.
         # Your own settings (the simulator, a server port…) go in config.local.yml beside it,
         # which SimTool reads over this file and git never sees. See
@@ -444,16 +232,11 @@ public enum ProjectConfigTemplate {
 
         bundleId: com.example.app         # TODO: the launched app's bundle identifier
 
-        build:
-        \(sourceLine)
-          scheme: \(scheme)\(schemeComment)
-          configuration: Debug            # Debug | Beta | Release
-          # derivedDataPath: ./DerivedData  # optional; unset → SimTool-managed build cache
-          # settings:                     # optional; xcodebuild build settings the project
-          #   MACOSX_DEPLOYMENT_TARGET: "15.0"  # cannot build without, on every build of it
-          # builder: xcode-mcp            # optional; build in Xcode over its MCP tools
-          #                               #   (xcrun mcpbridge) instead of xcodebuild
-          # timeout: 90m                  # optional; stop a build running longer (default: no limit)
+        # SimTool does not build the app: your build system does. appPath is the .app it makes
+        # for the iOS simulator — app_launch and test_run install it when the simulator does
+        # not have that build yet. Relative to the project; set it in config.local.yml instead
+        # when the path is this machine's own.
+        # appPath: DerivedData/Build/Products/Debug-iphonesimulator/MyApp.app   # TODO
 
         # deeplinks:                      # optional; open by name with `deeplink_open {"name": …}`
         #   - name: Home
@@ -487,7 +270,7 @@ public enum ProjectConfigTemplate {
         return """
         # .simtool/config.local.yml — your own SimTool settings for this checkout, never
         # committed. SimTool reads them over config.yml beside it: a key here replaces the
-        # same key there, mappings (build:, server:, profiles:…) merge key by key, lists are
+        # same key there, mappings (server:, profiles:…) merge key by key, lists are
         # replaced whole, and `key: null` removes a key of config.yml.
 
         \(sharedSetsSimulator ? "# " + simulator : simulator)
@@ -497,8 +280,8 @@ public enum ProjectConfigTemplate {
         # idleTimeout: 15m                # shut the simulator down after this long unused
         #                                 #   (default 15m; off: never). The server stays up and
         #                                 #   starts it again; a running one picks up a change.
-        # build:
-        #   configuration: Beta           # build another configuration than config.yml's
+        # appPath: /path/to/MyApp.app     # the .app your build system makes, when it lands
+        #                                 #   somewhere of this machine's own
 
         """
     }
@@ -556,12 +339,19 @@ public enum ProjectConfigLoader {
             throw SimToolError("Failed to read \(names) together: \(ProjectConfigLayers.describe(error))")
         }
         var config = try make(from: raw, files: Naming(shared: shared, local: local), projectRoot: files.projectRoot)
+        config.ignoredBuild = LegacyBuildBlock.files(shared: shared, local: local)
+        var notes = LocalConfigCopy.note(for: files.local.deletingLastPathComponent()).map { [$0] } ?? []
+        if !config.ignoredBuild.isEmpty {
+            let note = LegacyBuildBlock.note(files: config.ignoredBuild)
+            LegacyBuildBlock.logOnce(note, for: files.shared.deletingLastPathComponent().path)
+            notes.append(note)
+        }
         config.files = ProjectConfigFiles(
             shared: shared?.url.path,
             local: local?.url.path,
             version: version,
             overlay: overlay,
-            notes: LocalConfigCopy.note(for: files.local.deletingLastPathComponent()).map { [$0] } ?? []
+            notes: notes
         )
         return config
     }
@@ -660,44 +450,6 @@ public enum ProjectConfigLoader {
         guard let bundleId = raw.bundleId?.trimmed, !bundleId.isEmpty else {
             throw files.missing("bundleId")
         }
-        guard let rawBuild = raw.build else {
-            throw files.missing("build")
-        }
-        guard let scheme = rawBuild.scheme?.trimmed, !scheme.isEmpty else {
-            throw files.missing("build.scheme")
-        }
-
-        var builder = SimulatorAppBuilder.xcodebuild
-        if let rawBuilder = rawBuild.builder?.trimmed, !rawBuilder.isEmpty {
-            guard let parsed = SimulatorAppBuilder(rawValue: rawBuilder) else {
-                let allowed = SimulatorAppBuilder.allCases.map(\.rawValue).joined(separator: ", ")
-                throw SimToolError("Unknown `build.builder` '\(rawBuilder)' in \(files.file(["build", "builder"])). Use one of: \(allowed).")
-            }
-            builder = parsed
-        }
-        let build = ProjectConfig.Build(
-            workspace: resolvePath(rawBuild.workspace, relativeTo: projectRoot),
-            project: resolvePath(rawBuild.project, relativeTo: projectRoot),
-            scheme: scheme,
-            configuration: rawBuild.configuration?.trimmed,
-            derivedDataPath: resolvePath(rawBuild.derivedDataPath, relativeTo: projectRoot),
-            settings: (rawBuild.settings ?? [:]).mapValues(\.text),
-            builder: builder,
-            timeout: try rawBuild.timeout.map { raw in
-                do {
-                    return try SimulatorAppBuildSelection.parseTimeout(raw.text)
-                } catch {
-                    throw SimToolError("Invalid `build.timeout` '\(raw.text)' in \(files.file(["build", "timeout"])): use seconds or a number with s, m or h, as in 2700, 45m or 1.5h; 0 for no limit.")
-                }
-            }
-        )
-        // Reuse the shared build-selection validation (workspace XOR project).
-        do {
-            _ = try build.selection()
-        } catch let error as SimToolError {
-            throw SimToolError("`build` in \(files.file(["build"])): \(error.message)")
-        }
-
         var seenNames = Set<String>()
         var deeplinks: [ProjectConfig.Deeplink] = []
         for (index, rawLink) in (raw.deeplinks ?? []).enumerated() {
@@ -762,7 +514,7 @@ public enum ProjectConfigLoader {
         var config = ProjectConfig(
             simulator: simulator,
             bundleId: bundleId,
-            build: build,
+            appPath: resolvePath(raw.appPath, relativeTo: projectRoot),
             server: server,
             deeplinks: deeplinks,
             profiles: profiles,
@@ -779,6 +531,7 @@ public enum ProjectConfigLoader {
             sourcePath: files.primary.path
         )
         config.logMutes = logMutes
+        if config.appPath != nil { config.appPathFile = files.file(["appPath"]) }
         return config
     }
 
@@ -795,7 +548,9 @@ public enum ProjectConfigLoader {
 struct RawProjectConfig: Decodable {
     var simulator: String?
     var bundleId: String?
-    var build: RawBuild?
+    /// The built `.app`, relative to the project root. `build:` — what SimTool
+    /// 1.4 and older built the app from — is not read (`LegacyBuildBlock`).
+    var appPath: String?
     var server: RawServer?
     var deeplinks: [RawDeeplink]?
     var profiles: [String: RawLaunchProfile]?
@@ -814,20 +569,6 @@ struct RawProjectConfig: Decodable {
         var subsystem: YAMLScalarText?
         var category: YAMLScalarText?
         var contains: YAMLScalarText?
-    }
-
-    struct RawBuild: Decodable {
-        var workspace: String?
-        var project: String?
-        var scheme: String?
-        var configuration: String?
-        var derivedDataPath: String?
-        /// Build setting values are text: `15.0` must stay `15.0`, `YES` must
-        /// not become a Bool.
-        var settings: [String: YAMLScalarText]?
-        var builder: String?
-        /// `2700`, `45m`, `1.5h`: text, so a unit can follow the number.
-        var timeout: YAMLScalarText?
     }
 
     struct RawServer: Decodable {
@@ -854,6 +595,49 @@ struct RawProjectConfig: Decodable {
         var arguments: [YAMLScalarText]?
         var env: [String: YAMLScalarText]?
         var deeplink: String?
+    }
+}
+
+/// The `build:` block SimTool 1.4 and older built the app from. SimTool builds
+/// nothing now, so the block is not read. A config that still has one loads
+/// as before — the same committed file may still be read by an older SimTool,
+/// which needs it — and says so: on stderr once per process, and in
+/// `project_status` and `doctor` for as long as the block is there.
+enum LegacyBuildBlock {
+    /// The files that have a `build:` block (`build: null` in the personal
+    /// file removes the shared one; it is no block of its own).
+    static func files(shared: ProjectConfigLayers.Layer?, local: ProjectConfigLayers.Layer?) -> [String] {
+        [shared, local].compactMap { layer in
+            guard let layer, let node = layer.root["build"], !ProjectConfigLayers.isNull(node) else { return nil }
+            return layer.name
+        }
+    }
+
+    static func note(files: [String]) -> String {
+        "`build:` in \(files.joined(separator: " and ")) is no longer read: SimTool does not build apps since 1.5.0. Build the app with your build system and set `appPath:` to the .app it makes for the simulator; app_launch and test_run install it from there. Delete the block once nobody reads this config with SimTool 1.4 or older, which still needs it."
+    }
+
+    /// Says `note` on stderr — `simtool mcp` and `serve` keep their log
+    /// there — the first time this process reads the config in `directory`.
+    static func logOnce(
+        _ note: String,
+        for directory: String,
+        log: (String) -> Void = { FileHandle.standardError.write(Data("simtool: \($0)\n".utf8)) }
+    ) {
+        guard said.insert(directory) else { return }
+        log(note)
+    }
+
+    private static let said = SaidOnce()
+
+    private final class SaidOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var directories: Set<String> = []
+
+        /// True the first time `directory` is inserted.
+        func insert(_ directory: String) -> Bool {
+            lock.withLock { directories.insert(directory).inserted }
+        }
     }
 }
 

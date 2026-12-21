@@ -7,12 +7,18 @@ import SimToolOperations
 /// Calls as in-process jobs: answered inline, left pending at the budget,
 /// waited for and cancelled — and what a cancelled job started gone with it.
 final class MCPJobTests: XCTestCase {
-    private let pids = PIDBox()
+    /// Where the sleeper's child writes its grandchild's pid.
+    private let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent("sleeper-\(UUID().uuidString).pid")
 
-    /// A tool that runs `sh -c 'sleep 60 & echo $!; wait'` — a child and the
-    /// grandchild it started, as xcodebuild starts compilers.
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: pidFile)
+        super.tearDown()
+    }
+
+    /// A tool that runs `sh -c 'sleep 60 & echo $! > <file>; wait'` — a child
+    /// and the grandchild it started, as a test's setup command may.
     private var sleeper: MCPToolDefinition {
-        let pids = self.pids
+        let pidFile = self.pidFile
         return MCPToolDefinition(
             name: "sleeper",
             title: "Sleeper",
@@ -22,9 +28,8 @@ final class MCPJobTests: XCTestCase {
                 context.progress("sleeping")
                 _ = try await ProcessRunner.run(
                     executable: URL(fileURLWithPath: "/bin/sh"),
-                    arguments: ["-c", "sleep 60 & echo $!; wait"],
-                    cancellationGrace: 0.5,
-                    onStdoutLine: { pids.append($0) }
+                    arguments: ["-c", "sleep 60 & echo $! > \"$1\"; wait", "sh", pidFile.path],
+                    cancellationGrace: 0.5
                 )
                 return .text("woke")
             }
@@ -69,7 +74,10 @@ final class MCPJobTests: XCTestCase {
 
     private func sleeperPID() async throws -> Int32 {
         for _ in 0 ..< 100 {
-            if let pid = pids.first.flatMap({ Int32($0) }) { return pid }
+            if let text = try? String(contentsOf: pidFile, encoding: .utf8), text.hasSuffix("\n"),
+               let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return pid
+            }
             try await Task.sleep(for: .milliseconds(50))
         }
         throw XCTSkip("the child did not report its pid")
@@ -99,6 +107,15 @@ final class MCPJobTests: XCTestCase {
 
         let none = await server.call("nothing", arguments: [:], context: MCPCallContext())
         XCTAssertEqual(none.content, [.text("No tool named nothing.")])
+
+        // A tool an older SimTool had says why it is gone and what to do.
+        for name in ["app_build", "app_test", "app_cache_prune"] {
+            let gone = await server.call(name, arguments: ["scheme": "App"], context: MCPCallContext())
+            XCTAssertTrue(gone.isError)
+            let text = gone.content.first.flatMap { if case .text(let text) = $0 { return text } else { return nil } } ?? ""
+            XCTAssertTrue(text.hasPrefix("\(name) is gone") && text.contains("does not build apps"), text)
+            XCTAssertFalse(MCPToolRegistry.declared.contains { $0.name == name }, name)
+        }
     }
 
     func testACallPastItsBudgetAnswersWithAJobThatJobWaitFindsAndJobCancelStops() async throws {
@@ -198,9 +215,3 @@ private final class Lines: @unchecked Sendable {
     var all: [String] { lock.withLock { lines } }
 }
 
-private final class PIDBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lines: [String] = []
-    func append(_ line: String) { lock.withLock { lines.append(line) } }
-    var first: String? { lock.withLock { lines.first } }
-}

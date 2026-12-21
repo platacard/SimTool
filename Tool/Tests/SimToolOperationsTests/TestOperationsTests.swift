@@ -102,6 +102,24 @@ final class TestOperationsTests: XCTestCase {
         XCTAssertThrowsError(try TestOperations.parseVariableOverrides(["=1"]))
     }
 
+    // The run judges the build the project made: no `appPath` anywhere is an
+    // infra answer before a server is started, not a run of whatever the
+    // simulator happens to have.
+    func testTheAppUnderTestIsTheConfiguredBuildOrNoneWhenAsked() throws {
+        let config = ProjectConfig(simulator: "booted", bundleId: "com.example.App")
+        XCTAssertThrowsError(try TestOperations.appUnderTest(TestRunParameters(test: "a.yml"), config: config)) { error in
+            let failure = error as? TestRunPreflightFailure
+            XCTAssertEqual(failure?.verdict, .infra)
+            XCTAssertTrue((failure?.message ?? "").contains("no `appPath:`"), "\(error)")
+            XCTAssertTrue((failure?.message ?? "").contains("To judge what the simulator already has, pass `noInstall`."), "\(error)")
+        }
+        XCTAssertNil(try TestOperations.appUnderTest(TestRunParameters(test: "a.yml", noInstall: true), config: config))
+        XCTAssertNil(try TestOperations.appUnderTest(TestRunParameters(test: "a.yml"), config: nil), "no project, no project app")
+        XCTAssertThrowsError(try TestOperations.appUnderTest(TestRunParameters(test: "a.yml", appPath: "/nowhere/App.app"), config: nil)) { error in
+            XCTAssertTrue(((error as? TestRunPreflightFailure)?.message ?? "").contains("No app at /nowhere/App.app"), "\(error)")
+        }
+    }
+
     // MARK: - A preflight failure is an answer
 
     private func context(directory: URL, notes: Notes) -> OperationContext {

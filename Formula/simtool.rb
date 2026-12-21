@@ -1,9 +1,9 @@
 class Simtool < Formula
   desc "Stream and automate Apple Simulators"
   homepage "https://github.com/platacard/SimTool"
-  url "https://github.com/platacard/SimTool/releases/download/v1.4.2/simtool-v1.4.2-macos-arm64.tar.gz"
-  version "1.4.2"
-  sha256 "1b5ef238ac73eecf8f2fdd8ecddaee9d5a2692fb2995fbb279968d75dadc229f"
+  url "https://github.com/platacard/SimTool/releases/download/v1.5.0/simtool-v1.5.0-macos-arm64.tar.gz"
+  version "1.5.0"
+  sha256 "fa5c15cc4568605ffd2984159b0c9131422d2e5db9f17742ba362f6198dab455"
 
   def install
     bin.install "bin/simtool"

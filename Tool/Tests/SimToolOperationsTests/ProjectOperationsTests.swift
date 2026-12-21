@@ -4,15 +4,9 @@ import XCTest
 import SimToolCore
 
 final class ProjectOperationsTests: XCTestCase {
-    private func makeDirectory(workspace: Bool = false) throws -> URL {
+    private func makeDirectory() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ProjectOperationsTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        if workspace {
-            try FileManager.default.createDirectory(at: root.appendingPathComponent("Demo.xcworkspace"), withIntermediateDirectories: true)
-            let schemes = root.appendingPathComponent("Demo.xcworkspace/xcshareddata/xcschemes")
-            try FileManager.default.createDirectory(at: schemes, withIntermediateDirectories: true)
-            try "".write(to: schemes.appendingPathComponent("Demo.xcscheme"), atomically: true, encoding: .utf8)
-        }
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return root
     }
@@ -22,23 +16,21 @@ final class ProjectOperationsTests: XCTestCase {
     }
 
     func testInitWritesAConfigAndInstallsNoSkillByDefault() throws {
-        let root = try makeDirectory(workspace: true)
+        let root = try makeDirectory()
         let notes = NoteBox()
         let result = try ProjectOperations.initialize(ProjectInitRequest(), context: context(root, notes: notes))
         XCTAssertTrue(result.created)
-        XCTAssertEqual(result.workspace, "Demo.xcworkspace")
-        XCTAssertEqual(result.scheme, "Demo")
         XCTAssertEqual(result.skills, [], "a skill is installed only when the call says so")
         let config = root.appendingPathComponent(".simtool/config.yml")
         XCTAssertTrue(FileManager.default.fileExists(atPath: config.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(".simtool/.gitignore").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".claude").path))
         XCTAssertTrue(notes.lines.contains { $0.contains("bundleId") }, "says what is left to fill in")
-        XCTAssertFalse(notes.lines.contains { $0.contains("build.scheme") }, "the scheme was detected")
+        XCTAssertTrue(notes.lines.contains { $0.contains("SimTool does not build the app: set `appPath`") }, "says where the app comes from: \(notes.lines)")
     }
 
     func testInitWritesTheSharedConfigAndThePersonalOneBesideIt() throws {
-        let root = try makeDirectory(workspace: true)
+        let root = try makeDirectory()
         let notes = NoteBox()
         let result = try ProjectOperations.initialize(ProjectInitRequest(), context: context(root, notes: notes))
         XCTAssertTrue(result.created)
@@ -51,7 +43,8 @@ final class ProjectOperationsTests: XCTestCase {
         XCTAssertTrue(notes.lines.contains { $0.contains("Commit .simtool/config.yml") }, "\(notes.lines)")
         let config = try ProjectConfigLoader.load(startDirectory: root)
         XCTAssertEqual(config.simulator, "booted")
-        XCTAssertEqual(config.build.scheme, "Demo")
+        XCTAssertNil(config.appPath, "the app's path is left to fill in")
+        XCTAssertTrue(config.ignoredBuild.isEmpty)
     }
 
     // A project that commits its config.yml: init writes this checkout's

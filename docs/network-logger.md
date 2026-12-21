@@ -92,7 +92,7 @@ outside SimTool — by tapping its icon or running from Xcode — where the
 TestFlight, and App Store builds never auto-enable, and an explicit
 `SIMTOOL_NETWORK_LOGGER=0` opts a run out. To arm it by hand, launch the app with
 `--env SIMTOOL_NETWORK_LOGGER=1 --env SIMTOOL_SERVER_URL=…` (see
-[Building and launching apps](app-build.md)).
+[Installing and launching apps](app-launch.md)).
 
 ## SimTool's proxy instead
 
@@ -140,7 +140,7 @@ server, so pin the package to the release SimTool is — with a mise pin,
 the same number in both places:
 
 ```swift
-.package(url: "https://github.com/platacard/SimTool.git", exact: "1.4.2"),
+.package(url: "https://github.com/platacard/SimTool.git", exact: "1.5.0"),
 ```
 
 The network logger reports its release to the server with every event batch

@@ -48,7 +48,11 @@ public struct TestRunParameters: Sendable, Equatable {
     /// `NAME=value` overrides of a `${VAR}`.
     public var variables: [String]
     public var stopServer: Bool
-    public var noBuild: Bool
+    /// The built `.app` to install before the run, absolute; nil takes the
+    /// config's `appPath`.
+    public var appPath: String?
+    /// Judge what the simulator has: install nothing before the run.
+    public var noInstall: Bool
     /// The server to run against; nil is the project's, started when none runs.
     public var server: String?
 
@@ -60,7 +64,8 @@ public struct TestRunParameters: Sendable, Equatable {
         repeatCount: Int = 1,
         variables: [String] = [],
         stopServer: Bool = false,
-        noBuild: Bool = false,
+        appPath: String? = nil,
+        noInstall: Bool = false,
         server: String? = nil
     ) {
         self.test = test
@@ -70,7 +75,8 @@ public struct TestRunParameters: Sendable, Equatable {
         self.repeatCount = repeatCount
         self.variables = variables
         self.stopServer = stopServer
-        self.noBuild = noBuild
+        self.appPath = appPath
+        self.noInstall = noInstall
         self.server = server
     }
 }
@@ -84,8 +90,8 @@ public enum TestOperations {
     /// satisfied is not a failed call: a test that cannot run as written, or a
     /// machine with nowhere to run it, is answered as `inconclusive` and `infra`.
     ///
-    /// A cancelled run stops the executor, the build it started, and — with
-    /// `stopServer` — the server it started, then ends as cancelled.
+    /// A cancelled run stops the executor and — with `stopServer` — the server
+    /// it started, then ends as cancelled.
     public static func run(
         _ request: TestRunParameters,
         context: OperationContext,
@@ -113,6 +119,7 @@ public enum TestOperations {
             throw TestRunPreflightFailure(cause: .test, message: message(of: error))
         }
         try preflight(test: parsed, profiles: config?.profiles ?? [], environment: environment, overrides: overrides)
+        let app = try appUnderTest(request, config: config)
         if let description = parsed.description { context.progress(description) }
 
         let server: RunServer
@@ -127,7 +134,7 @@ public enum TestOperations {
 
         let report: TestRunReport
         do {
-            report = try await execute(parsed, file: testURL, request: request, server: server, overrides: overrides, context: context)
+            report = try await execute(parsed, file: testURL, request: request, app: app, server: server, overrides: overrides, context: context)
         } catch {
             await stopOwnedServer(server, if: request.stopServer)
             throw error
@@ -230,6 +237,7 @@ public enum TestOperations {
         _ test: TestDefinition,
         file: URL,
         request: TestRunParameters,
+        app: SimulatorBuiltApp?,
         server: RunServer,
         overrides: [String: String],
         context: OperationContext
@@ -255,7 +263,7 @@ public enum TestOperations {
                     appFacingServerURL: appFacing,
                     projectRoot: config.map { URL(fileURLWithPath: $0.projectRoot) },
                     variableOverrides: overrides,
-                    prepareApp: request.noBuild ? nil : appPreparation(client: server.client, context: context)
+                    prepareApp: app.map { appPreparation($0, client: server.client, context: context) }
                 )
             )
             executor.onNarration = context.progress
@@ -269,31 +277,35 @@ public enum TestOperations {
         return report(for: results, test: test, file: file)
     }
 
-    /// Rebuilds and reinstalls the app before the run stages anything, when the
-    /// project says how to build it. Nil when it does not: a verdict is about the
-    /// build that produced it, and silently judging a stale bundle is the mistake
-    /// this closes. It runs before the recorder starts — a video of an Xcode
-    /// build is not what anyone opens a session to watch.
-    static func appPreparation(client: SimToolClient, context: OperationContext) -> (@Sendable () async throws -> Void)? {
-        guard let config = context.project.config else { return nil }
-        let build = config.build
-        // Paths in the config are already resolved against the project root by
-        // the loader. A config that names no scheme or no project is one that
-        // cannot build, which is not an error: the device's build is then taken
-        // as given.
-        guard let selection = try? build.selection() else { return nil }
-        let cache = AppOperations.buildCache(context)
-        return {
+    /// The built app the run installs before it stages anything: the call's
+    /// `appPath`, else the config's. Nil with `noInstall`, and without a
+    /// project config and a path, where there is no project app: the run
+    /// judges what the simulator has. A project with no app to install is
+    /// `infra` — a verdict is about the build that produced it, and silently
+    /// judging whatever happens to be installed is the mistake this closes.
+    static func appUnderTest(_ request: TestRunParameters, config: ProjectConfig?) throws -> SimulatorBuiltApp? {
+        guard !request.noInstall else { return nil }
+        guard config != nil || request.appPath != nil else { return nil }
+        do {
+            return try SimulatorBuiltApp.resolve(
+                explicit: request.appPath,
+                config: config,
+                alternative: "To judge what the simulator already has, pass `noInstall`."
+            )
+        } catch {
+            throw TestRunPreflightFailure(cause: .environment, message: message(of: error))
+        }
+    }
+
+    /// Installs the built app on the run's simulator when it does not have
+    /// that build yet. It runs before the recorder starts — a video of an
+    /// install is not what anyone opens a session to watch.
+    static func appPreparation(_ app: SimulatorBuiltApp, client: SimToolClient, context: OperationContext) -> @Sendable () async throws -> Void {
+        {
             let device = try await SimulatorDeviceClient.resolve((try? await client.config())?.udid)
-            // The server sees nothing of a build: it is the run's use.
-            let heartbeat = SimulatorHold.keepAlive(device.udid)
-            defer { heartbeat.cancel() }
-            let targeted = selection.targeting(device)
-            let relay = ProgressStatusRelay(prefix: AppOperations.stageName(for: targeted), update: context.progress)
-            let payload = try await SimulatorAppLifecycleClient.build(selection: targeted, cache: cache, progress: { relay.send($0) })
-            let installed = try await SimulatorAppLifecycleClient.install(build: payload, device: device, cache: cache, progress: { context.progress($0) })
-            if payload.xcodebuildRan || installed {
-                context.note("Built \(build.scheme) and installed it on \(device.name) — the run judges this build.")
+            let installed = try await SimulatorAppLifecycleClient.installIfNeeded(app, device: device, progress: { context.progress($0) })
+            if installed.ran {
+                context.note("Installed \(URL(fileURLWithPath: app.path).lastPathComponent) (\(app.source)) on \(device.name) — the run judges this build.")
             }
         }
     }

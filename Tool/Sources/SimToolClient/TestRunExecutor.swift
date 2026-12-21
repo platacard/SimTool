@@ -33,11 +33,12 @@ public struct TestRunOptions: Sendable {
     public var variableOverrides: [String: String]
     /// How long to wait for the app to confirm it applied the run's mock rules.
     public var mockAckTimeoutSeconds: Double
-    /// Brings the app under test up to date — build if the sources changed,
-    /// install if the build did — before the scenario is staged and before the
-    /// recorder starts. Injected rather than done here because building is the
-    /// CLI's business and the executor must stay driveable from the viewer.
-    /// Nil takes whatever is installed on the device as the build to judge.
+    /// Brings the app under test up to date — installs the project's built
+    /// app when the device does not have that build yet — before the scenario
+    /// is staged and before the recorder starts. Injected rather than done here
+    /// because finding the built app is the project's business and the executor
+    /// must stay driveable from the viewer. Nil takes whatever is installed on
+    /// the device as the build to judge.
     public var prepareApp: (@Sendable () async throws -> Void)?
 
     public init(
@@ -218,7 +219,7 @@ public final class TestRunExecutor: @unchecked Sendable {
 
         // 0 — the build to judge. A verdict is only meaningful next to the code
         // that produced it, so the app is brought up to date first — and before
-        // the recorder starts, because a video of an Xcode build is not what
+        // the recorder starts, because a video of an install is not what
         // anyone opens a test session to watch.
         if let prepareApp = options.prepareApp {
             do {
@@ -229,7 +230,7 @@ public final class TestRunExecutor: @unchecked Sendable {
                     kind: test.kind,
                     criteria: criteria,
                     totalSteps: test.steps.count,
-                    infraReason: "Could not build the app under test: \(message(of: error))"
+                    infraReason: "Could not install the app under test: \(message(of: error))"
                 )
             }
         }

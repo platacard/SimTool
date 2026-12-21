@@ -9,9 +9,6 @@ import Yams
 final class ProjectConfigLayersTests: XCTestCase {
     private let sharedYAML = """
     bundleId: com.example.MyApp
-    build:
-      workspace: App.xcworkspace
-      scheme: App
     """
 
     // MARK: - Which files
@@ -29,13 +26,14 @@ final class ProjectConfigLayersTests: XCTestCase {
     }
 
     func testThePersonalFileAloneIsAConfigToo() throws {
-        let root = try project(local: "simulator: booted\n" + sharedYAML)
-        let config = try ProjectConfigLoader.load(startDirectory: root.appendingPathComponent("App.xcworkspace"))
+        let root = try project(local: "simulator: booted\n" + sharedYAML + "\nappPath: Build/App.app\n")
+        let config = try ProjectConfigLoader.load(startDirectory: root.appendingPathComponent("Sources"))
         XCTAssertEqual(config.simulator, "booted")
         XCTAssertNil(config.files.shared)
         XCTAssertEqual(config.sourcePath, simtool(root).appendingPathComponent("config.local.yml").path)
         XCTAssertEqual(config.simtoolDirectory.path, simtool(root).path)
-        XCTAssertEqual(config.build.workspace, root.appendingPathComponent("App.xcworkspace").standardizedFileURL.path)
+        XCTAssertEqual(config.appPath, root.appendingPathComponent("Build/App.app").standardizedFileURL.path, "paths are the project root's")
+        XCTAssertEqual(config.appPathFile, "config.local.yml")
     }
 
     func testNeitherFileIsNoConfig() throws {
@@ -56,13 +54,6 @@ final class ProjectConfigLayersTests: XCTestCase {
           host: 127.0.0.1
           port: 3200
           network: false
-        build:
-          workspace: App.xcworkspace
-          scheme: App
-          configuration: Debug
-          settings:
-            MACOSX_DEPLOYMENT_TARGET: 15.0
-            SKIP_LAZY_PREBUILD: "true"
         profiles:
           team:
             arguments: [-Environment, staging]
@@ -71,11 +62,6 @@ final class ProjectConfigLayersTests: XCTestCase {
         simulator: booted
         server:
           port: 3301
-        build:
-          configuration: Beta
-          settings:
-            SKIP_LAZY_PREBUILD: "false"
-            EXTRA: "1"
         profiles:
           team:
             env: { MINE: "2" }
@@ -86,9 +72,6 @@ final class ProjectConfigLayersTests: XCTestCase {
         XCTAssertEqual(config.simulator, "booted")
         XCTAssertEqual(config.server.port, 3301)
         XCTAssertEqual(config.server.host, "127.0.0.1", "a key the personal file leaves out stays the project's")
-        XCTAssertEqual(config.build.scheme, "App")
-        XCTAssertEqual(config.build.configuration, "Beta")
-        XCTAssertEqual(config.build.settings, ["MACOSX_DEPLOYMENT_TARGET": "15.0", "SKIP_LAZY_PREBUILD": "false", "EXTRA": "1"], "values keep their text across the merge")
         XCTAssertEqual(config.profiles.map(\.name), ["mine", "team"])
         let team = try config.profile(named: "team")
         XCTAssertEqual(team.arguments, ["-Environment", "staging"])
@@ -126,31 +109,26 @@ final class ProjectConfigLayersTests: XCTestCase {
         bundleId: com.example.MyApp
         simulator: iPhone 16 Pro
         idleTimeout: 30m
-        build:
-          workspace: App.xcworkspace
-          scheme: App
-          settings: { KEEP: "1", DROP: "2" }
         network:
           intercept: [api.example.com]
         profiles:
           team: { arguments: [-A] }
-          other: { arguments: [-B] }
+          other: { arguments: [-B], env: { KEEP: "1", DROP: "2" } }
         """, local: """
         simulator: booted
         idleTimeout: null
-        build:
-          settings: { DROP: ~ }
         network:
           intercept:
         profiles:
           team: null
+          other: { env: { DROP: ~ } }
         """)
         let config = try ProjectConfigLoader.load(startDirectory: root)
         XCTAssertNil(config.idleTimeout)
-        XCTAssertEqual(config.build.settings, ["KEEP": "1"])
         XCTAssertEqual(config.network.intercept, [])
         XCTAssertEqual(config.profiles.map(\.name), ["other"])
-        XCTAssertEqual(config.files.overlay.removes, ["idleTimeout", "build.settings.DROP", "network.intercept", "profiles.team"])
+        XCTAssertEqual(try config.profile(named: "other").environment, ["KEEP": "1"])
+        XCTAssertEqual(config.files.overlay.removes, ["idleTimeout", "network.intercept", "profiles.team", "profiles.other.env.DROP"])
     }
 
     // What the team hides stays hidden: the personal file adds to it.
@@ -174,17 +152,6 @@ final class ProjectConfigLayersTests: XCTestCase {
 
         try write("network:\n  redact:\n    keys: null\n", to: simtool(root).appendingPathComponent("config.local.yml"))
         XCTAssertEqual(try ProjectConfigLoader.load(startDirectory: root).network.redact.keys, [], "only null drops them")
-    }
-
-    // `workspace` and `project` are one choice: the personal file names the
-    // other one without having to null the shared one.
-    func testWorkspaceAndProjectAreOneChoice() throws {
-        let root = try project(shared: "simulator: booted\n" + sharedYAML, local: "build:\n  project: App.xcodeproj\n")
-        let config = try ProjectConfigLoader.load(startDirectory: root)
-        XCTAssertNil(config.build.workspace)
-        XCTAssertEqual(config.build.project, root.appendingPathComponent("App.xcodeproj").standardizedFileURL.path)
-        XCTAssertEqual(config.build.scheme, "App")
-        XCTAssertEqual(config.files.overlay.overrides, ["build.project"])
     }
 
     func testTheOverlaySaysWhatThePersonalFileDoes() throws {
@@ -223,15 +190,15 @@ final class ProjectConfigLayersTests: XCTestCase {
         simulator: booted
         bundleId: com.example.MyApp
         base: &base
-          workspace: App.xcworkspace
-          scheme: App
-        build:
+          host: 0.0.0.0
+          port: 3200
+        server:
           <<: *base
-          configuration: Debug
-        """, local: "build:\n  configuration: Beta\n")
+          network: false
+        """, local: "server:\n  port: 3301\n")
         let config = try ProjectConfigLoader.load(startDirectory: root)
-        XCTAssertEqual(config.build.scheme, "App")
-        XCTAssertEqual(config.build.configuration, "Beta")
+        XCTAssertEqual(config.server.host, "0.0.0.0")
+        XCTAssertEqual(config.server.port, 3301)
     }
 
     // MARK: - Errors name the file
@@ -266,11 +233,11 @@ final class ProjectConfigLayersTests: XCTestCase {
         let directory = root.appendingPathComponent("cfg", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try write("simulator: iPhone 16 Pro\n" + sharedYAML, to: directory.appendingPathComponent("custom.yml"))
-        try write("simulator: booted\nbuild:\n  derivedDataPath: DD\n", to: directory.appendingPathComponent("custom.local.yml"))
+        try write("simulator: booted\nappPath: DD/App.app\n", to: directory.appendingPathComponent("custom.local.yml"))
 
         let config = try ProjectConfigLoader.load(explicitPath: directory.appendingPathComponent("custom.yml").path, startDirectory: try project())
         XCTAssertEqual(config.simulator, "booted")
-        XCTAssertEqual(config.build.derivedDataPath, root.appendingPathComponent("DD").standardizedFileURL.path, "both files resolve paths from one root")
+        XCTAssertEqual(config.appPath, root.appendingPathComponent("DD/App.app").standardizedFileURL.path, "both files resolve paths from one root")
         XCTAssertEqual(config.files.local, directory.appendingPathComponent("custom.local.yml").path)
         XCTAssertEqual(config.sourcePath, directory.appendingPathComponent("custom.yml").path)
 
@@ -325,7 +292,7 @@ final class ProjectConfigLayersTests: XCTestCase {
     // MARK: - Templates
 
     func testTheTemplatesSplitTheProjectFromThisMachine() throws {
-        let shared = ProjectConfigTemplate.render(.init(workspace: "App.xcworkspace", scheme: "App"))
+        let shared = ProjectConfigTemplate.render()
         let local = ProjectConfigTemplate.renderLocal()
         XCTAssertTrue(shared.contains("version: 1 "), shared)
         XCTAssertFalse(shared.contains("\nsimulator:"), "the simulator is this machine's: \(shared)")
@@ -465,16 +432,14 @@ final class ProjectConfigLayersTests: XCTestCase {
         }
     }
 
-    /// A project with the two fixtures the configs name, and the given files.
+    /// A project with a source folder to start from, and the given files.
     private func project(shared: String? = nil, local: String? = nil) throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ProjectConfigLayersTests-\(UUID().uuidString)", isDirectory: true)
             .resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
-        for fixture in ["App.xcworkspace", "App.xcodeproj"] {
-            try FileManager.default.createDirectory(at: root.appendingPathComponent(fixture, isDirectory: true), withIntermediateDirectories: true)
-        }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Sources", isDirectory: true), withIntermediateDirectories: true)
         if shared != nil || local != nil {
             try FileManager.default.createDirectory(at: simtool(root), withIntermediateDirectories: true)
         }

@@ -7,7 +7,7 @@ import SimToolOperations
 /// What the network, mock and log tools read from a call — pure, no server.
 final class NetworkToolsTests: XCTestCase {
     private func project(withConfig: Bool = true) -> ProjectContext {
-        let config = withConfig ? ProjectConfig(simulator: "iPhone 16 Pro", bundleId: "com.example.App", build: ProjectConfig.Build(scheme: "App")) : nil
+        let config = withConfig ? ProjectConfig(simulator: "iPhone 16 Pro", bundleId: "com.example.App") : nil
         return ProjectContext(config: config, directory: FileManager.default.temporaryDirectory)
     }
 

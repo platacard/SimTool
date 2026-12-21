@@ -1,13 +1,14 @@
 # Project config
 
-For a checked-out project you can record the app, its build, the simulator and
-deeplinks once, and the tools of [`simtool mcp`](mcp.md) then need no
-arguments: they build, launch and drive the project's own app on its own
-simulator. The config lives in two files in `.simtool/` at the project root:
+For a checked-out project you can record the app — its bundle id and the
+`.app` your build system makes — the simulator and deeplinks once, and the
+tools of [`simtool mcp`](mcp.md) then need no arguments: they install, launch
+and drive the project's own app on its own simulator. SimTool does not build
+the app ([installing and launching](app-launch.md)). The config lives in two files in `.simtool/` at the project root:
 
 | File | Whose | In git |
 |---|---|---|
-| `.simtool/config.yml` | the project's: the app, how to build it, launch profiles, what the proxy decrypts | committed, shared by everyone |
+| `.simtool/config.yml` | the project's: the app and where its build lands, launch profiles, what the proxy decrypts | committed, shared by everyone |
 | `.simtool/config.local.yml` | yours: this machine's simulator, a server port, anything you change for yourself | never committed |
 
 SimTool reads `config.yml` and then `config.local.yml` over it — the personal
@@ -20,8 +21,8 @@ to `simtool mcp` or `simtool serve` to point at a specific file: its `.local`
 pair beside it (`foo.yml` → `foo.local.yml`) is read over it too, and its
 directory plays the `.simtool` role.
 
-Relative paths (`workspace`, `project`, `derivedDataPath`, TLS files, descriptor
-sets) resolve against the project root — the parent of the `.simtool` folder —
+Relative paths (`appPath`, TLS files, descriptor sets) resolve against the
+project root — the parent of the `.simtool` folder —
 in both files alike.
 
 ## What goes where
@@ -29,9 +30,9 @@ in both files alike.
 | `config.yml` (shared) | `config.local.yml` (personal) |
 |---|---|
 | `version`, `bundleId` | `simulator` |
-| `build`: workspace or project, scheme, `settings`, `builder`, `timeout` | `server.port` — one per checkout when several run side by side |
+| `appPath` when every checkout's build lands in the same place | `server.port` — one per checkout when several run side by side |
 | `profiles` and `deeplinks` the team uses | `idleTimeout` |
-| `network`: `intercept`, `protobuf`, `redact`, `websocket` | `build.configuration` when you build another one (say, Beta) |
+| `network`: `intercept`, `protobuf`, `redact`, `websocket` | `appPath` when your build lands elsewhere (another configuration, a folder outside the project) |
 | `networkLogger`, `stateLogger` | profiles and deeplinks of your own; paths to your own clones |
 | `logs.mute`: log noise everyone gets | `logs.mute`: noise only you mind |
 
@@ -40,8 +41,7 @@ Nothing enforces the split: any key may be in either file.
 ## How the two files merge
 
 - A key in `config.local.yml` replaces the same key of `config.yml`.
-- Mappings merge key by key, at any depth: `build`, `build.settings`,
-  `server`, `profiles` (and each profile's `env`), `network`, `network.redact`…
+- Mappings merge key by key, at any depth: `server`, `profiles` (and each profile's `env`), `network`, `network.redact`…
   A personal `server: { port: 3301 }` keeps the shared `server.host`; a personal
   profile is added next to the team's, and a team profile named again gets only
   the keys you write.
@@ -52,8 +52,6 @@ Nothing enforces the split: any key may be in either file.
 
 These keys depart from that on purpose:
 
-- `build.workspace` and `build.project` are one choice: naming either in
-  `config.local.yml` drops the other one of `config.yml`.
 - `network.redact.keys` and `network.redact.sensitiveOptions` add up instead of
   replacing: a key of your own does not unhide what the project hides, and a key
   the project adds later still reaches you. `null` drops the project's list.
@@ -64,15 +62,14 @@ These keys depart from that on purpose:
 # .simtool/config.yml                    # .simtool/config.local.yml
 version: 1                               simulator: "iPhone 16 Pro"
 bundleId: com.example.MyApp              server:
-build:                                     port: 3301
-  workspace: MyApp.xcworkspace           build:
-  scheme: MyApp                            configuration: Beta
-  configuration: Debug                   profiles:
-server:                                    mine:
-  port: 3200                                 arguments: [-AutoLogin, "${MY_ACCOUNT}"]
+appPath: build/Debug/MyApp.app             port: 3301
+server:                                  appPath: build/Beta/MyApp.app
+  port: 3200                             profiles:
+                                           mine:
+                                             arguments: [-AutoLogin, "${MY_ACCOUNT}"]
 
-# reads as: simulator "iPhone 16 Pro", port 3301 on the shared host, a Beta
-# build of the shared workspace and scheme, the team's profiles and `mine`.
+# reads as: simulator "iPhone 16 Pro", port 3301 on the shared host, the Beta
+# build of the app, the team's profiles and `mine`.
 ```
 
 `project_status` shows which files were read, their format, and which keys
@@ -91,6 +88,18 @@ file may carry `version:`; when both do, they must agree. `project_init` writes
 `version: 1` into `config.yml`. A later format will come with a way to move a
 config to it.
 
+## A `build:` block from SimTool 1.4
+
+SimTool 1.4 and older built the app from a `build:` block (workspace or
+project, scheme, settings…), and require it. SimTool 1.5 builds nothing and
+does not read it: a config that has one loads as before, and SimTool says once
+which file still has it — in the log of `simtool mcp` or `serve` (stderr), and
+in `project_status` and `doctor`. Nothing in the block is checked, so it
+cannot fail a config either. Set `appPath:` to the `.app` your build system
+makes; keep the block while someone still reads the config with SimTool 1.4 or
+older, then delete it. The format stays `version: 1`: both versions read the
+same file.
+
 ## What to commit
 
 A `.simtool` folder SimTool creates gets a `.gitignore` that keeps everything in
@@ -103,14 +112,11 @@ it out of git but the shared config:
 ```
 
 So `config.yml` and `.gitignore` can be committed, while `config.local.yml`,
-the build cache, test sessions, launch history and the rest of SimTool's state
+test sessions, launch history and the rest of SimTool's state
 stay on each machine. An existing `.gitignore` is never rewritten. An older
 SimTool wrote one that holds just `*`, which ignores `config.yml` too: replace
 it with the lines above to commit `config.yml` (`project_init` says so when it
 finds one). To share the project's YAML tests as well, add `!/tests/`.
-
-SimTool's own folder is never part of the app's build fingerprint (below), even
-committed: editing the shared config does not rebuild the app.
 
 ## Moving to a shared config.yml
 
@@ -154,8 +160,9 @@ and ask everyone to rename their file before pulling.
 ## Setting it up
 
 The agent's `project_init` tool scaffolds both files in the project root:
-`config.yml` with `version: 1`, the `.xcworkspace`/`.xcodeproj` and scheme it
-detects and `# TODO` fields (such as `bundleId`) for you to fill in — nothing in
+`config.yml` with `version: 1` and `# TODO` fields for you to fill in —
+`bundleId`, and `appPath` (commented out) once you know where your build puts
+the app — nothing in
 it is one machine's, so it can be committed as it is — and `config.local.yml`
 with `simulator: booted`. It writes only what is missing: in a project that
 commits its `config.yml`, it writes this checkout's `config.local.yml` and
@@ -200,15 +207,7 @@ All of them can go in either file; the comments say where they usually live.
 # .simtool/config.yml — the project's
 version: 1                          # the config format (1 when absent)
 bundleId: com.example.MyApp
-build:
-  workspace: MyApp.xcworkspace      # or `project: MyApp.xcodeproj`
-  scheme: MyApp
-  configuration: Debug              # optional, defaults to Debug
-  # derivedDataPath: ./DerivedData  # optional
-  # settings:                       # optional xcodebuild build settings for every build
-  #   MACOSX_DEPLOYMENT_TARGET: "15.0"
-  # builder: xcode-mcp              # optional: build in Xcode over MCP, not xcodebuild
-  # timeout: 90m                    # optional: stop a build running longer (default: no limit)
+appPath: DerivedData/Build/Products/Debug-iphonesimulator/MyApp.app   # the .app your build system makes for the simulator
 server:                             # optional viewer settings
   host: 127.0.0.1                   # 127.0.0.1 keeps it on this Mac; any other address opens it to the network on every interface, as network: true
   # network: true                   # open to the local network over HTTPS for other devices (docs/usage.md)
@@ -250,6 +249,7 @@ profiles:                           # optional named launch recipes for tests
 simulator: "iPhone 16 Pro"          # UDID, name, or `booted` for the first booted simulator
 server:
   port: 3200                        # this checkout's viewer port
+# appPath: /path/to/MyApp.app       # optional: your build, when it lands elsewhere
 # idleTimeout: 30m                  # optional: shut the simulator down after this long unused (default 15m; off)
 ```
 
@@ -287,9 +287,10 @@ instead of picking one: on a machine running
 parallel checkouts, guessing means driving another one's simulator, where taps
 land elsewhere and the accessibility tree merely looks stale.
 
-`app_launch` reads the config, boots the configured simulator if needed, builds
-for that simulator only (reusing the checksum cache), installs, and launches the
-app. `server_start` starts the viewer server for an agent, and `simtool serve`
+`app_launch` reads the config, boots the configured simulator if needed,
+installs the `.app` that `appPath` names when the simulator does not have that
+build yet, and launches the app ([installing and launching](app-launch.md)).
+`server_start` starts the viewer server for an agent, and `simtool serve`
 does for a person: it prints the viewer's URL (`Open http://…`, or the `url`
 field with `--detach --json`) — handy for scripts that open the page themselves.
 Pass `--web` to also open the browser viewer.
@@ -315,53 +316,6 @@ config, or per launch with `server: ""`.
 it launches — its stdout-capture relaunch and the viewer's Launch / Relaunch —
 with `--no-network` / `--no-state` and the same config switches. An installed
 build served this way fills the Network and State panels without `app_launch`.
-
-The source fingerprint hashes only git-tracked (and untracked-but-not-ignored)
-files when the project is in a git work tree, falling back to a filesystem walk
-otherwise. This keeps gitignored, generated artifacts — Tuist's `Derived/`,
-SPM checkouts — out of the checksum, so they don't spuriously invalidate the
-cache. Untracked build directories stay out even when `.gitignore` misses them:
-anything git does not track under a directory named `DerivedData`, `build`,
-`Build`, `.build`, `.swiftpm`, `.simtool` or `xcuserdata`, and the configured
-`derivedDataPath` under any name. A tracked file counts wherever it sits — an
-xcconfig committed under `Build/` is a source — except in SimTool's own
-`.simtool` folder: a committed `config.yml` or YAML test changes what SimTool
-does, not what the build makes. So does configuration kept out of
-git on purpose — an ignored `.env`, `.xcconfig`, `.plist`, `.json`,
-`.entitlements` or `.xcprivacy` file such as a secrets xcconfig or
-`GoogleService-Info.plist` — unless it lies inside an ignored directory, which is
-never read.
-
-What it hashes is what a build compiles, links or copies into the app: code,
-headers and build configuration (`.xcconfig`, `.xcfilelist`, `.entitlements`,
-`.xcprivacy`, schemes, package manifests and pins), resources — images, video,
-audio, animations (`.lottie`, `.riv`), fonts, interface files (`.storyboard`,
-`.xib`, `.nib`), strings and String Catalogs (`.xcstrings`), data (`.json`,
-`.plist`, `.bin`, `.txt`, `.proto`…), models, certificates — every file inside
-asset catalogs, `.lproj`, `.bundle`, `.framework`/`.xcframework` and other
-package directories, and shell scripts, as what run-script phases run.
-Documentation (`.md`) and scripts in other languages are left out: their edits
-would only cost rebuilds.
-
-The workspace or project being built — and every project the workspace
-references in its `contents.xcworkspacedata` — is hashed even when git ignores
-it, as a generated one usually is: it is what xcodebuild builds, and the same
-tracked inputs can generate another one (generator flags, a binary cache, a
-generator update). Hashing is by content, so regenerating an identical project
-does not invalidate the cache.
-
-Content hashes are remembered between runs in `.simtool/build/input-hashes.tsv`,
-keyed by each file's size, modification and change times and inode: a file is
-read again only when one of those changed, so checking a large project's
-sources costs a `stat` per file rather than reading all of them. The change
-time cannot be set back, so content rewritten behind restored timestamps is
-still seen; a file changed within two seconds of its hashing is read again
-next time.
-
-`app_launch` with `force` (and `app_build`) skips the checksum cache: it always builds (xcodebuild, or Xcode
-with `xcode-mcp`) and reinstalls the app. Use it when a dependency the fingerprint cannot see
-changed — e.g. a local package outside the project root, or a Tuist binary
-cache that went stale (then regenerate with `tuist generate` first).
 
 ## Log lines not captured
 

@@ -16,7 +16,6 @@ final class DeeplinkTests: XCTestCase {
         let config = ProjectConfig(
             simulator: "iPhone 16",
             bundleId: "com.example.MyApp",
-            build: ProjectConfig.Build(workspace: "App.xcworkspace", scheme: "App"),
             deeplinks: [
                 ProjectConfig.Deeplink(name: "Details", url: "myapp://items"),
                 ProjectConfig.Deeplink(name: "Settings", url: "myapp://settings"),

@@ -18,7 +18,7 @@ final class MCPProjectInjectionTests: XCTestCase {
     }
 
     private func project(server: SessionInfo? = nil, withConfig: Bool = true) -> ProjectContext {
-        let config = withConfig ? ProjectConfig(simulator: "iPhone 16 Pro", bundleId: "com.example.App", build: ProjectConfig.Build(scheme: "App")) : nil
+        let config = withConfig ? ProjectConfig(simulator: "iPhone 16 Pro", bundleId: "com.example.App") : nil
         return ProjectContext(config: config, directory: FileManager.default.temporaryDirectory, server: server)
     }
 
@@ -68,15 +68,15 @@ final class MCPProjectInjectionTests: XCTestCase {
 
     func testProjectStatusSaysWhatIsThere() {
         let served = project(server: session(url: "http://127.0.0.1:3297"))
-        let status = ProjectTools.status(project: served, simulator: nil, jobs: [MCPJobSummary(id: "job-1", tool: "app_build", running: true, elapsedSeconds: 12)])
+        let status = ProjectTools.status(project: served, simulator: nil, jobs: [MCPJobSummary(id: "job-1", tool: "test_run", running: true, elapsedSeconds: 12)])
         XCTAssertEqual(status["config"]?.objectValue?["bundleId"], .string("com.example.App"))
         XCTAssertEqual(status["server"]?.objectValue?["url"], .string("http://127.0.0.1:3297"))
-        XCTAssertEqual(status["jobs"]?.arrayValue?.first?.objectValue?["tool"], .string("app_build"))
+        XCTAssertEqual(status["jobs"]?.arrayValue?.first?.objectValue?["tool"], .string("test_run"))
 
         XCTAssertEqual(status["config"]?.objectValue?["version"], .number(1))
         XCTAssertNil(status["config"]?.objectValue?["local"], "one file: nothing over it")
 
-        var layered = ProjectConfig(simulator: "booted", bundleId: "com.example.App", build: ProjectConfig.Build(scheme: "App"))
+        var layered = ProjectConfig(simulator: "booted", bundleId: "com.example.App")
         layered.files = ProjectConfigFiles(
             shared: "/p/.simtool/config.yml",
             local: "/p/.simtool/config.local.yml",

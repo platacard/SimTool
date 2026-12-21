@@ -8,7 +8,6 @@ final class ProjectContextTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ProjectContextTests-\(UUID().uuidString)")
         let simtool = root.appendingPathComponent(".simtool")
         try FileManager.default.createDirectory(at: simtool, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("App.xcworkspace"), withIntermediateDirectories: true)
         if let config { try config.write(to: simtool.appendingPathComponent("config.yml"), atomically: true, encoding: .utf8) }
         for test in tests {
             let file = simtool.appendingPathComponent("tests").appendingPathComponent(test)
@@ -21,10 +20,16 @@ final class ProjectContextTests: XCTestCase {
     private static let yaml = """
     simulator: iPhone 16 Pro
     bundleId: com.example.MyApp
-    build:
-      workspace: App.xcworkspace
-      scheme: App
     """
+
+    func testACallsPathIsTheCallsDirectorysAndAnAbsoluteOneStays() {
+        let directory = URL(fileURLWithPath: "/work/project", isDirectory: true)
+        XCTAssertEqual(ProjectContext.path("DerivedData/../Build/Example.app", in: directory), "/work/project/Build/Example.app")
+        XCTAssertEqual(ProjectContext.path("/builds/Example.app", in: directory), "/builds/Example.app")
+        XCTAssertEqual(ProjectContext.path("~/Example.app", in: directory), NSString(string: "~/Example.app").expandingTildeInPath)
+        XCTAssertNil(ProjectContext.path(nil, in: directory))
+        XCTAssertNil(ProjectContext.path(" ", in: directory))
+    }
 
     func testALoadedProjectHasItsConfigRootAndTests() throws {
         let root = try makeProject(config: Self.yaml, tests: ["login.yml", "flows/checkout.yaml", "notes.txt"])

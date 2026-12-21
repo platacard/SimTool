@@ -5,20 +5,16 @@ import SimToolCore
 import SimToolOperations
 
 /// The app tools' calls read into requests, and their schemas for a project —
-/// pure: no simulator, no xcodebuild.
+/// pure: no simulator.
 final class AppToolsTests: XCTestCase {
     private static let yaml = """
     simulator: iPhone 16 Pro
     bundleId: com.example.MyApp
-    build:
-      workspace: App.xcworkspace
-      scheme: App
     """
 
     private func makeProject(extra: String = "", server: Bool = false) throws -> ProjectContext {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("AppToolsTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root.appendingPathComponent(".simtool"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("App.xcworkspace"), withIntermediateDirectories: true)
         try (Self.yaml + "\n" + extra).write(to: root.appendingPathComponent(".simtool/config.yml"), atomically: true, encoding: .utf8)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let config = try ProjectConfigLoader.load(startDirectory: root)
@@ -103,44 +99,32 @@ final class AppToolsTests: XCTestCase {
         XCTAssertEqual(try AppTools.launchRequest(try arguments(AppTools.appLaunch, ["server": "http://127.0.0.1:3400"]), project: served).loggerServer, "http://127.0.0.1:3400")
     }
 
-    func testALaunchTakesItsOwnEnvironmentArgumentsAndDevice() throws {
+    func testALaunchTakesItsOwnEnvironmentArgumentsDeviceAndApp() throws {
         let project = try makeProject()
         let request = try AppTools.launchRequest(try arguments(AppTools.appLaunch, [
-            "device": "iPhone 17", "env": .object(["A": "1"]), "launchArguments": .array(["-X", "1"]), "scheme": "Other", "force": true, "buildSetting": .array(["FOO=1"]),
+            "device": "iPhone 17", "env": .object(["A": "1"]), "launchArguments": .array(["-X", "1"]), "appPath": "Build/App.app", "noInstall": true,
         ]), project: project)
         XCTAssertEqual(request.device, "iPhone 17")
         XCTAssertEqual(request.environment, ["A=1"], "an object is read as KEY=VALUE entries")
         XCTAssertEqual(request.launchArguments, ["-X", "1"])
-        XCTAssertEqual(request.build.scheme, "Other")
-        XCTAssertTrue(request.build.force)
-        XCTAssertEqual(request.build.buildSettings, ["FOO=1"])
+        XCTAssertEqual(request.appPath, project.directory.appendingPathComponent("Build/App.app").standardizedFileURL.path, "relative to the project")
+        XCTAssertTrue(request.noInstall)
+
+        let plain = try AppTools.launchRequest(try arguments(AppTools.appLaunch, [:]), project: project)
+        XCTAssertNil(plain.appPath, "the config's `appPath:` is read when the launch runs")
+        XCTAssertFalse(plain.noInstall)
     }
 
-    func testABuildRequestReadsTheSharedParameters() throws {
-        let project = try makeProject()
-        let request = try AppTools.buildRequest(try arguments(AppTools.appBuild, [
-            "workspace": "A.xcworkspace", "configuration": "Release", "derivedDataPath": "dd", "builder": "xcode-mcp", "buildTimeout": "45m",
-        ]), project: project)
-        XCTAssertEqual(request.workspace, "A.xcworkspace")
-        XCTAssertEqual(request.configuration, "Release")
-        XCTAssertEqual(request.derivedDataPath, "dd")
-        XCTAssertEqual(request.builder, .xcodeMCP)
-        XCTAssertEqual(request.buildTimeout, "45m")
-        XCTAssertFalse(request.force)
-        XCTAssertNil(try AppTools.buildRequest(try arguments(AppTools.appBuild, [:]), project: project).builder)
-        XCTAssertThrowsError(try arguments(AppTools.appBuild, ["builder": "make"]), "an unknown builder is refused on the way in")
-    }
-
+    // SimTool builds nothing: a call that still asks it to is told what the
+    // tool takes, not silently launched without the build it asked for.
     func testMistakesComeBackAsErrorsThatSayWhatIsTaken() throws {
-        XCTAssertThrowsError(try arguments(AppTools.appBuild, ["bogus": 1])) { error in
-            let message = (error as? SimToolError)?.message ?? ""
-            XCTAssertTrue(message.contains("no parameter `bogus`") && message.contains("scheme"), message)
+        for removed in ["scheme", "workspace", "buildSetting", "force", "builder", "noBuild"] {
+            XCTAssertThrowsError(try arguments(AppTools.appLaunch, [removed: "x"]), removed) { error in
+                let message = (error as? SimToolError)?.message ?? ""
+                XCTAssertTrue(message.contains("no parameter `\(removed)`") && message.contains("appPath"), message)
+            }
         }
-        // `builder` and `force` are not an `app_test`'s.
-        XCTAssertThrowsError(try arguments(AppTools.appTest, ["builder": "xcodebuild"]))
-        XCTAssertThrowsError(try arguments(AppTools.appTest, ["force": true]))
-        XCTAssertThrowsError(try arguments(AppTools.appCachePrune, ["olderThan": 1.5]))
-        XCTAssertThrowsError(try arguments(AppTools.appInstall, [:]), "`path` is required")
+        XCTAssertNoThrow(try arguments(AppTools.appInstall, [:]), "`path` defaults to the config's `appPath:`")
         XCTAssertThrowsError(try arguments(AppTools.deeplinkOpen, [:]), "`name` is required")
     }
 
@@ -171,6 +155,13 @@ final class AppToolsTests: XCTestCase {
 
         let info = try schema(AppTools.appInfo, project: project)
         XCTAssertTrue(info.text("app").contains("com.example.MyApp"), info.text("app"))
+
+        XCTAssertTrue(launch.text("appPath").contains("names no `appPath:`"), launch.text("appPath"))
+        let built = try makeProject(extra: "appPath: Build/App.app")
+        let configured = built.directory.appendingPathComponent("Build/App.app").standardizedFileURL.path
+        XCTAssertTrue(try schema(AppTools.appLaunch, project: built).text("appPath").contains("This project's: \(configured)."))
+        XCTAssertTrue(try schema(AppTools.appInstall, project: built).text("path").contains("This project's: \(configured)."))
+        XCTAssertTrue(launch.description.contains("SimTool does not build apps"), launch.description)
     }
 
     func testWithoutProfilesThereIsNoEnumAndTheHelpSaysSo() throws {
@@ -192,22 +183,19 @@ final class AppToolsTests: XCTestCase {
 
     func testTheCatalogOfTheAppTools() throws {
         let project = try makeProject()
-        // The default set: what an agent builds and launches with.
-        XCTAssertEqual(AppTools.all.filter { $0.exposure == .core }.map(\.name), ["app_build", "app_launch", "deeplink_open"])
-        XCTAssertEqual(AppTools.all.filter { $0.exposure == .extended }.map(\.name), ["app_test", "app_install", "app_info", "app_cache_prune"])
-        // The ones that take minutes offer `waitSeconds`.
-        XCTAssertEqual(Set(AppTools.all.filter(\.longRunning).map(\.name)), ["app_build", "app_launch", "app_test", "app_install"])
+        // The default set: what an agent launches with. Nothing builds.
+        XCTAssertEqual(AppTools.all.filter { $0.exposure == .core }.map(\.name), ["app_launch", "deeplink_open"])
+        XCTAssertEqual(AppTools.all.filter { $0.exposure == .extended }.map(\.name), ["app_install", "app_info"])
+        // The ones that may take a while offer `waitSeconds`.
+        XCTAssertEqual(Set(AppTools.all.filter(\.longRunning).map(\.name)), ["app_launch", "app_install"])
         let launch = try schema(AppTools.appLaunch, project: project)
         XCTAssertEqual(
             Set(launch.properties.keys),
-            ["device", "env", "server", "launchArguments", "workspace", "project", "scheme", "configuration", "derivedDataPath", "buildSetting", "builder", "buildTimeout", "force", "profile", "vars", "waitSeconds"]
+            ["device", "env", "server", "launchArguments", "appPath", "noInstall", "profile", "vars", "waitSeconds"]
         )
-        let build = try schema(AppTools.appBuild, project: project)
-        XCTAssertEqual(Set(build.properties.keys), Set(launch.properties.keys).subtracting(["env", "server", "launchArguments", "profile", "vars"]))
-        let test = try schema(AppTools.appTest, project: project)
-        XCTAssertEqual(Set(test.properties.keys), ["device", "workspace", "project", "scheme", "configuration", "derivedDataPath", "buildSetting", "buildTimeout", "waitSeconds"])
-        XCTAssertEqual(Set(try schema(AppTools.appCachePrune, project: project).properties.keys), ["olderThan", "all", "delete"])
-        XCTAssertEqual(try schema(AppTools.appInstall, project: project).required, ["path"])
+        let install = try schema(AppTools.appInstall, project: project)
+        XCTAssertEqual(Set(install.properties.keys), ["path", "device", "waitSeconds"])
+        XCTAssertEqual(install.required, [], "`path` defaults to the config's `appPath:`")
     }
 
     func testNoToolDescriptionNamesACommandLine() throws {

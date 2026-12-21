@@ -2,13 +2,16 @@ import Foundation
 import SimToolClient
 import SimToolCore
 
-/// A launch, asked for: the app built from the project (or from a named
-/// workspace), installed and started on a simulator — with the arguments and
-/// environment it is given, a launch profile's under them, and the app's
-/// loggers armed to report to a server.
+/// A launch, asked for: the app the project's build system made, installed on
+/// a simulator when it does not have that build yet, and started — with the
+/// arguments and environment it is given, a launch profile's under them, and
+/// the app's loggers armed to report to a server.
 public struct AppLaunchRequest: Sendable, Equatable {
     public var device: String?
-    public var build: AppBuildRequest
+    /// The built `.app` to install, absolute; nil takes the config's `appPath`.
+    public var appPath: String?
+    /// Launch what the simulator has, without installing anything.
+    public var noInstall: Bool
     /// The launch profile this starts from, its `${VAR}` already resolved.
     public var profile: ResolvedLaunch?
     /// `KEY=VALUE` entries the call gave; they win over the profile's and the loggers'.
@@ -21,14 +24,16 @@ public struct AppLaunchRequest: Sendable, Equatable {
 
     public init(
         device: String? = nil,
-        build: AppBuildRequest = AppBuildRequest(),
+        appPath: String? = nil,
+        noInstall: Bool = false,
         profile: ResolvedLaunch? = nil,
         environment: [String] = [],
         launchArguments: [String] = [],
         loggerServer: String? = nil
     ) {
         self.device = device
-        self.build = build
+        self.appPath = appPath
+        self.noInstall = noInstall
         self.profile = profile
         self.environment = environment
         self.launchArguments = launchArguments
@@ -51,45 +56,23 @@ public struct AppLaunchRequest: Sendable, Equatable {
     public var deeplinkAfterLaunch: String? { profile?.deeplink }
 }
 
-/// Building, installing and launching the project's app, and the app's card.
+/// Installing and launching the project's app, and the app's card. SimTool
+/// builds nothing: the app is the `.app` the project's build system made
+/// (`SimulatorBuiltApp`).
 public enum AppOperations {
-    public static func buildCache(_ context: OperationContext) -> SimulatorAppBuildCache {
-        SimulatorAppBuildCache(simtoolDirectory: context.project.simtoolDirectory)
-    }
-
-    // MARK: - Build
-
-    /// The checksum-cached build. With `device`, it builds for that simulator
-    /// alone — its architecture only, which is faster; without, for any.
-    public static func build(_ request: AppBuildRequest, device: String?, context: OperationContext) async throws -> SimulatorAppBuildPayload {
-        var selection = try request.selection(project: context.project)
-        if let device, !device.isEmpty {
-            selection.deviceUDID = try await SimulatorDeviceClient.resolve(device, configuredSimulator: context.project.config?.simulator).udid
-        }
-        let cache = buildCache(context)
-        // Fingerprinting the sources is a step of its own: on a large project
-        // it would read as a stalled build otherwise.
-        context.progress("Checking sources…")
-        let plan = try SimulatorAppLifecycleClient.plan(selection: selection, force: request.force, cache: cache)
-        let stage = stageName(for: selection)
-        context.progress(plan.isCacheHit ? "Reusing cached build" : stage)
-        let relay = ProgressStatusRelay(prefix: stage, update: context.progress)
-        return try await SimulatorAppLifecycleClient.build(plan: plan, cache: cache, progress: { relay.send($0) })
-    }
-
-    static func stageName(for selection: SimulatorAppBuildSelection) -> String {
-        let builtBy = selection.builder == .xcodeMCP ? " in Xcode" : ""
-        return "Building \(selection.identity.scheme) (\(selection.identity.configuration))\(builtBy)"
-    }
-
     // MARK: - Launch
 
-    /// Builds if the sources changed, installs if the build did, and launches.
+    /// Installs the built app when the simulator does not have that build yet,
+    /// and launches it; with `noInstall`, launches what the simulator has.
     public static func launch(_ request: AppLaunchRequest, context: OperationContext) async throws -> SimulatorAppLaunchPayload {
         let given = try SimulatorAppLifecycleClient.parseLaunchEnvironment(request.effectiveEnvironment)
         let ownEnvironment = try SimulatorAppLifecycleClient.parseLaunchEnvironment(request.environment)
-        let selection = try request.build.selection(project: context.project)
-        let cache = buildCache(context)
+        // The app first: a launch with nothing to install fails before a
+        // simulator is booted for it.
+        let app = request.noInstall ? nil : try SimulatorBuiltApp.resolve(explicit: request.appPath, config: context.project.config)
+        guard let bundleId = app?.bundleIdentifier ?? context.project.config?.bundleId else {
+            throw SimToolError("With `noInstall`, the app to launch is the config's `bundleId`: run inside a project whose \(ProjectConfigLoader.displayPath) names it.")
+        }
         let device = try await resolveDeviceToDrive(request.device, context: context)
         var launchEnvironment = try launchEnvironment(
             given: given,
@@ -97,36 +80,25 @@ public enum AppOperations {
             physicalDevice: device.isPhysical,
             config: context.project.config
         )
-        // A build for this simulator, in Xcode above all, says nothing to the
-        // lease that is keeping it: renew it until the launch is over.
-        let heartbeat = SimulatorHold.keepAlive(device.udid)
-        defer { heartbeat.cancel() }
-        let stage = stageName(for: selection.targeting(device))
-        let relay = ProgressStatusRelay(prefix: stage, update: context.progress)
         context.progress("Launching on \(device.name)…")
         let arguments = request.effectiveArguments
-        let built = try await SimulatorAppLifecycleClient.build(
-            selection: selection.targeting(device),
-            force: request.build.force,
-            cache: cache,
-            progress: { relay.send($0) }
-        )
         // In proxy mode the server's proxy logs and mocks the app's calls: the
         // launch goes through it, the app's own network logger off — as a test
         // run's and the viewer's launches do.
-        let proxyAnswer = device.isPhysical ? nil : await proxyLaunch(bundleId: built.bundleIdentifier, udid: device.udid, server: request.loggerServer)
+        let proxyAnswer = device.isPhysical ? nil : await proxyLaunch(bundleId: bundleId, udid: device.udid, server: request.loggerServer)
         let proxy = proxyAnswer?.intercepting == true ? proxyAnswer?.environment : nil
         launchEnvironment.merge(proxy ?? [:]) { _, proxy in proxy }
         let payload = try await SimulatorAppLifecycleClient.installAndLaunch(
-            build: built,
+            app: app,
+            bundleIdentifier: bundleId,
             device: device,
             launchEnvironment: launchEnvironment,
             launchArguments: arguments,
-            force: request.build.force,
-            cache: cache,
             progress: { context.progress($0) }
         )
-        let bundleId = payload.build.bundleIdentifier
+        if let app, let configured = context.project.config?.bundleId, configured != app.bundleIdentifier {
+            context.note("\(URL(fileURLWithPath: app.path).lastPathComponent) is \(app.bundleIdentifier), not the config's bundleId \(configured): tests and tools that default to the config's app look for \(configured).")
+        }
         // The launch, kept as the agent's in the project's history: the viewer's apps menu offers it
         // again with what the call added — never the profile's own values, which may carry an account.
         AppLaunchHistory(simtoolDirectory: context.project.simtoolDirectory, deviceUDID: device.udid).record(AppLaunchHistoryEntry(
@@ -137,9 +109,8 @@ public enum AppOperations {
             by: .agent
         ))
         let reporter = ActivityReporter(device: device)
-        let buildAction = payload.build.xcodebuildRan ? "built" : "reused"
-        let installAction = payload.installRan ? "installed" : "already installed"
-        await reporter.done(kind: "launch", title: "Launch " + bundleId, detail: buildAction + ", " + installAction)
+        let installAction = app == nil ? "as installed" : payload.installRan ? "installed" : "already installed"
+        await reporter.done(kind: "launch", title: "Launch " + bundleId, detail: installAction)
         await reporter.launched(AppLaunchRecord(
             bundleId: bundleId,
             arguments: arguments,
@@ -226,23 +197,26 @@ public enum AppOperations {
             .resolvingVariables(using: values, context: "Launch profile '\(profile.name)'")
     }
 
-    // MARK: - Test
-
-    /// `xcodebuild test` of the scheme on a simulator. Tests that fail are an answer (`passed: false`).
-    public static func test(_ request: AppBuildRequest, device: String?, context: OperationContext) async throws -> SimulatorAppTestPayload {
-        let selection = try request.selection(project: context.project, test: true)
-        let resolved = try await resolveDeviceToDrive(device, context: context)
-        context.progress("Testing \(selection.identity.scheme) on \(resolved.name)…")
-        return try await SimulatorAppLifecycleClient.test(selection: selection, device: resolved, cache: buildCache(context))
-    }
-
     // MARK: - Install and info
 
-    public static func install(path: String, device: String?, context: OperationContext) async throws -> SimulatorAppInstaller.Installed {
-        let resolved = try await resolveDeviceToDrive(device, allowsPhysical: true, context: context)
-        guard let file = AppBuildRequest.path(path, in: context.project.directory) else {
-            throw SimToolError("`path` is required: the .app, .ipa or .tar to install.")
+    /// Installs `path` — an .app, an .ipa or a tar of an .app — or, without
+    /// one, the built app the config's `appPath` names. That one is a
+    /// simulator build, so a physical device needs `path`.
+    public static func install(path: String?, device: String?, context: OperationContext) async throws -> SimulatorAppInstaller.Installed {
+        let explicit = ProjectContext.path(path, in: context.project.directory)
+        let file: String
+        if let explicit {
+            file = explicit
+        } else {
+            // Said before the device is asked for consent — there is nothing to
+            // allow — and before `appPath`, which could not help it either. A
+            // device not found is reported by the resolution below.
+            if let target = try? await SimulatorDeviceClient.resolve(device, configuredSimulator: context.project.config?.simulator), target.isPhysical {
+                throw SimToolError("\(target.name) is a physical device: pass `path`, the .ipa or the device build's .app your build system made. `appPath` names a simulator build, which a device cannot run.")
+            }
+            file = try SimulatorBuiltApp.resolve(explicit: nil, config: context.project.config, parameter: "path", alternative: nil).path
         }
+        let resolved = try await resolveDeviceToDrive(device, allowsPhysical: explicit != nil, context: context)
         context.progress("Installing on \(resolved.name)…")
         let installed = try await SimulatorAppInstaller.install(URL(fileURLWithPath: file), deviceUDID: resolved.udid)
         await ActivityReporter(device: resolved).done(kind: "install", title: "Install " + installed.name, detail: installed.bundleId)
@@ -260,14 +234,6 @@ public enum AppOperations {
             return CommandResultPayload(ok: true, stdout: path, stderr: "")
         }
         return try await SimulatorAppInfoClient.read(bundleId: bundleId, deviceUDID: resolved.udid, permissions: true)
-    }
-
-    // MARK: - Cache
-
-    /// Prunes SimTool's managed DerivedData; a dry run unless `delete`.
-    public static func pruneCache(olderThan: Int?, all: Bool, delete: Bool, context: OperationContext) throws -> SimulatorAppBuildCachePrunePayload {
-        if let olderThan, olderThan < 0 { throw SimToolError("`olderThan` takes a number of days, 0 or more.") }
-        return SimulatorAppBuildCachePruner.prune(cache: buildCache(context), olderThanDays: olderThan, all: all, delete: delete)
     }
 
     // MARK: - Deeplink

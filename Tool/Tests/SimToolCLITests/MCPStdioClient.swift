@@ -1,5 +1,8 @@
-import Darwin
 import Foundation
+import SimToolCore
+
+// Test support: the tests talk MCP to `simtool mcp` — and to a fake server —
+// through this client. SimTool itself no longer runs an MCP client.
 
 /// What a `tools/call` returned: the tool's structured output when it declares
 /// one, its text content otherwise, and whether the tool reported a failure.
@@ -32,18 +35,11 @@ public struct MCPToolResult: Equatable, Sendable {
     }
 }
 
-/// Anything that runs MCP tools — the stdio client below, or a stand-in in
-/// tests.
-public protocol MCPToolCalling: Sendable {
-    func callTool(_ name: String, arguments: [String: JSONValue], timeoutSeconds: TimeInterval?) async throws -> MCPToolResult
-}
-
 /// A Model Context Protocol client speaking newline-delimited JSON-RPC 2.0
-/// over a pair of pipes — in practice the stdio of a server it launched
-/// (`launch`). Requests may overlap; each waits for the response with its id.
+/// over a pair of pipes — the stdio of a server the test started. Requests may overlap; each waits for the response with its id.
 /// Requests the server sends back are answered (`ping`) or refused, and
 /// `notifications/progress` messages go to `onProgress`.
-public final class MCPStdioClient: MCPToolCalling, @unchecked Sendable {
+public final class MCPStdioClient: @unchecked Sendable {
     public struct Failure: Error, LocalizedError, Equatable {
         public var message: String
         public var code: Int?
@@ -60,8 +56,6 @@ public final class MCPStdioClient: MCPToolCalling, @unchecked Sendable {
     private let writeLock = NSLock()
     private let reading: FileHandle
     private let writing: FileHandle
-    private var process: Process?
-    private var stderrText = ""
     private var partialLine = Data()
     private var nextID = 1
     private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
@@ -77,55 +71,15 @@ public final class MCPStdioClient: MCPToolCalling, @unchecked Sendable {
             guard let self else { return }
             if data.isEmpty {
                 handle.readabilityHandler = nil
-                // A server that exits explains why on stderr, which may still
-                // be arriving; give it a moment before failing what is pending.
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
-                    self.finish(reason: "The MCP server closed its output")
-                }
+                self.finish(reason: "The MCP server closed its output")
             } else {
                 self.receive(data)
             }
         }
     }
 
-    /// Starts `executable` and talks MCP to it over its stdin and stdout. Its
-    /// stderr is kept for the error that reports it exiting.
-    public static func launch(
-        executable: URL,
-        arguments: [String],
-        environment: [String: String]? = nil
-    ) throws -> MCPStdioClient {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        if let environment { process.environment = environment }
-        let input = Pipe()
-        let output = Pipe()
-        let errors = Pipe()
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = errors
-        let client = MCPStdioClient(reading: output.fileHandleForReading, writing: input.fileHandleForWriting)
-        errors.fileHandleForReading.readabilityHandler = { [weak client] handle in
-            let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-            } else {
-                client?.appendStderr(data)
-            }
-        }
-        client.process = process
-        do {
-            try process.run()
-        } catch {
-            throw SimToolError("Unable to start \(executable.path) \(arguments.joined(separator: " ")): \(error.localizedDescription)")
-        }
-        return client
-    }
-
     deinit {
         reading.readabilityHandler = nil
-        if let process, process.isRunning { process.terminate() }
     }
 
     /// Receives the `message` of each `notifications/progress` the server sends.
@@ -191,8 +145,7 @@ public final class MCPStdioClient: MCPToolCalling, @unchecked Sendable {
             "method": .string(method),
             "params": params,
         ])
-        // A cancelled caller stops waiting at once; whoever launched the server
-        // closes it, which ends what it was running for the request.
+        // A cancelled caller stops waiting at once.
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lock.lock()
@@ -226,24 +179,14 @@ public final class MCPStdioClient: MCPToolCalling, @unchecked Sendable {
         }
     }
 
-    /// Ends request `id` for a caller that was cancelled, and the server with
-    /// it: the request was the one thing it was doing.
+    /// Ends request `id` for a caller that was cancelled.
     private func cancelRequest(_ id: Int) {
         resume(id, with: .failure(CancellationError()))
-        lock.lock()
-        let process = self.process
-        lock.unlock()
-        if let process, process.isRunning { process.terminate() }
     }
 
-    /// Stops the server: closes its stdin, then terminates it if it is still
-    /// running. Pending requests fail.
+    /// Closes the server's input. Pending requests fail.
     public func close() {
         try? writing.close()
-        lock.lock()
-        let process = self.process
-        lock.unlock()
-        if let process, process.isRunning { process.terminate() }
         finish(reason: "The MCP client closed the connection")
     }
 
@@ -266,14 +209,6 @@ public final class MCPStdioClient: MCPToolCalling, @unchecked Sendable {
         } catch {
             throw Failure("Unable to write to the MCP server: \(error.localizedDescription)")
         }
-    }
-
-    private func appendStderr(_ data: Data) {
-        guard let text = String(data: data, encoding: .utf8) else { return }
-        lock.lock()
-        stderrText += text
-        if stderrText.count > 8_000 { stderrText = String(stderrText.suffix(8_000)) }
-        lock.unlock()
     }
 
     private func receive(_ data: Data) {
@@ -337,10 +272,7 @@ public final class MCPStdioClient: MCPToolCalling, @unchecked Sendable {
 
     private func finish(reason: String) {
         lock.lock()
-        if closedReason == nil {
-            let detail = stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
-            closedReason = detail.isEmpty ? reason : "\(reason): \(detail)"
-        }
+        if closedReason == nil { closedReason = reason }
         let failure = Failure(closedReason!)
         let waiting = pending
         pending.removeAll()
