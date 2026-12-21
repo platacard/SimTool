@@ -3,9 +3,9 @@
 What changes between releases, newest first. A release copies its section into
 the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
-## Unreleased
+## 1.5.0
 
-The next release is 1.5.0. It is breaking: SimTool no longer builds the app.
+This release is breaking: SimTool no longer builds the app.
 
 ### Breaking: SimTool no longer builds the app
 
