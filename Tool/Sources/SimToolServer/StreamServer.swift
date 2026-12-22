@@ -2207,9 +2207,10 @@ public final class StreamServer: @unchecked Sendable {
             // `bezel=1`: the device drawn around the screen, as Simulator shows it
             // (a simulator's: a physical device's picture comes as it is).
             let bezel = request.queryFlag("bezel") && !self.config.device.isPhysical
+            let masked = bezel || request.queryFlag("masked")
             do {
                 let data = try self.waitForAsync {
-                    let png = try await SimulatorScreenshotClient.png(deviceUDID: self.config.device.udid, display: display?.id, maxDimension: bezel ? nil : maxDimension, masked: bezel)
+                    let png = try await SimulatorScreenshotClient.png(deviceUDID: self.config.device.udid, display: display?.id, maxDimension: bezel ? nil : maxDimension, masked: masked)
                     guard bezel else { return png }
                     let framed = try self.framedScreenshot(png: png, display: display)
                     return try maxDimension.map { try SimulatorScreenshotClient.downscaled(pngData: framed, maxDimension: $0) } ?? framed

@@ -894,7 +894,7 @@ public final class TestRunExecutor: @unchecked Sendable {
 
     @discardableResult
     private func captureScreen(prefix: String) async -> String? {
-        guard let directory = evidenceDirectory, let data = try? await client.screenshot() else { return nil }
+        guard let directory = evidenceDirectory, let data = try? await client.screenshot(masked: true) else { return nil }
         let name = "\(prefix).png"
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

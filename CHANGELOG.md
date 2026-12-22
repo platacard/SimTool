@@ -3,6 +3,15 @@
 What changes between releases, newest first. A release copies its section into
 the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
+## Unreleased
+
+- A test's own screenshots no longer show on its recording. iOS hides the
+  Dynamic Island for a plain screenshot, so what the app has under it flashed on
+  `video.mp4` for some 0.15 s: at the failed step, and after every step with
+  `evidence: "full"`. The run now takes them through the device's glass (black
+  corners, the island in its place). `GET /api/v1/screenshot` does the same with
+  `masked=1`.
+
 ## 1.5.0
 
 This release is breaking: SimTool no longer builds the app.

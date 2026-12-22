@@ -509,8 +509,10 @@ public enum SimulatorLogsClient {
 public enum SimulatorScreenshotClient {
     /// `display` names one screen of a device with several (simctl's
     /// `primary-1`, or a screen number): simctl will not choose between them.
-    /// `masked` blacks out what the device's glass hides — its rounded corners
-    /// and the Dynamic Island — as a picture of the device shows them.
+    /// `masked` takes the screen as the device's glass shows it: the rounded
+    /// corners in black, the Dynamic Island in its place. Without it iOS hides
+    /// the island for the shot, and on a recording of the screen what the app
+    /// has under the island flashes for some 0.15 s.
     public static func png(deviceUDID: String, display: String? = nil, maxDimension: Int? = nil, masked: Bool = false) async throws -> Data {
         if PhysicalDevices.isPhysical(udid: deviceUDID) {
             // AXe's screenshot of the device, upright as the interface is.
