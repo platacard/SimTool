@@ -89,7 +89,7 @@ POST /api/v1/tests/stop
 DELETE /api/v1/tests/<session-id>
 GET /api/v1/tests/<session-id>/video
 GET /api/v1/tests/<session-id>/evidence/<file>
-GET /api/v1/screenshot?maxDim=800&display=<screen>&bezel=1
+GET /api/v1/screenshot?maxDim=800&display=<screen>&bezel=1&masked=1
 GET /api/v1/recording
 POST /api/v1/recording
 POST /api/v1/recording/stop
@@ -416,7 +416,10 @@ ahead in `view3d` (`available`, `reason`).
 the longest edge fits the given pixel size — agents reading the screen pay for
 image pixels, and an 800px screenshot is still perfectly legible.
 `bezel=1` draws the device around the screen (`simctl … --mask=black` for the
-glass, the device type's DeviceKit chrome for the body and buttons).
+glass, the device type's DeviceKit chrome for the body and buttons). `masked=1`
+is the screen alone through that glass: black corners, the Dynamic Island in its
+place. Take it so while the screen is recorded: for a plain screenshot iOS hides
+the island, and what the app has under it flashes on the recording.
 
 `recording` records the screen the stream shows, one recording at a time:
 `POST` (`{"bezel": true}` for the device around it) starts `simctl io

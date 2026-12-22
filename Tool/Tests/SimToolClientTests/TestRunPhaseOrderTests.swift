@@ -47,6 +47,24 @@ final class TestRunPhaseOrderTests: XCTestCase {
         XCTAssertFalse(phases().contains("session-start"), phases().description)
     }
 
+    // The screen is recorded while the steps run: a plain screenshot makes iOS
+    // hide the Dynamic Island, and what is under it flashes on the recording.
+    func testAScreenshotWhileTheScreenIsRecordedIsTakenThroughTheGlass() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("phase-shots-\(UUID().uuidString)", isDirectory: true)
+        PhaseMockProtocol.sessionsRoot = root.path
+        defer {
+            PhaseMockProtocol.sessionsRoot = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        // No app: there is no device to launch it on, and without one the steps run.
+        let result = await makeExecutor(evidence: .full, prepareApp: {})
+            .run(TestDefinition(name: "screenshots", app: "", steps: [TestStep(action: .pause(0))]))
+
+        XCTAssertEqual(phases().filter { $0.hasPrefix("screenshot") }, ["screenshot?masked=1"], phases().description)
+        XCTAssertTrue(result.evidence.contains("step-1.png"), result.evidence.description)
+    }
+
     // MARK: - fixtures
 
     private func phases() -> [String] {
@@ -72,7 +90,10 @@ final class TestRunPhaseOrderTests: XCTestCase {
         )
     }
 
-    private func makeExecutor(prepareApp: @escaping @Sendable () async throws -> Void) -> TestRunExecutor {
+    private func makeExecutor(
+        evidence: TestEvidenceLevel = .none,
+        prepareApp: @escaping @Sendable () async throws -> Void
+    ) -> TestRunExecutor {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [PhaseMockProtocol.self]
         let client = SimToolClient(
@@ -84,7 +105,7 @@ final class TestRunPhaseOrderTests: XCTestCase {
             options: TestRunOptions(
                 testFile: URL(fileURLWithPath: "/repo/.simtool/tests/phase-order.yml"),
                 recordSession: true,
-                evidence: .none,
+                evidence: evidence,
                 defaultApp: "com.example.app",
                 prepareApp: prepareApp
             )
@@ -93,9 +114,10 @@ final class TestRunPhaseOrderTests: XCTestCase {
 }
 
 /// Answers the handful of endpoints a run touches, and notes in the journal when
-/// the session — and with it the recorder — starts.
+/// the session — and with it the recorder — starts, and each screenshot asked for.
 private final class PhaseMockProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var journalPath: String?
+    nonisolated(unsafe) static var sessionsRoot: String?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -104,6 +126,9 @@ private final class PhaseMockProtocol: URLProtocol, @unchecked Sendable {
         let path = request.url?.path ?? ""
         if path.hasSuffix("/tests/start"), let journal = Self.journalPath {
             TestRunPhaseOrderTests.append("session-start", to: journal)
+        }
+        if path.hasSuffix("/screenshot"), let journal = Self.journalPath {
+            TestRunPhaseOrderTests.append("screenshot" + (request.url?.query.map { "?" + $0 } ?? ""), to: journal)
         }
         let (data, status) = Self.payload(for: path)
         let response = HTTPURLResponse(
@@ -123,7 +148,7 @@ private final class PhaseMockProtocol: URLProtocol, @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         if path.hasSuffix("/config") {
-            let payload = ServerConfigPayload(
+            var payload = ServerConfigPayload(
                 device: "iPhone",
                 udid: "UDID",
                 width: 390,
@@ -131,6 +156,7 @@ private final class PhaseMockProtocol: URLProtocol, @unchecked Sendable {
                 stream: StreamPaths(),
                 metrics: StreamMetricsPayload()
             )
+            payload.testSessionsPath = sessionsRoot
             return ((try? encoder.encode(payload)) ?? Data("{}".utf8), 200)
         }
         if path.hasSuffix("/tests/start") {

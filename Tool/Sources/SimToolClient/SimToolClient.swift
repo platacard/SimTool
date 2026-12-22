@@ -456,8 +456,13 @@ public struct SimToolClient: Sendable {
         try await sendJSON(StateLoggerIngestionResponse.self, path: "state/events", payload: batch, method: "POST")
     }
 
-    public func screenshot() async throws -> Data {
-        let request = makeRequest(url: apiURL.appendingPathComponent("screenshot"), method: "GET")
+    /// `masked` takes the screen as the device's glass shows it. While the
+    /// screen is recorded, take it that way: a plain screenshot flashes on the
+    /// recording (`SimulatorScreenshotClient.png`).
+    public func screenshot(masked: Bool = false) async throws -> Data {
+        var components = URLComponents(url: apiURL.appendingPathComponent("screenshot"), resolvingAgainstBaseURL: false)!
+        if masked { components.queryItems = [URLQueryItem(name: "masked", value: "1")] }
+        let request = makeRequest(url: components.url!, method: "GET")
         let (data, response) = try await session.data(for: request)
         try validate(response: response, data: data)
         return data
