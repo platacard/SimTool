@@ -1,11 +1,16 @@
 import Foundation
+import SimToolCore
 import XCTest
-@testable import SimToolCore
+@testable import SimToolMCP
 
-final class MCPStdioServerTests: XCTestCase {
+/// What a client sees of `simtool mcp`, over a pair of pipes. The protocol is
+/// the SDK's; these hold what SimTool's clients rely on in it.
+final class MCPStdioServiceTests: XCTestCase {
+    private static let handshake = #""capabilities":{},"clientInfo":{"name":"t","version":"1"}"#
+
     func testHandshakeAgreesOnAVersionAndAdvertisesTools() async throws {
         let harness = Harness()
-        harness.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+        harness.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26",\#(Self.handshake)}}"#)
         let answer = try await harness.response(id: 1)
         let result = try XCTUnwrap(answer["result"]?.objectValue)
         XCTAssertEqual(result["protocolVersion"], .string("2025-03-26"))
@@ -13,17 +18,18 @@ final class MCPStdioServerTests: XCTestCase {
         XCTAssertEqual(result["instructions"], .string("Use the tools."))
         XCTAssertNotNil(result["capabilities"]?.objectValue?["tools"])
 
-        // A version it does not know gets the newest it does.
-        harness.send(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#)
-        let newest = try await harness.response(id: 2)
-        XCTAssertEqual(newest["result"]?.objectValue?["protocolVersion"], .string(MCPStdioServer.supportedProtocolVersions[0]))
-
         harness.send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
         harness.send(#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#)
         let ping = try await harness.response(id: "p")
         XCTAssertEqual(ping["result"], .object([:]))
         // The notification got no answer: the ping's was the next line.
-        XCTAssertEqual(harness.lines.count, 3)
+        XCTAssertEqual(harness.lines.count, 2)
+
+        // A version it does not know gets the newest that shakes hands.
+        let other = Harness()
+        other.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01",\#(Self.handshake)}}"#)
+        let newest = try await other.response(id: 1)
+        XCTAssertEqual(newest["result"]?.objectValue?["protocolVersion"], .string("2025-11-25"))
     }
 
     func testListsAndCallsTools() async throws {
@@ -50,12 +56,26 @@ final class MCPStdioServerTests: XCTestCase {
         XCTAssertEqual(failed["isError"], .bool(true))
     }
 
-    func testAnImageIsImageContent() {
-        let result = MCPCallResult(content: [.image(Data([1, 2, 3]), mimeType: "image/png")])
-        let item = result.json.objectValue?["content"]?.arrayValue?.first?.objectValue
+    /// A screenshot is one line of megabytes; a pipe holds 64 KB.
+    func testALargeImageArrivesWhole() async throws {
+        let harness = Harness()
+        harness.send(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"picture"}}"#)
+        let answer = try await harness.response(id: 1)
+        let item = answer["result"]?.objectValue?["content"]?.arrayValue?.first?.objectValue
         XCTAssertEqual(item?["type"], .string("image"))
         XCTAssertEqual(item?["mimeType"], .string("image/png"))
-        XCTAssertEqual(item?["data"], .string(Data([1, 2, 3]).base64EncodedString()))
+        XCTAssertEqual(item?["data"]?.stringValue.flatMap { Data(base64Encoded: $0) }, FakeProvider.picture)
+    }
+
+    func testArgumentsAndAnswersKeepTheirValues() async throws {
+        let harness = Harness()
+        let word = #"{"a":[1,-2.5,true,null,"é/\u2028"],"b":{"c":9007199254740991}}"#
+        harness.send(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"word":\#(word)}}}"#)
+        let answer = try await harness.response(id: 1)
+        XCTAssertEqual(
+            answer["result"]?.objectValue?["structuredContent"]?.objectValue?["said"],
+            try JSONDecoder().decode(JSONValue.self, from: Data(word.utf8))
+        )
     }
 
     func testProtocolErrors() async throws {
@@ -97,15 +117,43 @@ final class MCPStdioServerTests: XCTestCase {
         XCTAssertFalse(harness.lines.contains { $0["id"] == .number(1) })
     }
 
+    func testAClientThatGoesAwayStopsItsCallsAndTheServer() async throws {
+        let harness = Harness()
+        harness.send(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{"steps":1000}}}"#)
+        try await harness.provider.started.wait()
+        harness.close()
+        try await harness.provider.stopped.wait()
+        try await harness.finished()
+    }
+
+    /// `mkfifo`, as `Scripts/mcp-call.sh` has it: macOS says less about the end
+    /// of a named pipe than of a plain one.
+    func testTheEndOfANamedPipeEndsTheServer() async throws {
+        let path = NSTemporaryDirectory() + "mcp-\(UUID().uuidString)"
+        XCTAssertEqual(mkfifo(path, 0o600), 0)
+        defer { unlink(path) }
+        // Open for both at first: opening one end alone waits for the other.
+        let both = open(path, O_RDWR), reading = open(path, O_RDONLY), writing = open(path, O_WRONLY)
+        close(both)
+        let harness = Harness(
+            input: FileHandle(fileDescriptor: reading, closeOnDealloc: true),
+            client: FileHandle(fileDescriptor: writing, closeOnDealloc: true)
+        )
+        harness.send(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+        _ = try await harness.response(id: 1)
+        harness.close()
+        try await harness.finished()
+    }
+
     // MARK: - Requests without a handshake
 
     /// What a request carries in place of an `initialize` before it.
-    private static func meta(version: String = MCPStdioServer.statelessProtocolVersion, _ more: String = "") -> String {
+    private static func meta(version: String = "2026-07-28", _ more: String = "") -> String {
         #""_meta":{"io.modelcontextprotocol/protocolVersion":"\#(version)","io.modelcontextprotocol/clientCapabilities":{}\#(more)}"#
     }
 
     func testDiscoverTellsWhatInitializeWould() async throws {
-        let harness = Harness(skills: [try Self.skill()])
+        let harness = Harness(skills: [Self.skill])
         harness.send(#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{\#(Self.meta())}}"#)
         let answer = try await harness.response(id: 1)
         let result = try XCTUnwrap(answer["result"]?.objectValue)
@@ -115,11 +163,12 @@ final class MCPStdioServerTests: XCTestCase {
         XCTAssertEqual(result["ttlMs"], .number(0))
         XCTAssertEqual(result["cacheScope"], .string("private"))
         XCTAssertEqual(result["_meta"]?.objectValue?["io.modelcontextprotocol/serverInfo"]?.objectValue?["name"], .string("test"))
-        XCTAssertEqual(result["capabilities"]?.objectValue?["extensions"], .object([MCPSkill.extensionName: .object([:])]))
+        XCTAssertEqual(result["capabilities"]?.objectValue?["extensions"], .object(["io.modelcontextprotocol/skills": .object(["directoryRead": .bool(true)])]))
         XCTAssertEqual(result["capabilities"]?.objectValue?["resources"], .object([:]))
 
-        harness.send(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
-        let initialized = try await harness.response(id: 2)
+        let shaking = Harness(skills: [Self.skill])
+        shaking.send(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-06-18",\#(Self.handshake)}}"#)
+        let initialized = try await shaking.response(id: 2)
         XCTAssertEqual(initialized["result"]?.objectValue?["capabilities"], result["capabilities"])
     }
 
@@ -171,7 +220,7 @@ final class MCPStdioServerTests: XCTestCase {
 
     /// A client that shook hands gets the results it always got.
     func testHandshakeResultsAreUnchanged() async throws {
-        let harness = Harness(skills: [try Self.skill()])
+        let harness = Harness(skills: [Self.skill])
         harness.send(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         let list = try await harness.response(id: 1)
         XCTAssertEqual(list["result"]?.objectValue.map { Set($0.keys) }, ["tools"])
@@ -182,13 +231,31 @@ final class MCPStdioServerTests: XCTestCase {
 
     // MARK: - Skills
 
-    private static func skill() throws -> MCPSkill {
-        try MCPSkill(AgentSkill(name: "a-skill", markdown: "---\nname: a-skill\ndescription: Does it.\n---\n# Body\n"))
+    private static let skill = AgentSkill(name: "a-skill", markdown: "---\nname: a-skill\ndescription: Does it.\n---\n# Body\n")
+    private static let entry = json(#"""
+        {"uri":"skill://a-skill/SKILL.md","frontmatter":{"name":"a-skill","description":"Does it."},
+         "resources":[{"uri":"skill://a-skill/SKILL.md","digest":"sha256:027e3034185596c7436e54517de8f6e6f68393e7fbff16d06098050d82660641","size":51}]}
+        """#)
+    private static let resource = json(#"""
+        {"uri":"skill://a-skill/SKILL.md","name":"a-skill","description":"Does it.","mimeType":"text/markdown","size":51}
+        """#)
+
+    private static func json(_ text: String) -> JSONValue {
+        (try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))) ?? .null
+    }
+
+    /// A client checks a skill's frontmatter before it offers the skill, and
+    /// the SDK checks the same: what is bundled must get through.
+    func testEveryBundledSkillCanBeServed() {
+        for skill in AgentSkill.all {
+            XCTAssertNoThrow(try MCPStdioService.package(skill), skill.name)
+        }
+        XCTAssertThrowsError(try MCPStdioService.package(AgentSkill(name: "s", markdown: "---\nname: s\n---\nNo description\n")))
+        XCTAssertThrowsError(try MCPStdioService.package(AgentSkill(name: "s", markdown: "---\nname: other\ndescription: d\n---\n")))
     }
 
     func testSkillsAreListedAndRead() async throws {
-        let skill = try Self.skill()
-        let harness = Harness(skills: [skill])
+        let harness = Harness(skills: [Self.skill])
         for (id, meta) in [(10, ""), (20, Self.meta())] {
             let comma = meta.isEmpty ? "" : ","
             harness.send(#"{"jsonrpc":"2.0","id":\#(id),"method":"skills/list","params":{\#(meta)}}"#)
@@ -197,15 +264,15 @@ final class MCPStdioServerTests: XCTestCase {
             harness.send(#"{"jsonrpc":"2.0","id":\#(id + 3),"method":"resources/templates/list","params":{\#(meta)}}"#)
             harness.send(#"{"jsonrpc":"2.0","id":\#(id + 4),"method":"resources/read","params":{"uri":"skill://a-skill/SKILL.md"\#(comma)\#(meta)}}"#)
             let list = try await harness.response(id: id)
-            XCTAssertEqual(list["result"]?.objectValue?["skills"], .array([skill.entry]))
+            XCTAssertEqual(list["result"]?.objectValue?["skills"], .array([Self.entry]))
             let got = try await harness.response(id: id + 1)
-            XCTAssertEqual(got["result"]?.objectValue?["skill"], skill.entry)
+            XCTAssertEqual(got["result"]?.objectValue?["skill"], Self.entry)
             let resources = try await harness.response(id: id + 2)
-            XCTAssertEqual(resources["result"]?.objectValue?["resources"], .array([skill.resource]))
+            XCTAssertEqual(resources["result"]?.objectValue?["resources"], .array([Self.resource]))
             let templates = try await harness.response(id: id + 3)
             XCTAssertEqual(templates["result"]?.objectValue?["resourceTemplates"], .array([]))
             let read = try await harness.response(id: id + 4)
-            XCTAssertEqual(read["result"]?.objectValue?["contents"]?.arrayValue?.first?.objectValue?["text"], .string(skill.markdown))
+            XCTAssertEqual(read["result"]?.objectValue?["contents"]?.arrayValue?.first?.objectValue?["text"], .string(Self.skill.markdown))
             for answer in [list, got, resources, templates, read] {
                 XCTAssertEqual(answer["result"]?.objectValue?["ttlMs"], meta.isEmpty ? nil : .number(0))
             }
@@ -215,15 +282,15 @@ final class MCPStdioServerTests: XCTestCase {
         harness.send(#"{"jsonrpc":"2.0","id":31,"method":"skills/get","params":{}}"#)
         harness.send(#"{"jsonrpc":"2.0","id":32,"method":"resources/read","params":{"uri":"skill://a-skill"}}"#)
         harness.send(#"{"jsonrpc":"2.0","id":33,"method":"resources/read","params":{"uri":"skill://a-skill",\#(Self.meta())}}"#)
-        for (id, code) in [(30, -32602), (31, -32602), (32, -32002), (33, -32602)] {
+        for id in 30 ... 33 {
             let refused = try await harness.response(id: id)
-            XCTAssertEqual(refused["error"]?.objectValue?["code"], .number(Double(code)), "request \(id)")
+            XCTAssertEqual(refused["error"]?.objectValue?["code"], .number(-32602), "request \(id)")
         }
     }
 
     func testAServerWithoutSkillsOffersNone() async throws {
         let harness = Harness()
-        harness.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
+        harness.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",\#(Self.handshake)}}"#)
         let answer = try await harness.response(id: 1)
         XCTAssertEqual(answer["result"]?.objectValue?["capabilities"]?.objectValue.map { Set($0.keys) }, ["tools"])
         harness.send(#"{"jsonrpc":"2.0","id":2,"method":"skills/list"}"#)
@@ -231,11 +298,12 @@ final class MCPStdioServerTests: XCTestCase {
         XCTAssertEqual(list["error"]?.objectValue?["code"], .number(-32601))
     }
 
+    /// The 2025-03-26 transport has batches; each gets one array of answers.
     func testABatchAnswersEachMember() async throws {
         let harness = Harness()
         harness.send(#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]"#)
-        _ = try await harness.response(id: 1)
-        _ = try await harness.response(id: 2)
+        let answers = try await harness.first(\.arrayValue)
+        XCTAssertEqual(Set(answers.compactMap { $0.objectValue?["id"]?.doubleValue }), [1, 2])
     }
 }
 
@@ -243,30 +311,77 @@ final class MCPStdioServerTests: XCTestCase {
 
 private final class Harness: @unchecked Sendable {
     let provider = FakeProvider()
+    private let client: FileHandle
+    private let fromServer = Pipe()
     private let lock = NSLock()
-    private var written: [[String: JSONValue]] = []
-    private var server: MCPStdioServer!
+    private var written: [JSONValue] = []
+    private var serving: Task<Void, any Error>?
 
-    init(skills: [MCPSkill] = []) {
-        server = MCPStdioServer(name: "test", version: "0", instructions: "Use the tools.", provider: provider, skills: skills) { [weak self] data in
-            guard let self, let message = try? JSONDecoder().decode(JSONValue.self, from: data).objectValue else { return }
-            self.lock.withLock { self.written.append(message) }
+    convenience init(skills: [AgentSkill] = []) {
+        let pipe = Pipe()
+        self.init(input: pipe.fileHandleForReading, client: pipe.fileHandleForWriting, skills: skills)
+    }
+
+    init(input: FileHandle, client: FileHandle, skills: [AgentSkill] = []) {
+        self.client = client
+        serving = Task { [provider, output = fromServer.fileHandleForWriting] in
+            try await MCPStdioService.serve(
+                name: "test", version: "0", instructions: "Use the tools.",
+                provider: provider, skills: skills, input: input, output: output
+            )
+        }
+        let answers = fromServer.fileHandleForReading
+        Thread.detachNewThread { [weak self] in
+            var line = Data()
+            while case var chunk = answers.availableData, !chunk.isEmpty {
+                while let end = chunk.firstIndex(of: UInt8(ascii: "\n")) {
+                    let message = try? JSONDecoder().decode(JSONValue.self, from: line + chunk[..<end])
+                    guard let self else { return }
+                    self.lock.withLock { self.written.append(message ?? .string("not JSON")) }
+                    line = Data()
+                    chunk = Data(chunk[(end + 1)...])
+                }
+                line += chunk
+            }
         }
     }
 
-    var lines: [[String: JSONValue]] { lock.withLock { written } }
+    deinit { close() }
+
+    var lines: [[String: JSONValue]] { lock.withLock { written }.compactMap(\.objectValue) }
 
     func send(_ line: String) {
-        server.receive(Data(line.utf8))
+        try? client.write(contentsOf: Data((line + "\n").utf8))
     }
 
-    func response(id: JSONValue, timeout: TimeInterval = 5) async throws -> [String: JSONValue] {
+    /// The client goes away.
+    func close() { try? client.close() }
+
+    /// Waits until the server has stopped.
+    func finished() async throws {
+        let stopped = Signal()
+        Task { [serving] in
+            _ = try? await serving?.value
+            stopped.raise()
+        }
+        try await stopped.wait()
+    }
+
+    func response(id: JSONValue) async throws -> [String: JSONValue] {
+        try await first { line in
+            guard let message = line.objectValue, message["id"] == id, message["method"] == nil else { return nil }
+            return message
+        }
+    }
+
+    /// The first line `pick` takes, once it is written.
+    func first<T>(timeout: TimeInterval = 5, _ pick: (JSONValue) -> T?) async throws -> T {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if let found = lines.first(where: { $0["id"] == id && $0["method"] == nil }) { return found }
+            if let found = lock.withLock({ written }).lazy.compactMap(pick).first { return found }
             try await Task.sleep(for: .milliseconds(10))
         }
-        throw TestFailure("no response to \(id) in \(timeout) s; got \(lines)")
+        throw TestFailure("no such line in \(timeout) s; got \(lock.withLock { written })")
     }
 
     func response(id: Int) async throws -> [String: JSONValue] { try await response(id: .number(Double(id))) }
@@ -298,6 +413,8 @@ private final class FakeProvider: MCPToolProvider, @unchecked Sendable {
     let started = Signal()
     let stopped = Signal()
 
+    static let picture = Data((0 ..< 4_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+
     func tools() async -> [MCPTool] {
         [
             MCPTool(name: "echo", description: "Says it back.", inputSchema: .object(["type": .string("object")]), annotations: .reads),
@@ -307,6 +424,8 @@ private final class FakeProvider: MCPToolProvider, @unchecked Sendable {
 
     func call(_ name: String, arguments: [String: JSONValue], context: MCPCallContext) async -> MCPCallResult {
         switch name {
+        case "picture":
+            return MCPCallResult(content: [.image(Self.picture, mimeType: "image/png")])
         case "echo":
             return .json(["said": arguments["word"] ?? .null])
         case "slow":

@@ -70,6 +70,25 @@ ISC licenses (see its `LICENSE` file). SwiftNIO depends on swift-atomics,
 swift-collections and swift-system (Apple, Apache License 2.0) and swift-log
 (Apple, Apache License 2.0).
 
+## MCP Swift SDK
+
+`simtool mcp` is built on the Model Context Protocol's Swift SDK, Copyright (c)
+2024-2025 Model Context Protocol a Series of LF Projects, LLC. It is moving from
+the MIT License to the Apache License, Version 2.0, and is under both meanwhile
+(see its `LICENSE` file):
+
+https://github.com/modelcontextprotocol/swift-sdk
+
+It brings swift-crypto and swift-asn1 (Apple, Apache License 2.0), and uses
+swift-log, swift-system and SwiftNIO, above, and Yams, below.
+
+## Yams
+
+SimTool reads YAML with Yams, Copyright (c) 2016 JP Simard, licensed under the
+MIT License. It includes LibYAML, under the MIT License too:
+
+https://github.com/jpsim/Yams
+
 ## Centrifugo protocol
 
 SimTool's proxy reads and writes Centrifugo's client protocol with the

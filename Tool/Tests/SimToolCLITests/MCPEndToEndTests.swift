@@ -148,7 +148,7 @@ final class MCPEndToEndTests: XCTestCase {
         XCTAssertEqual(discovered["supportedVersions"]?.arrayValue?.contains(.string("2026-07-28")), true)
         let capabilities = discovered["capabilities"]?.objectValue
         XCTAssertNotNil(capabilities?["resources"])
-        XCTAssertEqual(capabilities?["extensions"]?.objectValue?["io.modelcontextprotocol/skills"], .object([:]))
+        XCTAssertEqual(capabilities?["extensions"]?.objectValue?["io.modelcontextprotocol/skills"], .object(["directoryRead": .bool(true)]))
         XCTAssertEqual(discovered["instructions"]?.stringValue?.contains("skill://simtool-test/SKILL.md"), true)
 
         let tools = try await ask("tools/list")
@@ -169,7 +169,7 @@ final class MCPEndToEndTests: XCTestCase {
         let initialized = try await client.initialize(clientName: "simtool-tests", clientVersion: "0", timeoutSeconds: 30)
         let capabilities = initialized.objectValue?["capabilities"]?.objectValue
         XCTAssertNotNil(capabilities?["resources"])
-        XCTAssertEqual(capabilities?["extensions"]?.objectValue?["io.modelcontextprotocol/skills"], .object([:]))
+        XCTAssertEqual(capabilities?["extensions"]?.objectValue?["io.modelcontextprotocol/skills"], .object(["directoryRead": .bool(true)]))
         try await checkSkill { method, params in
             let answer = try await client.request(method, params: .object(params), timeoutSeconds: 60)
             return try XCTUnwrap(answer.objectValue)
@@ -198,6 +198,8 @@ final class MCPEndToEndTests: XCTestCase {
 
         let resources = try await ask("resources/list", [:])["resources"]?.arrayValue ?? []
         XCTAssertEqual(resources.compactMap { $0.objectValue?["uri"] }, [uri])
+        let directory = try await ask("resources/directory/read", ["uri": .string("skill://simtool-test")])["resources"]?.arrayValue ?? []
+        XCTAssertEqual(directory.compactMap { $0.objectValue?["uri"] }, [uri])
         let contents = try await ask("resources/read", ["uri": uri])["contents"]?.arrayValue ?? []
         XCTAssertEqual(contents.count, 1)
         let text = try XCTUnwrap(contents.first?.objectValue?["text"]?.stringValue)

@@ -20,6 +20,13 @@ the GitHub Release notes ([release distribution](docs/release-distribution.md)).
   which Claude Code asks for skills in. For clients that open with `initialize`
   the tools and their answers are unchanged; `initialize` itself now also
   declares `resources` and the skills extension.
+- `simtool mcp` is built on the official MCP Swift SDK 1.0 instead of a server of
+  its own. For a client that shows as: version 2025-11-25 is spoken too, and is
+  what an unknown version is answered with (was 2025-06-18); a second
+  `initialize` on one connection is an error; a batch is answered with one array;
+  protocol errors are worded differently and carry `data`; and nothing is
+  answered once standard input is closed — `initialize` used to be. Building
+  SimTool from source needs Swift 6.2.3.
 - The skill's frontmatter is valid YAML now; a strict parser refused the file.
 - A test's own screenshots no longer show on its recording. iOS hides the
   Dynamic Island for a plain screenshot, so what the app has under it flashed on

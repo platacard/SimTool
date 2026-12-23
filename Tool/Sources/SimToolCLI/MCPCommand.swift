@@ -61,27 +61,24 @@ struct MCP: AsyncParsableCommand {
             waitBudget: waitBudget
         )
         if listTools {
-            let tools = await server.tools()
-            try printJSON(JSONValue.object(["tools": .array(tools.map(\.json))]))
+            try printJSON(await MCPStdioService.toolList(of: server))
             return
         }
         if let error = project.configError {
             FileHandle.standardError.write(Data("simtool mcp: \(error)\n".utf8))
         }
 
-        let skills = try AgentSkill.all.map(MCPSkill.init)
-
         // The protocol's channels first, before anything can read or print on them.
         let streams = try MCPStandardStreams.takeOver()
 
         // A client that kills the server stops what its calls started.
         SignalTrap.shared.installCleanup { await server.shutdown(grace: 8) }
-        await MCPStdioServer.serve(
+        try await MCPStdioService.serve(
             name: "simtool",
             version: SimToolVersion.current,
             instructions: SimToolMCPServer.instructions(waitBudget: waitBudget),
             provider: server,
-            skills: skills,
+            skills: AgentSkill.all,
             input: streams.input,
             output: streams.output
         )

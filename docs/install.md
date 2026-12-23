@@ -75,7 +75,7 @@ A build from source (below) has no AXe of its own: it takes `axe` from PATH
 still works with 1.8, which the `doctor` tool reports as outdated), or the one
 `Scripts/build-axe.sh` builds, through `SIMTOOL_AXE`.
 
-Source fallback for development:
+Source fallback for development (needs Swift 6.2.3 or newer):
 
 ```sh
 swift build --package-path Tool

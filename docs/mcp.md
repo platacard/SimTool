@@ -236,11 +236,16 @@ Over a network the surface is the [HTTP API](http-api.md) instead, which a
 ## Protocol versions
 
 The server speaks two kinds of MCP and answers each client in its own: the
-versions that open with `initialize` (2024-11-05, 2025-03-26, 2025-06-18), and
-2026-07-28, which has no handshake — a client asks `server/discover`, and every
-request names its version in `_meta`. The tools are the same in both. The skill
-is served through the [Skills
+versions that open with `initialize` (2024-11-05, 2025-03-26, 2025-06-18,
+2025-11-25), and 2026-07-28, which has no handshake — a client asks
+`server/discover`, and every request names its version in `_meta`. The tools are
+the same in both. The skill is served through the [Skills
 extension](https://github.com/modelcontextprotocol/ext-skills)
-(`io.modelcontextprotocol/skills`): `skills/list`, `skills/get` and
-`resources/read`, without the optional `resources/directory/read`. Lists are not
-to be cached (`ttlMs: 0`): the tools follow the project's config.
+(`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`,
+`resources/read` and `resources/directory/read`. Lists are not to be cached
+(`ttlMs: 0`): the tools follow the project's config.
+
+The protocol is the [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)'s;
+SimTool gives it the tools and the skill. Requests still unanswered when the
+client closes the server's standard input are cancelled, so keep it open until
+the answer arrives (`Scripts/mcp-call.sh` does).
