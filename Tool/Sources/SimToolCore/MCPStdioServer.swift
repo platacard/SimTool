@@ -130,17 +130,28 @@ public protocol MCPToolProvider: Sendable {
 }
 
 /// A Model Context Protocol server speaking newline-delimited JSON-RPC 2.0 —
-/// the stdio transport: one message a line in, one a line out. It answers the
-/// handshake (`initialize`), `ping`, `tools/list` and `tools/call`; calls run
-/// concurrently, a `notifications/cancelled` cancels the call's task, and a
-/// call's progress goes out as `notifications/progress`.
+/// the stdio transport: one message a line in, one a line out. It answers
+/// `tools/list` and `tools/call`; calls run concurrently, a
+/// `notifications/cancelled` cancels the call's task, and a call's progress
+/// goes out as `notifications/progress`. With skills to serve it also answers
+/// `skills/list`, `skills/get` and the `resources/…` methods that read them.
+///
+/// It serves both kinds of client at once. One opens with `initialize` and
+/// speaks the version agreed there (`supportedProtocolVersions`). The other
+/// has no handshake: it asks `server/discover`, and every request names its
+/// protocol version in `_meta` (`statelessProtocolVersion`). Clients ask only
+/// a server of the second kind for skills, so the skills need it.
 public final class MCPStdioServer: @unchecked Sendable {
+    /// The versions `initialize` agrees on, newest first.
     public static let supportedProtocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
+    /// The version whose requests carry their own metadata.
+    public static let statelessProtocolVersion = "2026-07-28"
 
     private let name: String
     private let version: String
     private let instructions: String?
     private let provider: MCPToolProvider
+    private let skills: [MCPSkill]
     private let writeLine: @Sendable (Data) -> Void
 
     private let lock = NSLock()
@@ -152,12 +163,14 @@ public final class MCPStdioServer: @unchecked Sendable {
         version: String,
         instructions: String? = nil,
         provider: MCPToolProvider,
+        skills: [MCPSkill] = [],
         writeLine: @escaping @Sendable (Data) -> Void
     ) {
         self.name = name
         self.version = version
         self.instructions = instructions
         self.provider = provider
+        self.skills = skills
         self.writeLine = writeLine
     }
 
@@ -168,11 +181,12 @@ public final class MCPStdioServer: @unchecked Sendable {
         version: String,
         instructions: String?,
         provider: MCPToolProvider,
+        skills: [MCPSkill] = [],
         input: FileHandle,
         output: FileHandle
     ) async {
         let writeLock = NSLock()
-        let server = MCPStdioServer(name: name, version: version, instructions: instructions, provider: provider) { line in
+        let server = MCPStdioServer(name: name, version: version, instructions: instructions, provider: provider, skills: skills) { line in
             writeLock.lock()
             defer { writeLock.unlock() }
             try? output.write(contentsOf: line + Data([UInt8(ascii: "\n")]))
@@ -222,56 +236,161 @@ public final class MCPStdioServer: @unchecked Sendable {
             // A response to a request of ours — this server sends none.
             return
         }
-        switch (method, id) {
-        case ("initialize", let id?):
-            send(Self.result(id: id, initializeResult(requested: params["protocolVersion"]?.stringValue)))
-        case ("ping", let id?):
-            send(Self.result(id: id, .object([:])))
-        case ("tools/list", let id?):
-            track(id) { [provider] in
-                let tools = await provider.tools()
-                return .object(["tools": .array(tools.map(\.json))])
+        guard let id else {
+            if method == "notifications/cancelled", let requestID = params["requestId"] {
+                lock.withLock { calls.removeValue(forKey: Self.key(requestID)) }?.cancel()
             }
-        case ("tools/call", let id?):
+            // notifications/initialized and any other notification: nothing to answer.
+            return
+        }
+        do {
+            try answer(method, id: id, params: params, era: Self.era(of: params))
+        } catch let error as RequestError {
+            send(Self.errorResponse(id: id, code: error.code, message: error.message, data: error.data))
+        } catch {
+            send(Self.errorResponse(id: id, code: -32603, message: error.localizedDescription))
+        }
+    }
+
+    /// Answers one request, or throws what is wrong with it.
+    private func answer(_ method: String, id: JSONValue, params: [String: JSONValue], era: Era) throws {
+        func answer(_ result: [String: JSONValue], cacheable: Bool = false) {
+            send(Self.result(id: id, complete(result, era: era, cacheable: cacheable)))
+        }
+        switch (method, era) {
+        case ("initialize", .handshake):
+            answer(initializeResult(requested: params["protocolVersion"]?.stringValue))
+        case ("ping", .handshake):
+            answer([:])
+        case ("server/discover", .stateless):
+            var result: [String: JSONValue] = [
+                "supportedVersions": .array(Self.allProtocolVersions),
+                "capabilities": capabilities,
+            ]
+            if let instructions { result["instructions"] = .string(instructions) }
+            answer(result, cacheable: true)
+        case ("tools/list", _):
+            track(id, era: era, cacheable: true) { [provider] in
+                ["tools": .array(await provider.tools().map(\.json))]
+            }
+        case ("tools/call", _):
             guard let name = params["name"]?.stringValue else {
-                send(Self.errorResponse(id: id, code: -32602, message: "Invalid params: tools/call needs a tool name"))
-                return
+                throw RequestError.invalidParams("tools/call needs a tool name")
             }
             let arguments = params["arguments"]?.objectValue ?? [:]
             let token = params["_meta"]?.objectValue?["progressToken"]
             let context = MCPCallContext(report: progressReporter(token: token))
-            track(id) { [provider] in
-                await provider.call(name, arguments: arguments, context: context).json
+            track(id, era: era) { [provider] in
+                await provider.call(name, arguments: arguments, context: context).json.objectValue ?? [:]
             }
-        case ("notifications/cancelled", nil):
-            guard let requestID = params["requestId"] else { return }
-            lock.lock()
-            let task = calls.removeValue(forKey: Self.key(requestID))
-            lock.unlock()
-            task?.cancel()
-        case (_, nil):
-            // notifications/initialized and any other notification: nothing to answer.
-            return
-        case (let method, let id?):
-            send(Self.errorResponse(id: id, code: -32601, message: "Method not found: \(method)"))
+        case ("skills/list", _) where !skills.isEmpty:
+            answer(["skills": .array(skills.map(\.entry))], cacheable: true)
+        case ("skills/get", _) where !skills.isEmpty:
+            let uri = try Self.uri(in: params, of: method)
+            guard let skill = skills.first(where: { $0.uri == uri }) else {
+                throw RequestError.invalidParams("no skill is served at \(uri)")
+            }
+            answer(["skill": skill.entry], cacheable: true)
+        case ("resources/list", _) where !skills.isEmpty:
+            answer(["resources": .array(skills.map(\.resource))], cacheable: true)
+        case ("resources/templates/list", _) where !skills.isEmpty:
+            answer(["resourceTemplates": .array([])], cacheable: true)
+        case ("resources/read", _) where !skills.isEmpty:
+            let uri = try Self.uri(in: params, of: method)
+            guard let skill = skills.first(where: { $0.uri == uri }) else {
+                // The code for this changed between the two kinds of protocol.
+                throw RequestError(code: era == .stateless ? -32602 : -32002, message: "Resource not found: \(uri)")
+            }
+            answer(["contents": .array([skill.contents])], cacheable: true)
+        default:
+            throw RequestError(code: -32601, message: "Method not found: \(method)")
         }
     }
 
-    private func initializeResult(requested: String?) -> JSONValue {
-        let version = requested.flatMap { Self.supportedProtocolVersions.contains($0) ? $0 : nil } ?? Self.supportedProtocolVersions[0]
+    /// Which kind of client sent a request: one that shook hands, or one whose
+    /// requests carry their protocol version.
+    private enum Era { case handshake, stateless }
+
+    private static func era(of params: [String: JSONValue]) throws -> Era {
+        let meta = params["_meta"]?.objectValue ?? [:]
+        guard let requested = meta["io.modelcontextprotocol/protocolVersion"] else { return .handshake }
+        guard let requested = requested.stringValue else {
+            throw RequestError.invalidParams("_meta's io.modelcontextprotocol/protocolVersion is not a string")
+        }
+        if supportedProtocolVersions.contains(requested) { return .handshake }
+        guard requested == statelessProtocolVersion else {
+            throw RequestError(
+                code: -32022,
+                message: "Unsupported protocol version",
+                data: .object(["supported": .array(allProtocolVersions), "requested": .string(requested)])
+            )
+        }
+        guard meta["io.modelcontextprotocol/clientCapabilities"]?.objectValue != nil else {
+            throw RequestError.invalidParams("_meta needs io.modelcontextprotocol/clientCapabilities")
+        }
+        return .stateless
+    }
+
+    private static var allProtocolVersions: [JSONValue] {
+        ([statelessProtocolVersion] + supportedProtocolVersions).map { .string($0) }
+    }
+
+    private static func uri(in params: [String: JSONValue], of method: String) throws -> String {
+        guard let uri = params["uri"]?.stringValue else {
+            throw RequestError.invalidParams("\(method) needs a uri")
+        }
+        return uri
+    }
+
+    /// What this server offers, told to `initialize` and `server/discover` alike.
+    private var capabilities: JSONValue {
+        var capabilities: [String: JSONValue] = ["tools": .object(["listChanged": .bool(false)])]
+        if !skills.isEmpty {
+            capabilities["resources"] = .object([:])
+            capabilities["extensions"] = .object([MCPSkill.extensionName: .object([:])])
+        }
+        return .object(capabilities)
+    }
+
+    private var serverInfo: JSONValue {
+        .object(["name": .string(name), "version": .string(version)])
+    }
+
+    private func initializeResult(requested: String?) -> [String: JSONValue] {
+        let agreed = requested.flatMap { Self.supportedProtocolVersions.contains($0) ? $0 : nil } ?? Self.supportedProtocolVersions[0]
         var result: [String: JSONValue] = [
-            "protocolVersion": .string(version),
-            "capabilities": .object(["tools": .object(["listChanged": .bool(false)])]),
-            "serverInfo": .object(["name": .string(name), "version": .string(self.version)]),
+            "protocolVersion": .string(agreed),
+            "capabilities": capabilities,
+            "serverInfo": serverInfo,
         ]
         if let instructions { result["instructions"] = .string(instructions) }
+        return result
+    }
+
+    /// Adds what a request without a handshake wants in its result: that it is
+    /// complete, who answered, and how long a list may be kept — not at all,
+    /// as the tools follow the project's config.
+    private func complete(_ result: [String: JSONValue], era: Era, cacheable: Bool) -> JSONValue {
+        guard era == .stateless else { return .object(result) }
+        var result = result
+        result["resultType"] = .string("complete")
+        result["_meta"] = .object(["io.modelcontextprotocol/serverInfo": serverInfo])
+        if cacheable {
+            result["ttlMs"] = .number(0)
+            result["cacheScope"] = .string("private")
+        }
         return .object(result)
     }
 
     /// Runs `work` as the request `id`'s task and answers with what it
     /// returns — unless the request was cancelled meanwhile: a cancelled
     /// request gets no response.
-    private func track(_ id: JSONValue, _ work: @escaping @Sendable () async -> JSONValue) {
+    private func track(
+        _ id: JSONValue,
+        era: Era,
+        cacheable: Bool = false,
+        _ work: @escaping @Sendable () async -> [String: JSONValue]
+    ) {
         let key = Self.key(id)
         // Registered under the lock it is started under: a call that answers
         // at once must still find itself in `calls`.
@@ -280,7 +399,9 @@ public final class MCPStdioServer: @unchecked Sendable {
                 let result = await work()
                 guard let self else { return }
                 let wasRunning = self.lock.withLock { self.calls.removeValue(forKey: key) != nil }
-                if wasRunning, !Task.isCancelled { self.send(Self.result(id: id, result)) }
+                if wasRunning, !Task.isCancelled {
+                    self.send(Self.result(id: id, self.complete(result, era: era, cacheable: cacheable)))
+                }
             }
         }
     }
@@ -318,12 +439,21 @@ public final class MCPStdioServer: @unchecked Sendable {
         .object(["jsonrpc": .string("2.0"), "id": id, "result": result])
     }
 
-    static func errorResponse(id: JSONValue, code: Int, message: String) -> JSONValue {
-        .object([
-            "jsonrpc": .string("2.0"),
-            "id": id,
-            "error": .object(["code": .number(Double(code)), "message": .string(message)]),
-        ])
+    static func errorResponse(id: JSONValue, code: Int, message: String, data: JSONValue? = nil) -> JSONValue {
+        var error: [String: JSONValue] = ["code": .number(Double(code)), "message": .string(message)]
+        if let data { error["data"] = data }
+        return .object(["jsonrpc": .string("2.0"), "id": id, "error": .object(error)])
+    }
+}
+
+/// Why a request gets a JSON-RPC error instead of a result.
+private struct RequestError: Error {
+    var code: Int
+    var message: String
+    var data: JSONValue?
+
+    static func invalidParams(_ detail: String) -> RequestError {
+        RequestError(code: -32602, message: "Invalid params: \(detail)")
     }
 }
 

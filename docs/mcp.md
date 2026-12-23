@@ -2,7 +2,7 @@
 
 `simtool mcp` serves SimTool to a coding agent over the Model Context Protocol:
 the agent starts it, talks to it on stdin and stdout (newline-delimited
-JSON-RPC 2.0), and gets SimTool as tools — set up the project, install and launch
+JSON-RPC 2.0), and gets SimTool as tools and [a skill](#the-skill) — set up the project, install and launch
 the app your build system made, tap, type, read the accessibility tree, take a screenshot, mock the
 backend, read logs, run a YAML test. Nobody runs it by hand, and there is no
 other command line: this is how an agent controls SimTool and the simulator on
@@ -59,12 +59,41 @@ config: `args = ["mcp", "--config", "/path/to/project/.simtool/config.yml"]`.
 ### First steps
 
 In a project without a `.simtool/config.yml`, ask the agent to "set up simtool
-for this project": it calls `project_init` (add `skill: local` to install the
-[`simtool-test` skill](../skills/simtool-test/SKILL.md) too — writing a test
-that proves a bug or a feature), fills in the config's `# TODO`
+for this project": it calls `project_init`, fills in the config's `# TODO`
 fields — the app's bundle id above all — and launches the app with
 `app_launch`. `project_status` is the first call of every session: it says what
 the project has and which simulator it will use. `doctor` checks the tooling.
+
+### The skill
+
+Besides its tools the server serves one [agent skill](https://agentskills.io),
+[`simtool-test`](../skills/simtool-test/SKILL.md): how to write a YAML test that
+proves a bug or a feature, and the red-to-green loop with it. An agent that
+takes skills from MCP servers has it as soon as the server is connected, with no
+file to install, and always in the version of the SimTool that runs.
+
+Claude Code lists it as `simtool:simtool-test` — the server's name in
+`.mcp.json`, then the skill's — in the `/` menu, and loads it when a task calls
+for it ([its documentation](https://code.claude.com/docs/en/mcp)). As of
+December 2026 it does so from version 2.1.332, in interactive sessions only
+(not in `claude -p`). On Team and Enterprise plans it is off until January 21,
+2027, unless an administrator sets `disableDirectMcpSkills` to `false` in the
+managed settings.
+
+Elsewhere there are two ways to the same text:
+
+- **As a resource**: `skill://simtool-test/SKILL.md`, which any client that reads
+  MCP resources can read. The server's instructions name it.
+- **As a file**: `project_init` with `skill` writes it into the agent's own
+  skills directory, Claude's or Codex's ([project
+  config](project-config.md#setting-it-up)).
+
+With both the file and the server's skill, Claude Code shows two:
+`simtool-test` and `simtool:simtool-test`. They do not conflict, but only the
+served one follows SimTool's updates, so delete the file
+(`.claude/skills/simtool-test/`) once Claude Code lists the other. SimTool never
+deletes it. Keep it while someone on the project works with an agent that needs
+the file.
 
 ### Options
 
@@ -90,7 +119,7 @@ move and what the device settings change: [what the tools do](tools.md).
 | | |
 | --- | --- |
 | `project_status` | The project at a glance: config (simulator, app, launch profiles, deeplinks, server port; which files, their format version, what `config.local.yml` overrides), YAML tests, the project's running server, the simulator's state, this session's jobs. The first call to make. |
-| `project_init` | Write a starter `.simtool/config.yml` (shared) and `config.local.yml` (this machine's), whichever is missing; `skill` (`local`, `global`) installs the `simtool-test` skill, `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
+| `project_init` | Write a starter `.simtool/config.yml` (shared) and `config.local.yml` (this machine's), whichever is missing; `skill` (`local`, `global`) installs the `simtool-test` skill as a file, for an agent that does not take [the served one](#the-skill), `skillAgent` picks Claude's or Codex's layout, `force` overwrites. Never asks. |
 | `doctor` | Tooling checks: simctl, AXe, the developer frameworks, foldable simulators, paired devices, the project's config files, the app's network logger, and in proxy mode the proxy and its protobuf schemas. `device` adds AXe's readiness check of a physical device. |
 | `devices`, `sessions` | Simulators and physical devices; running SimTool servers. |
 | `app_launch` | Install the `.app` your build system made when the simulator does not have that build yet (`appPath`, else the config's `appPath:`; `noInstall` installs nothing), and launch it ([installing and launching](app-launch.md)); `profile` picks a launch profile, `vars` fills its `${VAR}`s, `launchArguments` and `env` add to it. With the project's server running, the app's network and state loggers are armed to report to it (`server: ""` launches without them). |
@@ -202,4 +231,16 @@ Over a network the surface is the [HTTP API](http-api.md) instead, which a
 - AXe's own command line is not passed through; `doctor` says whether it is
   ready, and `libexec/axe/axe` in an install is there to run by hand.
 - A physical device's screen is not shown (`screenshot` takes a simulator's).
-- No MCP resources or prompts.
+- No MCP prompts, and no resources but [the skill](#the-skill)'s file.
+
+## Protocol versions
+
+The server speaks two kinds of MCP and answers each client in its own: the
+versions that open with `initialize` (2024-11-05, 2025-03-26, 2025-06-18), and
+2026-07-28, which has no handshake — a client asks `server/discover`, and every
+request names its version in `_meta`. The tools are the same in both. The skill
+is served through the [Skills
+extension](https://github.com/modelcontextprotocol/ext-skills)
+(`io.modelcontextprotocol/skills`): `skills/list`, `skills/get` and
+`resources/read`, without the optional `resources/directory/read`. Lists are not
+to be cached (`ttlMs: 0`): the tools follow the project's config.

@@ -171,13 +171,16 @@ commented out in the personal one). It never asks anything, creates the
 `.gitignore`, and refuses to clobber existing files unless you pass `force`,
 which rewrites both.
 
-It also installs the bundled **agent skill**, `simtool-test` — a Markdown brief
+It can also install the bundled **agent skill**, `simtool-test` — a Markdown brief
 that teaches a coding agent to write a verifying YAML test and drive it red to
-green. Which tool does what needs no skill: the tools' descriptions and the
-server's instructions say it, with this project's config filled in. What a
-person would be asked is a parameter: `skill` chooses the tree (`local`,
-`global` or `none`, the default) and `skillAgent` the layout (`claude`, `codex`
-or `both`: `.claude/skills` or `.codex/skills`):
+green — as a file. The server serves the same skill over MCP, so an agent that
+takes skills from MCP servers needs no file, and with one lists the skill twice
+([the skill](mcp.md#the-skill)); the file is for the others. Which tool does
+what needs no skill: the tools' descriptions and the server's instructions say
+it, with this project's config filled in. What a person would be asked is a
+parameter: `skill` chooses the tree (`local`, `global` or `none`, the default)
+and `skillAgent` the layout (`claude`, `codex` or `both`: `.claude/skills` or
+`.codex/skills`):
 
 | `skill` | Destination | Applies to |
 |---|---|---|
@@ -187,8 +190,8 @@ or `both`: `.claude/skills` or `.codex/skills`):
 
 The default is `none`, so a call that does not ask never writes outside the
 project, and `global` only ever happens when the call says so. Calling it again
-leaves an installed skill alone once you have edited it; `force` replaces it
-with the bundled version. A `simtool` skill an older SimTool installed —
+leaves an installed skill that differs from the bundled one alone — you edited
+it, or an older SimTool wrote it; `force` replaces it with the bundled version. A `simtool` skill an older SimTool installed —
 written for its command line, or for the MCP tools before their descriptions
 carried what it said — is not removed or updated by `project_init`: delete its
 folder (`.claude/skills/simtool/`, `.codex/skills/simtool/`).

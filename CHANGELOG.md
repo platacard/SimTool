@@ -5,6 +5,18 @@ the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
 ## Unreleased
 
+- `simtool mcp` serves its skill, `simtool-test`, over MCP: an agent that takes
+  skills from MCP servers has it without installing a file — Claude Code as
+  `simtool:simtool-test` (version 2.1.332 and later, interactive sessions; on
+  Team and Enterprise plans off until January 21, 2027, unless an administrator
+  allows it). Any client can read it as the resource
+  `skill://simtool-test/SKILL.md`. `project_init` with `skill` still writes the
+  file, for agents that need one, and says when it is not needed; an installed
+  file is never deleted ([the skill](docs/mcp.md#the-skill)).
+- `simtool mcp` also speaks MCP 2026-07-28, the version without a handshake,
+  which clients ask for skills in. Clients that open with `initialize` get the
+  answers they got before.
+- The skill's frontmatter is valid YAML now; a strict parser refused the file.
 - A test's own screenshots no longer show on its recording. iOS hides the
   Dynamic Island for a plain screenshot, so what the app has under it flashed on
   `video.mp4` for some 0.15 s: at the failed step, and after every step with

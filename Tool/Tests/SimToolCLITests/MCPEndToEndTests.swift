@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SimToolCore
 import XCTest
@@ -56,7 +57,8 @@ final class MCPEndToEndTests: XCTestCase {
         return count > 1 ? count : nil
     }
 
-    func testTheServerAnswersOnStdoutWithNothingButJSONRPC() async throws {
+    /// `simtool mcp` running in the test's project, with a client on its pipes.
+    private func startServer() throws -> (process: Process, client: MCPStdioClient, tap: Tap) {
         let binary = try simtoolBinary()
         let process = Process()
         process.executableURL = binary
@@ -79,6 +81,11 @@ final class MCPEndToEndTests: XCTestCase {
         }
         try process.run()
         let client = MCPStdioClient(reading: toClient.fileHandleForReading, writing: toServer.fileHandleForWriting)
+        return (process, client, tap)
+    }
+
+    func testTheServerAnswersOnStdoutWithNothingButJSONRPC() async throws {
+        let (process, client, tap) = try startServer()
         defer {
             client.close()
             if process.isRunning { process.terminate() }
@@ -112,6 +119,98 @@ final class MCPEndToEndTests: XCTestCase {
             let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
             XCTAssertEqual(object?["jsonrpc"] as? String, "2.0", "not a JSON-RPC line: \(line.prefix(200))")
         }
+    }
+
+    /// What a client that opens without `initialize` sends with every request.
+    private static let requestMeta: JSONValue = .object([
+        "io.modelcontextprotocol/protocolVersion": .string("2026-07-28"),
+        "io.modelcontextprotocol/clientInfo": .object(["name": .string("simtool-tests"), "version": .string("0")]),
+        "io.modelcontextprotocol/clientCapabilities": .object([:]),
+    ])
+
+    /// Discovery, a tool and the skill, for a client that never shakes hands —
+    /// the only kind that asks for skills.
+    func testAClientWithoutAHandshakeGetsTheToolsAndTheSkill() async throws {
+        let (process, client, _) = try startServer()
+        defer {
+            client.close()
+            if process.isRunning { process.terminate() }
+        }
+        func ask(_ method: String, _ params: [String: JSONValue] = [:]) async throws -> [String: JSONValue] {
+            let params = params.merging(["_meta": Self.requestMeta]) { $1 }
+            let answer = try await client.request(method, params: .object(params), timeoutSeconds: 60)
+            let result = try XCTUnwrap(answer.objectValue)
+            XCTAssertEqual(result["resultType"], .string("complete"), method)
+            return result
+        }
+
+        let discovered = try await ask("server/discover")
+        XCTAssertEqual(discovered["supportedVersions"]?.arrayValue?.contains(.string("2026-07-28")), true)
+        let capabilities = discovered["capabilities"]?.objectValue
+        XCTAssertNotNil(capabilities?["resources"])
+        XCTAssertEqual(capabilities?["extensions"]?.objectValue?["io.modelcontextprotocol/skills"], .object([:]))
+        XCTAssertEqual(discovered["instructions"]?.stringValue?.contains("skill://simtool-test/SKILL.md"), true)
+
+        let tools = try await ask("tools/list")
+        XCTAssertGreaterThan(tools["tools"]?.arrayValue?.count ?? 0, 30)
+        let status = try await ask("tools/call", ["name": .string("project_status"), "arguments": .object([:])])
+        XCTAssertEqual(status["structuredContent"]?.objectValue?["config"]?.objectValue?["bundleId"], .string("com.example.app"))
+
+        try await checkSkill(ask)
+    }
+
+    /// The same skill for a client that did shake hands, as a resource it can read.
+    func testAClientWithAHandshakeCanReadTheSkillToo() async throws {
+        let (process, client, _) = try startServer()
+        defer {
+            client.close()
+            if process.isRunning { process.terminate() }
+        }
+        let initialized = try await client.initialize(clientName: "simtool-tests", clientVersion: "0", timeoutSeconds: 30)
+        let capabilities = initialized.objectValue?["capabilities"]?.objectValue
+        XCTAssertNotNil(capabilities?["resources"])
+        XCTAssertEqual(capabilities?["extensions"]?.objectValue?["io.modelcontextprotocol/skills"], .object([:]))
+        try await checkSkill { method, params in
+            let answer = try await client.request(method, params: .object(params), timeoutSeconds: 60)
+            return try XCTUnwrap(answer.objectValue)
+        }
+    }
+
+    /// Lists the skills and loads the one there is, checking what is read
+    /// against its entry as a client would, and against the authoring copy.
+    private func checkSkill(_ ask: (String, [String: JSONValue]) async throws -> [String: JSONValue]) async throws {
+        let uri = JSONValue.string("skill://simtool-test/SKILL.md")
+        let listed = try await ask("skills/list", [:])["skills"]?.arrayValue ?? []
+        XCTAssertEqual(listed.compactMap { $0.objectValue?["uri"] }, [uri])
+        let entry = try XCTUnwrap(listed.first?.objectValue)
+        XCTAssertEqual(entry["frontmatter"]?.objectValue?["name"], .string("simtool-test"))
+        let got = try await ask("skills/get", ["uri": uri])
+        XCTAssertEqual(got["skill"]?.objectValue, entry)
+
+        for unknown in ["skill://nope/SKILL.md", "skill://simtool-test"] {
+            do {
+                _ = try await ask("skills/get", ["uri": .string(unknown)])
+                XCTFail("\(unknown) is not a skill")
+            } catch let failure as MCPStdioClient.Failure {
+                XCTAssertEqual(failure.code, -32602, failure.message)
+            }
+        }
+
+        let resources = try await ask("resources/list", [:])["resources"]?.arrayValue ?? []
+        XCTAssertEqual(resources.compactMap { $0.objectValue?["uri"] }, [uri])
+        let contents = try await ask("resources/read", ["uri": uri])["contents"]?.arrayValue ?? []
+        XCTAssertEqual(contents.count, 1)
+        let text = try XCTUnwrap(contents.first?.objectValue?["text"]?.stringValue)
+        let bytes = Data(text.utf8)
+        let file = try XCTUnwrap(entry["resources"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(file["uri"], uri)
+        XCTAssertEqual(file["size"], .number(Double(bytes.count)))
+        XCTAssertEqual(file["digest"], .string("sha256:" + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()))
+
+        let authored = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("skills/simtool-test/SKILL.md")
+        if let copy = try? Data(contentsOf: authored) { XCTAssertEqual(bytes, copy) }
     }
 
     func testListToolsPrintsTheCatalogAndExits() throws {

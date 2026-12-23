@@ -20,14 +20,14 @@ enum ProjectTools {
     static let projectInit = MCPToolDefinition(
         name: "project_init",
         title: "Set SimTool up in this project",
-        summary: "Scaffold a starter config in the project's directory — the shared .simtool/config.yml (the app and where your build system puts the built .app, to commit) and the personal config.local.yml beside it (this machine's simulator, never committed) — and optionally install SimTool's agent skill, `simtool-test` (writing a YAML test that proves a bug or a feature, and the red-to-green loop with it). It never asks: what a person would be asked is a parameter.",
+        summary: "Scaffold a starter config in the project's directory — the shared .simtool/config.yml (the app and where your build system puts the built .app, to commit) and the personal config.local.yml beside it (this machine's simulator, never committed) — and optionally install SimTool's agent skill, `simtool-test` (writing a YAML test that proves a bug or a feature, and the red-to-green loop with it), as a file — for an agent that does not take it from this server. It never asks: what a person would be asked is a parameter.",
         details: "The config's `# TODO` fields — the app's bundle id and `appPath` above all — are for the project to fill in; the answer's notes say which. Only a missing file is written — in a project that commits config.yml, init writes this checkout's config.local.yml — and an existing one is not overwritten without `force`; with `skill` set they are left alone and only the skill is installed. `skill: global` writes under the home directory, outside the project, so it is only ever what the call asked for.",
         annotations: MCPToolAnnotations(readOnly: false, destructive: true, idempotent: false, openWorld: false),
         parameters: [
             .flag("force", "Overwrite an existing .simtool/config.yml and config.local.yml (and a modified installed skill)."),
             .choice(
                 "skill",
-                "Install the agent skill: `local` (this project), `global` (all projects, under the home directory), or `none`.",
+                "Install the agent skill as a file: `local` (this project), `global` (all projects, under the home directory), or `none`. Not needed where the agent already lists it from this server (`simtool:simtool-test` in Claude Code).",
                 ["local", "global", "none"],
                 default: "none"
             ),

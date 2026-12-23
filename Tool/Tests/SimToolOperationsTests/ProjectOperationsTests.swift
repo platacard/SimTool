@@ -100,13 +100,18 @@ final class ProjectOperationsTests: XCTestCase {
         let config = root.appendingPathComponent(".simtool/config.yml")
         try "bundleId: mine\n".write(to: config, atomically: true, encoding: .utf8)
 
-        let result = try ProjectOperations.initialize(ProjectInitRequest(skill: .local, skillAgent: .both), context: context(root))
+        let notes = NoteBox()
+        let result = try ProjectOperations.initialize(ProjectInitRequest(skill: .local, skillAgent: .both), context: context(root, notes: notes))
         XCTAssertFalse(result.created)
         XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), "bundleId: mine\n", "the config is left alone")
         XCTAssertEqual(Set(result.skills.map(\.agent)), ["claude", "codex"])
         XCTAssertTrue(result.skills.allSatisfy { $0.scope == "local" && $0.outcome == .created })
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(".claude/skills").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(".codex/skills").path))
+        // The server serves the skill too: Claude Code may now list it twice.
+        let twice = notes.lines.filter { $0.contains("simtool:simtool-test") }
+        XCTAssertEqual(twice.count, 1, "\(notes.lines)")
+        XCTAssertTrue(twice.first?.contains("/.claude/skills/simtool-test/SKILL.md") == true, "\(twice)")
     }
 
     func testTheSkillAgentChoicesNameTheirLayouts() {

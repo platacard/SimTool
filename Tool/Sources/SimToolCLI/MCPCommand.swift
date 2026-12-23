@@ -20,6 +20,8 @@ struct MCP: AsyncParsableCommand {
         and the personal config.local.yml over it: its simulator, app, launch \
         profiles and deeplinks. A call that takes \
         longer than --wait seconds answers with a job to wait for (job_wait). \
+        It also serves the simtool-test skill, to agents that take skills from \
+        MCP servers. \
         See docs/mcp.md.
         """
     )
@@ -67,6 +69,8 @@ struct MCP: AsyncParsableCommand {
             FileHandle.standardError.write(Data("simtool mcp: \(error)\n".utf8))
         }
 
+        let skills = try AgentSkill.all.map(MCPSkill.init)
+
         // The protocol's channels first, before anything can read or print on them.
         let streams = try MCPStandardStreams.takeOver()
 
@@ -77,6 +81,7 @@ struct MCP: AsyncParsableCommand {
             version: SimToolVersion.current,
             instructions: SimToolMCPServer.instructions(waitBudget: waitBudget),
             provider: server,
+            skills: skills,
             input: streams.input,
             output: streams.output
         )

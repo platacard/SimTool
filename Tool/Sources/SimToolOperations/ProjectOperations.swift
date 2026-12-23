@@ -95,7 +95,10 @@ public enum ProjectOperations {
             context.note("\(SimToolDirectory.directoryName)/.gitignore is an older SimTool's and keeps config.yml out of git too; to commit config.yml, replace its `*` with:\n\(SimToolDirectory.gitignoreContents)")
         }
         if installations.contains(where: { $0.outcome == .conflict }) {
-            context.note("A skill you edited was kept as it is: pass `force` to replace it.")
+            context.note("An installed skill that differs from this SimTool's — you edited it, or an older SimTool wrote it — was kept as it is: pass `force` to replace it.")
+        }
+        for installed in installations where installed.agent == AgentSkillInstaller.Agent.claude.rawValue {
+            context.note("SimTool's MCP server serves this skill too. If Claude Code lists both `\(installed.skill)` and `simtool:\(installed.skill)`, the file is not needed: delete \(installed.path). The served one always matches the SimTool that runs.")
         }
         return ProjectInitResult(
             // Normalized the same way the skill paths are, so one list does

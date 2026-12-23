@@ -62,8 +62,8 @@ public final class SimToolMCPServer: MCPToolProvider, @unchecked Sendable {
         launch needs no question. A physical device (devices lists it) is driven only \
         after a person allows it in an alert on this Mac's screen — tell them before the first call. \
         A tool's parameters are in its schema; its errors name the parameter to pass. doctor says \
-        what tooling is missing. Writing a YAML test that proves a bug or a feature is the \
-        simtool-test skill's (project_init with `skill` installs it).
+        what tooling is missing. How to write a YAML test that proves a bug or a feature: the \
+        simtool-test skill, served here — load it, or read the resource skill://simtool-test/SKILL.md.
         """
     }
 
