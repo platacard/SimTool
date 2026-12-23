@@ -36,7 +36,6 @@ final class LocalNetworkTests: XCTestCase {
     // opens for the Mac's name, its address and localhost, with SimTool's
     // authority as the only anchor.
     func testAnIssuedCertificateIsTrustedForTheMacsNameAndAddress() async throws {
-        guard #available(macOS 15.0, *) else { throw XCTSkip("needs macOS 15") }
         let authority = try await LocalCertificateAuthority.loadOrCreate(in: home, label: "test-mac")
         let issued = try await authority.issue(names: ["Test-Mac.local", "localhost", "public.example.com"], addresses: ["192.168.0.10", "127.0.0.1", "8.8.8.8"])
         XCTAssertEqual(issued.names, ["test-mac.local", "localhost"], "what the authority may not vouch for is left out")
@@ -79,7 +78,6 @@ final class LocalNetworkTests: XCTestCase {
     // A certificate someone else issued (the company's, for a CI Mac's DNS
     // name) is read from PEM files, with the names it is for.
     func testAProvidedCertificateIsReadWithItsNames() async throws {
-        guard #available(macOS 15.0, *) else { throw XCTSkip("needs macOS 15") }
         let authority = try await LocalCertificateAuthority.loadOrCreate(in: home, label: "test-mac")
         let work = try OpenSSL.workDirectory()
         defer { try? FileManager.default.removeItem(at: work) }

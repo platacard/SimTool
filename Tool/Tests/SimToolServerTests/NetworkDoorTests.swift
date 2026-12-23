@@ -63,7 +63,6 @@ final class NetworkDoorRouteTests: XCTestCase {
     private var anchor: SecCertificate!
 
     override func setUp() async throws {
-        guard #available(macOS 15.0, *) else { throw XCTSkip("needs macOS 15") }
         home = FileManager.default.temporaryDirectory.appendingPathComponent("simtool-door-\(UUID().uuidString)", isDirectory: true)
         let authority = try await LocalCertificateAuthority.loadOrCreate(in: home, label: "test")
         let identity = try await authority.issue(names: ["test-mac.local", "localhost"], addresses: ["127.0.0.1"] + [nonLoopbackIPv4()].compactMap { $0 })

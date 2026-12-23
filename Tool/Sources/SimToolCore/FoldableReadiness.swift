@@ -111,13 +111,9 @@ public enum Duo3DModel {
         return nil
     }
 
-    /// The model for `layout`, or why there is none. RealityKit renders
-    /// offscreen from macOS 15.
+    /// The model for `layout`, or why there is none.
     public static func locate(layout: SimulatorDisplayLayout?, developerDir: String) -> (url: URL?, reason: String?) {
         guard let layout, layout.isFoldable else { return (nil, "only a foldable device has a 3D preview") }
-        guard ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0)) else {
-            return (nil, "the 3D preview renders with RealityKit, which needs macOS 15 or newer")
-        }
         guard let productClass = layout.productClass else { return (nil, "the device type names no product class to find its model by") }
         guard let url = url(productClass: productClass, developerDir: developerDir) else {
             return (nil, "the selected Xcode (\(developerDir)) has no \(productClass).usdz device model — the iPhone Duo's ships with Xcode 27.1 and later")

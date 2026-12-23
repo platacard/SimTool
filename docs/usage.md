@@ -64,8 +64,8 @@ the server with RealityKit from the device model Device Hub draws it with
 (`V68.usdz`, read from the selected Xcode at run time — SimTool ships no Apple
 asset) and streamed like the screen. Clicks and drags on its screen land on
 that panel. Without the model — or with RealityKit's offscreen renderer
-missing (macOS 14) or failing — the button says why and the viewer stays on
-the flat screen; the `doctor` tool reports it as "iPhone Duo 3D preview".
+failing — the button says why and the viewer stays on the flat screen; the
+`doctor` tool reports it as "iPhone Duo 3D preview".
 
 What an agent or a test run does to the device shows as it happens. Every touch
 from an agent's `input_*` tools, the HTTP API or a YAML step is drawn on the screen in
@@ -157,8 +157,8 @@ are opened with `deeplink_open` or from the viewer.
 
 An iPhone, an iPad or another Mac on the same Wi-Fi can open the viewer of a
 Mac that runs `simtool serve`, watch the simulator at up to 60 fps and drive
-it with touch and keys. It is off by default (and needs macOS 15 or later);
-open the server to the network with
+it with touch and keys. It is off by default; open the server to the network
+with
 
 ```sh
 simtool serve --network            # or server.network: true in .simtool/config.yml

@@ -20,7 +20,7 @@ keys.
   or on the same network, and **unlocked**. Neither SimTool nor AXe pairs,
   enables Developer Mode, mounts the disk image or unlocks the device;
   `doctor {"device": "<udid>"}` checks each of these and says what to do.
-- Apple silicon and macOS 14, as for the rest of SimTool.
+- Apple silicon and macOS 15, as for the rest of SimTool.
 
 ## Finding and serving it
 

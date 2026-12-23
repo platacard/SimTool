@@ -19,10 +19,6 @@ struct DuoRender: AsyncParsableCommand {
     @Flag var check = false
 
     func run() async throws {
-        guard #available(macOS 15.0, *) else {
-            FileHandle.standardError.write(Data("the 3D preview renders with RealityKit, which needs macOS 15 or newer\n".utf8))
-            throw ExitCode(4)
-        }
         let modelURL = URL(fileURLWithPath: model)
         if check {
             if let failure = await Duo3DWorker.check(modelURL: modelURL) {

@@ -22,7 +22,6 @@ final class AVCCEnvelopeReaderTests: XCTestCase {
 /// picture does.
 final class Duo3DRendererTests: XCTestCase {
     func testTheFrameTakesTheStagesShapeAtTheEncodersSize() throws {
-        guard #available(macOS 15.0, *) else { throw XCTSkip("RealityKit renders offscreen from macOS 15") }
         XCTAssertTrue(Duo3DRenderer.frameSize(aspect: 0.6) == (768, 1280), "a tall stage")
         XCTAssertTrue(Duo3DRenderer.frameSize(aspect: 1.6) == (1280, 800), "a wide one")
         XCTAssertTrue(Duo3DRenderer.frameSize(aspect: 1) == (1280, 1280))
@@ -35,7 +34,6 @@ final class Duo3DRendererTests: XCTestCase {
     // fills the frame up to its margin and none of it is cut off.
     @MainActor
     func testTheDeviceFillsTheFrameHoweverItIsFolded() async throws {
-        guard #available(macOS 15.0, *) else { throw XCTSkip("RealityKit renders offscreen from macOS 15") }
         let renderer = try await Duo3DRenderer(modelURL: try Self.model(), dark: true, width: 240, height: 400)
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         for (width, height) in [(240, 400), (400, 240)] {
@@ -55,7 +53,6 @@ final class Duo3DRendererTests: XCTestCase {
 
     @MainActor
     func testTheProjectionLandsWhereThePanelsPictureIsDrawn() async throws {
-        guard #available(macOS 15.0, *) else { throw XCTSkip("RealityKit renders offscreen from macOS 15") }
         let renderer = try await Duo3DRenderer(modelURL: try Self.model(), dark: true, width: 400, height: 360)
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         // The inner panel's framebuffer: red on its top half, blue below.

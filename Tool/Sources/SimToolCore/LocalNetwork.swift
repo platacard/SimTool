@@ -143,9 +143,6 @@ public struct NetworkServerIdentity: @unchecked Sendable {
     /// The identity and the rest of its chain from a PKCS#12 bundle, kept in
     /// this process alone — nothing is added to a keychain.
     static func importPKCS12(_ data: Data, passphrase: String) throws -> (SecIdentity, [SecCertificate]) {
-        guard #available(macOS 15.0, *) else {
-            throw SimToolError("Opening SimTool to the network needs macOS 15 or later.")
-        }
         var items: CFArray?
         let options = [kSecImportExportPassphrase: passphrase, kSecImportToMemoryOnly: true] as [CFString: Any]
         let status = SecPKCS12Import(data as CFData, options as CFDictionary, &items)

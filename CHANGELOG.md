@@ -5,6 +5,9 @@ the GitHub Release notes ([release distribution](docs/release-distribution.md)).
 
 ## Unreleased
 
+- **Breaking:** SimTool needs macOS 15 (was 14). The logger packages an app links
+  are not affected: they support what they supported.
+- The YAML of configs and tests is read with Yams 6.4 (was 5.4).
 - `simtool mcp` serves its skill, `simtool-test`, over MCP: an agent that takes
   skills from MCP servers has it without installing a file — Claude Code as
   `simtool:simtool-test` (version 2.1.332 and later, interactive sessions; on

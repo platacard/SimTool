@@ -14,7 +14,6 @@ import simd
 /// THIRD_PARTY_NOTICES.md. The shell keeps the model's own Light or Dark
 /// finish, lit by a generated studio environment instead of serve-sim's
 /// private RealityKit lighting and Apple's material table.
-@available(macOS 15.0, *)
 @MainActor
 public final class Duo3DRenderer {
     public enum Panel: String, Sendable { case cover, inner }
@@ -271,7 +270,6 @@ public final class Duo3DRenderer {
 /// A sample of a screen's surface on the model, skinned as the model folds,
 /// projected to find where each leaf of the panel lands on the frame.
 /// Follows serve-sim's `DuoScreenProjection` (Apache-2.0).
-@available(macOS 15.0, *)
 @MainActor
 final class Duo3DScreenProjection {
     private struct Sample {

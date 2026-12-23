@@ -222,12 +222,11 @@ public enum BezelVideo {
         }
         try? FileManager.default.removeItem(at: output)
         export.videoComposition = composition
-        export.outputURL = output
-        export.outputFileType = .mp4
-        await export.export()
-        guard export.status == .completed else {
+        do {
+            try await export.export(to: output, as: .mp4)
+        } catch {
             try? FileManager.default.removeItem(at: output)
-            throw export.error ?? SimToolError("Putting the bezel on the recording failed")
+            throw error
         }
     }
 }

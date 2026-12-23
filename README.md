@@ -32,7 +32,7 @@ SimTool runs a local server beside a simulator and gives you:
 
 ## Install
 
-Apple silicon (arm64), macOS 14 or newer, and Xcode with simulator runtimes.
+Apple silicon (arm64), macOS 15 or newer, and Xcode with simulator runtimes.
 SimTool carries its own [AXe](https://github.com/cameroncooke/AXe), which drives
 the accessibility tree, typing and physical devices.
 

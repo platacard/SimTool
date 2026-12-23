@@ -18,7 +18,6 @@ import SimToolCore
 /// "background": "#1b1d20", "aspect": 0.8, "keyframe": true}` — `aspect` is
 /// the viewer's stage, width per unit of height, which the frames take. End
 /// of input stops it.
-@available(macOS 15.0, *)
 public enum Duo3DWorker {
     public struct Options: Sendable {
         public var deviceUDID: String
@@ -64,7 +63,6 @@ public enum Duo3DWorker {
 
 /// One worker's state: everything is touched on the main actor but the
 /// capture callback, which only hands over its latest frame.
-@available(macOS 15.0, *)
 @MainActor
 private final class Duo3DSession {
     private let options: Duo3DWorker.Options

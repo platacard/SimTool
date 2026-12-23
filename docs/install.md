@@ -57,7 +57,7 @@ shasum -a 256 -c simtool-vX.Y.Z-macos-arm64.tar.gz.sha256
 
 Runtime prerequisites:
 
-- macOS 14 or newer.
+- macOS 15 or newer.
 - Xcode or Command Line Tools with installed simulator runtimes.
 - `xcode-select` pointing at the selected developer directory.
 

@@ -38,7 +38,9 @@ let frameworkRpathFlags = frameworkSearchDirs.flatMap { ["-Xlinker", "-rpath", "
 // loggers from the root package via a path dependency.
 let package = Package(
     name: "SimToolTool",
-    platforms: [.macOS(.v14), .iOS(.v17)],
+    // Not `.v15`: that needs tools version 6.0, which turns Swift 6 mode on in
+    // every target.
+    platforms: [.macOS("15.0"), .iOS(.v17)],
     products: [
         .executable(name: "simtool", targets: ["SimToolCLI"]),
         .library(name: "SimToolClient", targets: ["SimToolClient"]),
@@ -47,7 +49,7 @@ let package = Package(
         .package(path: ".."),
         .package(url: "https://github.com/apple/swift-argument-parser", .upToNextMajor(from: "1.8.1")),
         .package(url: "https://github.com/httpswift/swifter.git", from: "1.5.0"),
-        .package(url: "https://github.com/jpsim/Yams.git", from: "5.0.0"),
+        .package(url: "https://github.com/jpsim/Yams.git", from: "6.4.1"),
         // The proxy's MITM: TLS on bytes that arrived through a CONNECT, HTTP/2
         // ended on both sides, HTTP/1.1 and WebSocket frames.
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.65.0"),

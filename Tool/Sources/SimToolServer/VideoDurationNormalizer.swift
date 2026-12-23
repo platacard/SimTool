@@ -18,12 +18,11 @@ public enum VideoDurationNormalizer {
         let temp = file.deletingLastPathComponent()
             .appendingPathComponent(".normalizing-" + file.lastPathComponent)
         try? FileManager.default.removeItem(at: temp)
-        export.outputURL = temp
-        export.outputFileType = .mp4
-        await export.export()
-        guard export.status == .completed else {
+        do {
+            try await export.export(to: temp, as: .mp4)
+        } catch {
             try? FileManager.default.removeItem(at: temp)
-            throw export.error ?? SimToolError("Passthrough export failed for \(file.lastPathComponent).")
+            throw error
         }
         _ = try FileManager.default.replaceItemAt(file, withItemAt: temp)
     }

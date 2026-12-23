@@ -24,7 +24,7 @@ export SIMTOOL_TAP_REPO=homebrew-simtool
 
 Users need:
 
-- macOS 14 or newer.
+- macOS 15 or newer.
 - Xcode or Command Line Tools with simulator support.
 - Installed iOS simulator runtimes for simulator commands.
 - `xcode-select` pointing at the selected developer directory.
