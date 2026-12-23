@@ -174,7 +174,7 @@ which rewrites both.
 It can also install the bundled **agent skill**, `simtool-test` — a Markdown brief
 that teaches a coding agent to write a verifying YAML test and drive it red to
 green — as a file. The server serves the same skill over MCP, so an agent that
-takes skills from MCP servers needs no file, and with one lists the skill twice
+takes skills from MCP servers needs no file, and with one may list the skill twice
 ([the skill](mcp.md#the-skill)); the file is for the others. Which tool does
 what needs no skill: the tools' descriptions and the server's instructions say
 it, with this project's config filled in. What a person would be asked is a

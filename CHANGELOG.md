@@ -14,8 +14,9 @@ the GitHub Release notes ([release distribution](docs/release-distribution.md)).
   file, for agents that need one, and says when it is not needed; an installed
   file is never deleted ([the skill](docs/mcp.md#the-skill)).
 - `simtool mcp` also speaks MCP 2026-07-28, the version without a handshake,
-  which clients ask for skills in. Clients that open with `initialize` get the
-  answers they got before.
+  which Claude Code asks for skills in. For clients that open with `initialize`
+  the tools and their answers are unchanged; `initialize` itself now also
+  declares `resources` and the skills extension.
 - The skill's frontmatter is valid YAML now; a strict parser refused the file.
 - A test's own screenshots no longer show on its recording. iOS hides the
   Dynamic Island for a plain screenshot, so what the app has under it flashed on

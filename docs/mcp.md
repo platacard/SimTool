@@ -88,12 +88,12 @@ Elsewhere there are two ways to the same text:
   skills directory, Claude's or Codex's ([project
   config](project-config.md#setting-it-up)).
 
-With both the file and the server's skill, Claude Code shows two:
-`simtool-test` and `simtool:simtool-test`. They do not conflict, but only the
-served one follows SimTool's updates, so delete the file
-(`.claude/skills/simtool-test/`) once Claude Code lists the other. SimTool never
-deletes it. Keep it while someone on the project works with an agent that needs
-the file.
+With both the file and the server's skill, Claude Code may list two:
+`simtool-test` and `simtool:simtool-test` (its documentation names no rule for
+the same skill from both places). Only the served one follows SimTool's updates,
+so delete the file (`.claude/skills/simtool-test/`) once Claude Code lists the
+other. SimTool never deletes it. Keep it while someone on the project works with
+an agent that needs the file.
 
 ### Options
 
